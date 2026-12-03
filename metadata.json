@@ -1,0 +1,6 @@
+{
+  "name": "Rapot Bintang Cendikia",
+  "description": "Sistem informasi rapot digital Bintang Cendekia untuk Admin, Pengajar, Murid, dan Orang Tua dengan sinkronisasi Google Sheets real-time, grafik perkembangan, dan ekspor PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

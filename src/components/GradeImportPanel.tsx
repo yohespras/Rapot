@@ -1,0 +1,901 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Upload,
+  FileSpreadsheet,
+  Download,
+  Check,
+  AlertTriangle,
+  X,
+} from 'lucide-react';
+import {
+  Assessment,
+  AssessmentCategory,
+  GraduationStatus,
+  Student,
+} from '../types';
+import {
+  getCompetencyShortLabel,
+  isTniOrPolriProgram,
+} from '../lib/categories';
+import {
+  downloadImportTemplate,
+  ParsedImportRow,
+  parseGradeImportFile,
+} from '../lib/gradeImport';
+
+interface GradeImportPanelProps {
+  mode: AssessmentCategory;
+  kesamaptaanScope?: 'TNI_POLRI' | 'KEDINASAN';
+  students: Student[];
+  assessments: Assessment[];
+  onImportBatch: (
+    payloads: Omit<
+      Assessment,
+      'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+    >[]
+  ) => Promise<void>;
+  onClose: () => void;
+}
+
+export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
+  mode,
+  kesamaptaanScope = 'TNI_POLRI',
+  students,
+  assessments,
+  onImportBatch,
+  onClose,
+}) => {
+  const isKesamaptaan = mode === 'KESAMAPTAAN';
+  const modeLabel = isKesamaptaan
+    ? kesamaptaanScope === 'KEDINASAN'
+      ? 'Samaptaan Kebugaran Kedinasan'
+      : 'TNI & POLRI (Kesamaptaan)'
+    : getCompetencyShortLabel(mode);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState('12');
+  const [selectedYear, setSelectedYear] = useState('2026');
+  const [templateScope, setTemplateScope] = useState<'ALL' | 'CATEGORY'>('ALL');
+  const [kedinasanTrackScope, setKedinasanTrackScope] = useState<
+    'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN'
+  >('ALL');
+  const [dragActive, setDragActive] = useState(false);
+  const [parsing, setParsing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [fileName, setFileName] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [rows, setRows] = useState<ParsedImportRow[]>([]);
+
+  const MONTHS_LIST = [
+    { num: '01', label: 'Januari' },
+    { num: '02', label: 'Februari' },
+    { num: '03', label: 'Maret' },
+    { num: '04', label: 'April' },
+    { num: '05', label: 'Mei' },
+    { num: '06', label: 'Juni' },
+    { num: '07', label: 'Juli' },
+    { num: '08', label: 'Agustus' },
+    { num: '09', label: 'September' },
+    { num: '10', label: 'Oktober' },
+    { num: '11', label: 'November' },
+    { num: '12', label: 'Desember' },
+  ];
+
+  const defaultPeriod = `${selectedYear}-${selectedMonth}`;
+  const defaultPeriodLabel = `${
+    MONTHS_LIST.find((m) => m.num === selectedMonth)?.label || 'Desember'
+  } ${selectedYear}`;
+
+  const { primaryStudents, secondaryStudents } = useMemo(() => {
+    const primary: Student[] = [];
+    const secondary: Student[] = [];
+    const trackOrder: Record<string, number> = {
+      KEDINASAN: 0,
+      CPNS: 1,
+      PPPK: 2,
+      BUMN: 3,
+    };
+    students.forEach((s) => {
+      if (isKesamaptaan) {
+        const isPrimary =
+          kesamaptaanScope === 'KEDINASAN'
+            ? !isTniOrPolriProgram(s.program)
+            : isTniOrPolriProgram(s.program);
+        if (isPrimary) primary.push(s);
+        // Never mix TNI/POLRI into Samaptaan Kedinasan (or vice versa)
+      } else if (s.program === mode) {
+        primary.push(s);
+      } else {
+        secondary.push(s);
+      }
+    });
+    if (isKesamaptaan && kesamaptaanScope === 'KEDINASAN') {
+      primary.sort((a, b) => {
+        const ao = trackOrder[a.program] ?? 99;
+        const bo = trackOrder[b.program] ?? 99;
+        if (ao !== bo) return ao - bo;
+        if (a.gender !== b.gender) return a.gender.localeCompare(b.gender);
+        return a.name.localeCompare(b.name);
+      });
+    }
+    return { primaryStudents: primary, secondaryStudents: secondary };
+  }, [students, isKesamaptaan, kesamaptaanScope, mode]);
+
+  const kedinasanTemplateCount = useMemo(() => {
+    if (!(isKesamaptaan && kesamaptaanScope === 'KEDINASAN')) {
+      return primaryStudents.length;
+    }
+    if (kedinasanTrackScope === 'ALL') return primaryStudents.length;
+    const filteredCount = primaryStudents.filter(
+      (s) => s.program === kedinasanTrackScope
+    ).length;
+    return filteredCount > 0 ? filteredCount : primaryStudents.length;
+  }, [isKesamaptaan, kesamaptaanScope, primaryStudents, kedinasanTrackScope]);
+
+  const templateExportCount = isKesamaptaan
+    ? kesamaptaanScope === 'KEDINASAN'
+      ? kedinasanTemplateCount
+      : primaryStudents.length
+    : templateScope === 'ALL'
+    ? students.length
+    : primaryStudents.length || students.length;
+
+  const handleProcessFile = async (file: File) => {
+    setParsing(true);
+    setFileName(file.name);
+    setWarnings([]);
+    try {
+      const result = await parseGradeImportFile(
+        file,
+        mode,
+        students,
+        assessments,
+        defaultPeriod,
+        defaultPeriodLabel,
+        kesamaptaanScope
+      );
+      setRows(result.rows);
+      setWarnings(result.warnings);
+    } catch (err) {
+      setRows([]);
+      setWarnings([
+        err instanceof Error
+          ? `Gagal membaca file: ${err.message}`
+          : 'Gagal membaca file Excel / PDF.',
+      ]);
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) void handleProcessFile(file);
+    e.target.value = '';
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void handleProcessFile(file);
+  };
+
+  const updateRow = (
+    rowKey: string,
+    updater: (row: ParsedImportRow) => ParsedImportRow
+  ) => {
+    setRows((prev) => prev.map((r) => (r.rowKey === rowKey ? updater(r) : r)));
+  };
+
+  const handleChangeMatchedStudent = (rowKey: string, nextStudentId: string) => {
+    updateRow(rowKey, (row) => {
+      const latestKes = !isKesamaptaan
+        ? [...assessments]
+            .filter(
+              (a) =>
+                a.studentId === nextStudentId && a.category === 'KESAMAPTAAN'
+            )
+            .sort((a, b) => b.period.localeCompare(a.period))[0]
+        : undefined;
+
+      let nextKeb = row.kebugaran;
+      let nextFromKes = row.kebugaranFromKesamaptaan;
+      if (!isKesamaptaan && (row.kebugaranFromKesamaptaan || row.kebugaran === 0)) {
+        if (latestKes) {
+          nextKeb = Number(latestKes.totalNilai.toFixed(2));
+          nextFromKes = true;
+        } else {
+          nextFromKes = false;
+        }
+      }
+
+      const nextTotal = isKesamaptaan
+        ? row.totalNilai
+        : Number(
+            (
+              0.6 * ((row.skdTotal * 100) / 550) +
+              (0.15 * nextKeb + 0.15 * row.wawancara)
+            ).toFixed(3)
+          );
+
+      return {
+        ...row,
+        matchedStudentId: nextStudentId,
+        matchConfidence: nextStudentId ? 'exact' : 'unmatched',
+        include: Boolean(nextStudentId),
+        kebugaran: nextKeb,
+        kebugaranFromKesamaptaan: nextFromKes,
+        totalNilai: nextTotal,
+      };
+    });
+  };
+
+  const handleUpdateScoreField = (
+    rowKey: string,
+    field:
+      | 'lari'
+      | 'pullUpOrChinning'
+      | 'pushUp'
+      | 'sitUp'
+      | 'shuttleRun'
+      | 'twk'
+      | 'tiu'
+      | 'tkp'
+      | 'kebugaran'
+      | 'wawancara',
+    value: number
+  ) => {
+    const safeVal = Number.isFinite(value) ? Math.max(0, value) : 0;
+    updateRow(rowKey, (row) => {
+      const updated = {
+        ...row,
+        [field]: safeVal,
+        include: Boolean(row.matchedStudentId),
+      };
+      if (field === 'kebugaran') {
+        updated.kebugaranFromKesamaptaan = false;
+      }
+
+      if (isKesamaptaan) {
+        updated.bateraiA = updated.lari;
+        updated.bateraiB = Number(
+          (
+            (updated.pullUpOrChinning +
+              updated.pushUp +
+              updated.sitUp +
+              updated.shuttleRun) /
+            4
+          ).toFixed(2)
+        );
+        updated.totalNilai = Number(
+          ((updated.bateraiA + updated.bateraiB) / 2).toFixed(3)
+        );
+      } else {
+        updated.skdTotal = updated.twk + updated.tiu + updated.tkp;
+        updated.totalNilai = Number(
+          (
+            0.6 * ((updated.skdTotal * 100) / 550) +
+            (0.15 * updated.kebugaran + 0.15 * updated.wawancara)
+          ).toFixed(3)
+        );
+      }
+      return updated;
+    });
+  };
+
+  const readyRows = useMemo(
+    () => rows.filter((r) => r.include && Boolean(r.matchedStudentId)),
+    [rows]
+  );
+
+  const handleSaveImported = async () => {
+    if (readyRows.length === 0) return;
+    setSaving(true);
+    try {
+      const studentMap = new Map(students.map((s) => [s.id, s]));
+      const payloads: Omit<
+        Assessment,
+        'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+      >[] = [];
+
+      for (const r of readyRows) {
+        const stu = studentMap.get(r.matchedStudentId);
+        if (!stu) continue;
+        const cleanPeriod = r.period.replace(/[^a-zA-Z0-9]/g, '') || '202612';
+        const catSlug = isKesamaptaan ? '' : `-${mode.toLowerCase()}`;
+        const docId = `ass-${cleanPeriod}${catSlug}-${stu.id}`;
+
+        if (isKesamaptaan) {
+          payloads.push({
+            id: docId,
+            studentId: stu.id,
+            studentName: stu.name,
+            gender: stu.gender,
+            period: r.period,
+            periodLabel: r.periodLabel,
+            category: 'KESAMAPTAAN',
+            ranking: 1,
+            lari: r.lari,
+            pullUpOrChinning: r.pullUpOrChinning,
+            pushUp: r.pushUp,
+            sitUp: r.sitUp,
+            shuttleRun: r.shuttleRun,
+            bateraiA: r.bateraiA,
+            bateraiB: r.bateraiB,
+            totalNilai: r.totalNilai,
+            teacherNotes:
+              r.teacherNotes ||
+              `Diimpor dari ${fileName || 'Excel/PDF'} (${r.periodLabel}).`,
+            published: true,
+          });
+        } else {
+          payloads.push({
+            id: docId,
+            studentId: stu.id,
+            studentName: stu.name,
+            gender: stu.gender,
+            period: r.period,
+            periodLabel: r.periodLabel,
+            category: mode,
+            ranking: 1,
+            twk: r.twk,
+            tiu: r.tiu,
+            tkp: r.tkp,
+            skdTotal: r.skdTotal,
+            kesehatan: 'MS',
+            psikotes: 'MS',
+            kebugaran: r.kebugaran,
+            wawancara: r.wawancara,
+            prestasi: 0,
+            finalScore: r.totalNilai,
+            totalNilai: r.totalNilai,
+            statusKelulusan: r.statusKelulusan,
+            teacherNotes:
+              r.teacherNotes ||
+              `Diimpor dari ${fileName || 'Excel/PDF'} (${modeLabel} · ${r.periodLabel}).`,
+            published: true,
+          });
+        }
+      }
+
+      await onImportBatch(payloads);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Impor Nilai dari Excel / PDF ({modeLabel})
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Unggah file <span className="font-mono">.xlsx</span>,{' '}
+            <span className="font-mono">.xls</span>,{' '}
+            <span className="font-mono">.csv</span>, atau{' '}
+            <span className="font-mono">.pdf</span> berbasis teks untuk mengisi
+            nilai banyak peserta sekaligus.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              downloadImportTemplate(
+                mode,
+                students,
+                defaultPeriodLabel,
+                templateScope === 'ALL',
+                assessments,
+                defaultPeriod,
+                kesamaptaanScope,
+                kedinasanTrackScope
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>
+              Unduh Template Excel ({templateExportCount} Peserta)
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 rounded-lg"
+          >
+            <X className="w-4 h-4" />
+            <span>Tutup</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Default Period & Dropzone */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        <div className="lg:col-span-5 space-y-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl p-4">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Pengaturan Template &amp; Periode Penilaian
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Bulan
+              </label>
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                {MONTHS_LIST.map((m) => (
+                  <option key={m.num} value={m.num}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Tahun
+              </label>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                {['2025', '2026', '2027', '2028'].map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              Daftar Peserta di Template Excel
+            </label>
+            {isKesamaptaan && kesamaptaanScope === 'KEDINASAN' ? (
+              <select
+                value={kedinasanTrackScope}
+                onChange={(e) =>
+                  setKedinasanTrackScope(
+                    e.target.value as
+                      | 'ALL'
+                      | 'KEDINASAN'
+                      | 'CPNS'
+                      | 'PPPK'
+                      | 'BUMN'
+                  )
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                <option value="ALL">
+                  Semua Jalur Samaptaan Kedinasan (Kedinasan, CPNS, PPPK &amp; BUMN ·{' '}
+                  {primaryStudents.length} Siswa)
+                </option>
+                {(['KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] as const).map(
+                  (track) => {
+                    const count = primaryStudents.filter(
+                      (s) => s.program === track
+                    ).length;
+                    return (
+                      <option key={track} value={track}>
+                        Khusus {track === 'KEDINASAN' ? 'Kedinasan' : track} ({count}{' '}
+                        Siswa)
+                      </option>
+                    );
+                  }
+                )}
+              </select>
+            ) : isKesamaptaan ? (
+              <div className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg">
+                Khusus Peserta TNI &amp; POLRI ({primaryStudents.length} Siswa ·
+                Nama, NIS &amp; Periode Terisi)
+              </div>
+            ) : (
+              <select
+                value={templateScope}
+                onChange={(e) =>
+                  setTemplateScope(e.target.value as 'ALL' | 'CATEGORY')
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                <option value="ALL">
+                  Semua Peserta Terdaftar ({students.length} Siswa · Nama, NIS
+                  &amp; Periode Terisi)
+                </option>
+                <option value="CATEGORY">
+                  Khusus {modeLabel} ({primaryStudents.length} Siswa)
+                </option>
+              </select>
+            )}
+          </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Template otomatis berisi semua Nama, NIS, dan Periode (
+            <span className="font-medium text-slate-700 dark:text-slate-200">
+              {defaultPeriodLabel}
+            </span>
+            ).{' '}
+            {!isKesamaptaan
+              ? 'Kolom Kebugaran otomatis terisi dari Samaptaan Kebugaran Kedinasan peserta terkait; Anda tinggal mengisi nilai lainnya.'
+              : kesamaptaanScope === 'KEDINASAN'
+              ? 'Khusus peserta Kedinasan, CPNS, PPPK & BUMN. Nilai Samaptaan yang disimpan di sini otomatis masuk ke Input & Template Excel masing-masing jalur.'
+              : 'Kolom nilai dibiarkan kosong agar tinggal diisi lalu diunggah kembali.'}
+          </p>
+        </div>
+
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={handleDrop}
+          onClick={() => fileInputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          className={`lg:col-span-7 flex flex-col items-center justify-center text-center border-2 border-dashed rounded-xl p-6 cursor-pointer transition-colors ${
+            dragActive
+              ? 'border-[#0F4C81] bg-sky-50/70 dark:bg-sky-950/30'
+              : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/30 hover:border-[#0F4C81] dark:hover:border-sky-500'
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv,.pdf"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <div className="w-10 h-10 rounded-full bg-sky-100 dark:bg-sky-950/80 text-[#0F4C81] dark:text-sky-300 flex items-center justify-center mb-2.5">
+            {parsing ? (
+              <FileSpreadsheet className="w-5 h-5 animate-pulse" />
+            ) : (
+              <Upload className="w-5 h-5" />
+            )}
+          </div>
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            {parsing
+              ? `Membaca ${fileName}...`
+              : fileName
+              ? `File dipilih: ${fileName} (Klik untuk ganti)`
+              : 'Seret file Excel / PDF ke sini atau klik untuk memilih'}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Mendukung Excel (.xlsx / .xls), CSV, dan PDF tabel nilai / ekspor
+            rapot.
+          </p>
+        </div>
+      </div>
+
+      {/* Warnings */}
+      {warnings.length > 0 && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+          {warnings.map((w, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>{w}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Parsed Preview Table */}
+      {rows.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              Terdeteksi{' '}
+              <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {rows.length}
+              </span>{' '}
+              baris ·{' '}
+              <span className="font-semibold tabular-nums text-teal-700 dark:text-teal-400">
+                {readyRows.length}
+              </span>{' '}
+              baris siap disimpan ke rapot
+            </p>
+            <div className="flex items-center gap-3 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  setRows((prev) =>
+                    prev.map((r) => ({
+                      ...r,
+                      include: Boolean(r.matchedStudentId),
+                    }))
+                  )
+                }
+                className="text-[#0F4C81] dark:text-sky-400 hover:underline font-medium"
+              >
+                Pilih Semua yang Cocok
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setRows((prev) => prev.map((r) => ({ ...r, include: false })))
+                }
+                className="text-slate-500 dark:text-slate-400 hover:underline"
+              >
+                Batal Pilih Semua
+              </button>
+            </div>
+          </div>
+
+          <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto custom-scrollbar max-h-[380px]">
+              <table className="w-full text-left border-collapse min-w-[960px]">
+                <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <tr>
+                    <th className="py-2.5 px-3 w-10 text-center">Pilih</th>
+                    <th className="py-2.5 px-3">Nama di File</th>
+                    <th className="py-2.5 px-3 min-w-[230px]">
+                      Cocokkan Peserta Didik
+                    </th>
+                    <th className="py-2.5 px-2.5">Periode</th>
+                    {isKesamaptaan ? (
+                      <>
+                        <th className="py-2.5 px-2 text-right">Lari</th>
+                        <th className="py-2.5 px-2 text-right">Pull Up</th>
+                        <th className="py-2.5 px-2 text-right">Push Up</th>
+                        <th className="py-2.5 px-2 text-right">Sit Up</th>
+                        <th className="py-2.5 px-2 text-right">Shuttle</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-2.5 px-2 text-right">TWK</th>
+                        <th className="py-2.5 px-2 text-right">TIU</th>
+                        <th className="py-2.5 px-2 text-right">TKP</th>
+                        <th className="py-2.5 px-2 text-right">Kebugaran</th>
+                        <th className="py-2.5 px-2 text-right">Wawancara</th>
+                        <th className="py-2.5 px-2">Status</th>
+                      </>
+                    )}
+                    <th className="py-2.5 px-3 text-right">
+                      {isKesamaptaan ? 'Total' : 'Akhir'}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs text-slate-800 dark:text-slate-200">
+                  {rows.map((row) => (
+                    <tr
+                      key={row.rowKey}
+                      className={
+                        row.include
+                          ? 'bg-white dark:bg-slate-900'
+                          : 'bg-slate-50/70 dark:bg-slate-950/40 opacity-60'
+                      }
+                    >
+                      <td className="py-2 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={row.include}
+                          disabled={!row.matchedStudentId}
+                          onChange={(e) =>
+                            updateRow(row.rowKey, (r) => ({
+                              ...r,
+                              include: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-slate-300 dark:border-slate-600 text-[#0F4C81] focus:ring-[#0F4C81]"
+                        />
+                      </td>
+                      <td className="py-2 px-3">
+                        <p className="font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
+                          {row.rawName}
+                        </p>
+                        {row.rawNis && (
+                          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {row.rawNis}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-2 px-3">
+                        <select
+                          value={row.matchedStudentId}
+                          onChange={(e) =>
+                            handleChangeMatchedStudent(
+                              row.rowKey,
+                              e.target.value
+                            )
+                          }
+                          className={`w-full px-2 py-1.5 text-xs rounded-lg border ${
+                            row.matchedStudentId
+                              ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                          }`}
+                        >
+                          <option value="">
+                            -- Pilih Peserta Didik --
+                          </option>
+                          {primaryStudents.length > 0 && (
+                            <optgroup label={`Peserta ${modeLabel}`}>
+                              {primaryStudents.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.program})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {secondaryStudents.length > 0 && (
+                            <optgroup label="Peserta Lainnya">
+                              {secondaryStudents.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.program})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap text-slate-600 dark:text-slate-400">
+                        {row.periodLabel}
+                      </td>
+                      {isKesamaptaan ? (
+                        <>
+                          {(
+                            [
+                              'lari',
+                              'pullUpOrChinning',
+                              'pushUp',
+                              'sitUp',
+                              'shuttleRun',
+                            ] as const
+                          ).map((field) => (
+                            <td key={field} className="py-2 px-1.5 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                value={row[field]}
+                                onChange={(e) =>
+                                  handleUpdateScoreField(
+                                    row.rowKey,
+                                    field,
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              />
+                            </td>
+                          ))}
+                        </>
+                      ) : (
+                        <>
+                          {(['twk', 'tiu', 'tkp'] as const).map((field) => (
+                            <td key={field} className="py-2 px-1.5 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                max={250}
+                                value={row[field]}
+                                onChange={(e) =>
+                                  handleUpdateScoreField(
+                                    row.rowKey,
+                                    field,
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              />
+                            </td>
+                          ))}
+                          <td className="py-2 px-1.5 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              max={100}
+                              value={row.kebugaran}
+                              title={
+                                row.kebugaranFromKesamaptaan
+                                  ? 'Otomatis dari nilai Kesamaptaan siswa'
+                                  : 'Nilai Kebugaran'
+                              }
+                              onChange={(e) =>
+                                handleUpdateScoreField(
+                                  row.rowKey,
+                                  'kebugaran',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className={`w-16 px-1.5 py-1 text-right font-mono tabular-nums border rounded ${
+                                row.kebugaranFromKesamaptaan
+                                  ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300'
+                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                              }`}
+                            />
+                          </td>
+                          <td className="py-2 px-1.5 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              max={100}
+                              value={row.wawancara}
+                              onChange={(e) =>
+                                handleUpdateScoreField(
+                                  row.rowKey,
+                                  'wawancara',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                            />
+                          </td>
+                          <td className="py-2 px-1.5">
+                            <select
+                              value={row.statusKelulusan}
+                              onChange={(e) =>
+                                updateRow(row.rowKey, (r) => ({
+                                  ...r,
+                                  statusKelulusan: e.target
+                                    .value as GraduationStatus,
+                                }))
+                              }
+                              className="px-1.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-xs"
+                            >
+                              <option value="P/L">P/L</option>
+                              <option value="TL">TL</option>
+                              <option value="MS">MS</option>
+                              <option value="PROSES">PROSES</option>
+                            </select>
+                          </td>
+                        </>
+                      )}
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
+                        {row.totalNilai.toFixed(3).replace(/\.?0+$/, '')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {!isKesamaptaan &&
+                'Kolom Kebugaran berwarna biru diambil otomatis dari nilai Kesamaptaan Jasmani peserta terkait (dapat diubah manual bila diperlukan).'}
+            </p>
+            <div className="flex items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={saving || readyRows.length === 0}
+                onClick={() => void handleSaveImported()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 whitespace-nowrap"
+              >
+                <Check className="w-4 h-4" />
+                <span>
+                  {saving
+                    ? 'Menyimpan...'
+                    : `Simpan ${readyRows.length} Nilai ke Rapot`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

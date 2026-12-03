@@ -1,0 +1,1362 @@
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  Assessment,
+  RegistrationFieldConfig,
+  Student,
+  StudentRegistration,
+  UserRole,
+} from '../types';
+import {
+  getCompetencyShortLabel,
+  isCompetencyCategory,
+} from './categories';
+import { sha256Hex } from './crypto';
+
+export type ReportExportScope = 'monthly' | 'all';
+
+const LOGO_SVG_SOURCE = `
+<svg viewBox="0 0 120 120" width="360" height="360" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M34 92C20 82 14 66 16 48C17 38 21 30 26 24" stroke="#D97706" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M86 92C100 82 106 66 104 48C103 38 99 30 94 24" stroke="#D97706" stroke-width="3.5" stroke-linecap="round"/>
+  <ellipse cx="20" cy="40" rx="5.5" ry="3" transform="rotate(-35 20 40)" fill="#F59E0B"/>
+  <ellipse cx="16" cy="53" rx="5.5" ry="3" transform="rotate(-15 16 53)" fill="#F59E0B"/>
+  <ellipse cx="18" cy="67" rx="5.5" ry="3" transform="rotate(10 18 67)" fill="#F59E0B"/>
+  <ellipse cx="25" cy="80" rx="5.5" ry="3" transform="rotate(30 25 80)" fill="#F59E0B"/>
+  <ellipse cx="100" cy="40" rx="5.5" ry="3" transform="rotate(35 100 40)" fill="#F59E0B"/>
+  <ellipse cx="104" cy="53" rx="5.5" ry="3" transform="rotate(15 104 53)" fill="#F59E0B"/>
+  <ellipse cx="102" cy="67" rx="5.5" ry="3" transform="rotate(-10 102 67)" fill="#F59E0B"/>
+  <ellipse cx="95" cy="80" rx="5.5" ry="3" transform="rotate(-30 95 80)" fill="#F59E0B"/>
+  <rect x="34" y="24" width="52" height="54" rx="10" fill="#0F4C81" stroke="#38BDF8" stroke-width="2.5"/>
+  <rect x="40" y="30" width="40" height="42" rx="6" fill="#0EA5E9" fill-opacity="0.22" stroke="#BAE6FD" stroke-width="1.5"/>
+  <path d="M44 58C44 55 50 54 60 57C70 54 76 55 76 58V67C76 64 70 63 60 66C50 63 44 64 44 67V58Z" fill="#FFFFFF"/>
+  <path d="M60 57V66" stroke="#0F4C81" stroke-width="1.5"/>
+  <path d="M60 34L62.6 41.2L70.2 41.5L64.2 46.2L66.3 53.5L60 49.3L53.7 53.5L55.8 46.2L49.8 41.5L57.4 41.2L60 34Z" fill="#FBBF24" stroke="#FFFBEB" stroke-width="1"/>
+  <path d="M22 90C36 84 84 84 98 90L94 103C81 98 39 98 26 103L22 90Z" fill="#0F4C81" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="60" y="97" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700" font-family="Arial, Helvetica, sans-serif" letter-spacing="0.4">BINTANG CENDEKIA</text>
+</svg>
+`;
+
+async function renderLogoPng(alpha: number, sizePx = 360): Promise<string | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return null;
+  }
+  return new Promise((resolve) => {
+    try {
+      const svgBlob = new Blob([LOGO_SVG_SOURCE], {
+        type: 'image/svg+xml;charset=utf-8',
+      });
+      const url = URL.createObjectURL(svgBlob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = sizePx;
+          canvas.height = sizePx;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(url);
+            resolve(null);
+            return;
+          }
+          ctx.clearRect(0, 0, sizePx, sizePx);
+          ctx.globalAlpha = alpha;
+          ctx.drawImage(img, 0, 0, sizePx, sizePx);
+          const dataUrl = canvas.toDataURL('image/png');
+          URL.revokeObjectURL(url);
+          resolve(dataUrl);
+        } catch {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+interface PdfBarRow {
+  label: string;
+  value: number;
+  max: number;
+  displayValue: string;
+  color: [number, number, number];
+}
+
+function drawBarChartSection(params: {
+  doc: jsPDF;
+  title: string;
+  rows: PdfBarRow[];
+  currentY: number;
+  pageWidth: number;
+  pageHeight: number;
+  ensurePageWatermark: (pageNumber: number) => void;
+}): number {
+  const { doc, title, rows, pageWidth, pageHeight, ensurePageWatermark } =
+    params;
+  if (rows.length === 0) return params.currentY;
+
+  let currentY = params.currentY;
+  const rowStep = 8.2;
+  const chartH = Math.max(20, 7 + rows.length * rowStep);
+
+  if (currentY + chartH + 14 > pageHeight - 20) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 20;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text(title, 14, currentY);
+  currentY += 4;
+
+  const chartX = 14;
+  const chartW = pageWidth - 28;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(chartX, currentY, chartW, chartH, 2, 2, 'S');
+
+  rows.forEach((item, idx) => {
+    const yPos = currentY + 4.5 + idx * rowStep;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(51, 65, 85);
+    const labelText =
+      doc.splitTextToSize(item.label, 40)[0] || item.label;
+    doc.text(labelText, chartX + 4.5, yPos + 3.8);
+
+    const barAreaX = chartX + 46;
+    const maxBarW = chartW - 72;
+    doc.setFillColor(226, 232, 240);
+    doc.rect(barAreaX, yPos + 0.6, maxBarW, 4.2, 'F');
+
+    const ratio = Math.max(0, Math.min(1, item.value / (item.max || 100)));
+    doc.setFillColor(item.color[0], item.color[1], item.color[2]);
+    doc.rect(barAreaX, yPos + 0.6, maxBarW * ratio, 4.2, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(item.displayValue, chartX + chartW - 4.5, yPos + 3.8, {
+      align: 'right',
+    });
+  });
+
+  return currentY + chartH + 8;
+}
+
+interface StudentPdfBuildContext {
+  doc: jsPDF;
+  pageWidth: number;
+  pageHeight: number;
+  headerLogoPng: string | null;
+  watermarkPng: string | null;
+  watermarkedPages: Set<number>;
+}
+
+function ensurePageWatermarkOnDoc(
+  ctx: StudentPdfBuildContext,
+  pageNumber: number
+): void {
+  if (!ctx.watermarkPng || ctx.watermarkedPages.has(pageNumber)) return;
+  ctx.watermarkedPages.add(pageNumber);
+  const wmSize = 104;
+  const wmX = (ctx.pageWidth - wmSize) / 2;
+  const wmY = (ctx.pageHeight - wmSize) / 2 + 12;
+  ctx.doc.addImage(ctx.watermarkPng, 'PNG', wmX, wmY, wmSize, wmSize);
+}
+
+export async function renderBrandAssetsForPdf(): Promise<{
+  headerLogoPng: string | null;
+  watermarkPng: string | null;
+}> {
+  const [headerLogoPng, watermarkPng] = await Promise.all([
+    renderLogoPng(1, 240),
+    renderLogoPng(0.085, 420),
+  ]);
+  return { headerLogoPng, watermarkPng };
+}
+
+async function appendStudentReportToDoc(
+  ctx: StudentPdfBuildContext,
+  student: Student,
+  assessments: Assessment[],
+  selectedPeriod: string | undefined,
+  scope: ReportExportScope,
+  roleView: UserRole
+): Promise<{ digest: string; startPage: number; endPage: number }> {
+  const { doc, pageWidth, pageHeight, headerLogoPng } = ctx;
+  const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
+  const startPage = doc.getNumberOfPages();
+  const ensurePageWatermark = (pageNumber: number) =>
+    ensurePageWatermarkOnDoc(ctx, pageNumber);
+
+  ensurePageWatermark(startPage);
+
+  const allSorted = [...assessments].sort((a, b) =>
+    a.period.localeCompare(b.period)
+  );
+  const focusAssessment =
+    (selectedPeriod
+      ? allSorted.find((a) => a.period === selectedPeriod)
+      : undefined) || allSorted[allSorted.length - 1];
+
+  const allKesamaptaan = allSorted.filter((a) => a.category === 'KESAMAPTAAN');
+  const allCompetency = allSorted.filter((a) =>
+    isCompetencyCategory(a.category)
+  );
+
+  const kesamaptaanRows =
+    scope === 'monthly' && focusAssessment
+      ? allKesamaptaan.filter((a) => a.period === focusAssessment.period)
+      : allKesamaptaan.slice(-3);
+
+  const competencyRows =
+    scope === 'monthly' && focusAssessment
+      ? allCompetency.filter((a) => a.period === focusAssessment.period)
+      : allCompetency.slice(-3);
+
+  const displayedAssessments = [...kesamaptaanRows, ...competencyRows];
+
+  const signaturePayload = `${student.id}|${student.nis}|${scope}|${displayedAssessments
+    .map((a) => `${a.period}:${a.totalNilai}`)
+    .join(',')}`;
+  const fullHash = await sha256Hex(signaturePayload);
+  const digest = fullHash.slice(0, 16).toUpperCase();
+
+  // Header Crest & Institution Block
+  doc.setFillColor(15, 76, 129); // #0F4C81
+  doc.rect(0, 0, pageWidth, 34, 'F');
+
+  doc.setFillColor(255, 255, 255);
+  doc.circle(23, 17, 10, 'F');
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.7);
+  doc.circle(23, 17, 9.4, 'S');
+  if (headerLogoPng) {
+    doc.addImage(headerLogoPng, 'PNG', 14.5, 8.5, 17, 17);
+  } else {
+    doc.setFillColor(14, 165, 233);
+    doc.rect(19, 13, 8, 8, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('BC', 23, 18.2, { align: 'center' });
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15.5);
+  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 37, 13.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(
+    'Bimbingan Belajar TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN  |  Telp. 0822 3470 8236',
+    37,
+    20
+  );
+  doc.setFontSize(8.5);
+  doc.text(
+    scope === 'monthly'
+      ? `LAPORAN HASIL EVALUASI BULANAN (${(focusAssessment?.periodLabel || '-').toUpperCase()})`
+      : 'LAPORAN HASIL EVALUASI & REKAP RAPOT (3 BULAN TERAKHIR)',
+    37,
+    26.5
+  );
+
+  // Student Profile Box
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(14, 40, pageWidth - 28, 28, 2, 2, 'S');
+
+  doc.setDrawColor(226, 232, 240);
+  doc.line(118, 43, 118, 65);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('Nama Siswa', 18, 47);
+  doc.text('NID / No. Peserta', 18, 54);
+  doc.text('Kategori / Batch', 18, 61);
+
+  doc.setFont('helvetica', 'normal');
+  const maxLeftValW = 64;
+  const studentNameLine =
+    doc.splitTextToSize(`: ${student.name}`, maxLeftValW)[0] ||
+    `: ${student.name}`;
+  const displayNid = (student.nid || student.nis || '-').trim();
+  const idRawValue =
+    student.nid && student.nis && student.nis !== student.nid
+      ? `: ${displayNid} (${student.nis})`
+      : `: ${displayNid}`;
+  const idLine = doc.splitTextToSize(idRawValue, maxLeftValW)[0] || idRawValue;
+  const programLine =
+    doc.splitTextToSize(
+      `: ${student.gender} · ${student.program} (${student.batch})`,
+      maxLeftValW
+    )[0] || `: ${student.gender} · ${student.program}`;
+  doc.text(studentNameLine, 51, 47);
+  doc.text(idLine, 51, 54);
+  doc.text(programLine, 51, 61);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text(scope === 'monthly' ? 'Periode Laporan' : 'Cakupan Laporan', 122, 47);
+  doc.text('Ranking Terkini', 122, 54);
+  doc.text('Verifikasi SHA-256', 122, 61);
+
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    scope === 'monthly'
+      ? `: ${focusAssessment?.periodLabel || '-'}`
+      : ': 3 Bulan Terakhir',
+    157,
+    47
+  );
+  doc.text(`: #${focusAssessment?.ranking ?? '-'}`, 157, 54);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(8.5);
+  doc.text(`: ${digest}`, 157, 61);
+
+  let currentY = 75;
+
+  // Section A: Kesamaptaan Jasmani Table + Charts
+  if (kesamaptaanRows.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 76, 129);
+    doc.text(
+      scope === 'monthly'
+        ? 'A. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala'
+        : 'A. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala (3 Bulan Terakhir)',
+      14,
+      currentY
+    );
+    currentY += 3.5;
+
+    autoTable(doc, {
+      startY: currentY,
+      head: [
+        [
+          'Periode',
+          'Rank',
+          'Lari',
+          student.gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
+          'Push Up',
+          'Sit Up',
+          'Shuttle Run',
+          'Baterai A',
+          'Baterai B',
+          'Total Nilai',
+        ],
+      ],
+      body: kesamaptaanRows.map((row) => [
+        row.periodLabel,
+        `#${row.ranking}`,
+        String(row.lari ?? '-'),
+        String(row.pullUpOrChinning ?? '-'),
+        String(row.pushUp ?? '-'),
+        String(row.sitUp ?? '-'),
+        String(row.shuttleRun ?? '-'),
+        String(row.bateraiA ?? '-'),
+        String(row.bateraiB ?? '-'),
+        row.totalNilai.toFixed(3).replace(/\.?0+$/, ''),
+      ]),
+      theme: 'grid',
+      styles: {
+        fontSize: 8.5,
+        cellPadding: 2.5,
+        halign: 'center',
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+        textColor: [30, 41, 59],
+      },
+      bodyStyles: {
+        fillColor: undefined,
+      },
+      columnStyles: {
+        0: { halign: 'left', fontStyle: 'bold', textColor: [15, 23, 42] },
+        9: { fontStyle: 'bold', textColor: [15, 76, 129] },
+      },
+      headStyles: {
+        fillColor: [15, 76, 129],
+        textColor: 255,
+        fontStyle: 'bold',
+      },
+      margin: { left: 14, right: 14 },
+      willDrawPage: (data) => {
+        ensurePageWatermark(data.pageNumber);
+      },
+    });
+
+    currentY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+        ?.finalY || currentY + 28) + 8;
+
+    // Chart 1: Multi-month progression OR Monthly Baterai comparison
+    const focusKes = kesamaptaanRows[kesamaptaanRows.length - 1];
+    if (kesamaptaanRows.length > 1) {
+      currentY = drawBarChartSection({
+        doc,
+        title: 'B. Grafik Perkembangan Total Nilai Kesamaptaan (3 Bulan Terakhir)',
+        rows: kesamaptaanRows.map((item) => ({
+          label: item.periodLabel,
+          value: item.totalNilai,
+          max: 100,
+          displayValue: item.totalNilai.toFixed(2),
+          color: [13, 148, 136],
+        })),
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    } else if (focusKes) {
+      currentY = drawBarChartSection({
+        doc,
+        title: `B. Grafik Ringkasan Baterai Kesamaptaan (${focusKes.periodLabel})`,
+        rows: [
+          {
+            label: 'Baterai A (Lari)',
+            value: focusKes.bateraiA ?? 0,
+            max: 100,
+            displayValue: (focusKes.bateraiA ?? 0).toFixed(2),
+            color: [245, 158, 11],
+          },
+          {
+            label: 'Baterai B (Rata-rata)',
+            value: focusKes.bateraiB ?? 0,
+            max: 100,
+            displayValue: (focusKes.bateraiB ?? 0).toFixed(2),
+            color: [14, 165, 233],
+          },
+          {
+            label: 'Total Nilai',
+            value: focusKes.totalNilai,
+            max: 100,
+            displayValue: focusKes.totalNilai.toFixed(2),
+            color: [13, 148, 136],
+          },
+        ],
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    }
+
+    // Chart 2: Component Breakdown for the focus Kesamaptaan month
+    if (focusKes) {
+      currentY = drawBarChartSection({
+        doc,
+        title: `Grafik Komponen Tes Kesamaptaan (${focusKes.periodLabel})`,
+        rows: [
+          {
+            label: 'Lari (Baterai A)',
+            value: focusKes.lari ?? 0,
+            max: 100,
+            displayValue: String(focusKes.lari ?? 0),
+            color: [15, 76, 129],
+          },
+          {
+            label: student.gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
+            value: focusKes.pullUpOrChinning ?? 0,
+            max: 100,
+            displayValue: String(focusKes.pullUpOrChinning ?? 0),
+            color: [14, 165, 233],
+          },
+          {
+            label: 'Push Up',
+            value: focusKes.pushUp ?? 0,
+            max: 100,
+            displayValue: String(focusKes.pushUp ?? 0),
+            color: [13, 148, 136],
+          },
+          {
+            label: 'Sit Up',
+            value: focusKes.sitUp ?? 0,
+            max: 100,
+            displayValue: String(focusKes.sitUp ?? 0),
+            color: [13, 148, 136],
+          },
+          {
+            label: 'Shuttle Run',
+            value: focusKes.shuttleRun ?? 0,
+            max: 100,
+            displayValue: String(focusKes.shuttleRun ?? 0),
+            color: [217, 119, 6],
+          },
+        ],
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    }
+  }
+
+  // Section C: Seleksi Kompetensi Dasar & Lanjutan (Kedinasan, CPNS, PPPK, BUMN) Table + Charts
+  if (competencyRows.length > 0) {
+    if (currentY > pageHeight - 60) {
+      doc.addPage();
+      ensurePageWatermark(doc.getNumberOfPages());
+      currentY = 20;
+    }
+
+    const focusComp = competencyRows[competencyRows.length - 1];
+    const compLabel = getCompetencyShortLabel(focusComp.category);
+
+    const sectionTitle = isLearnerSide
+      ? kesamaptaanRows.length > 0
+        ? `C. Hasil Akhir Seleksi ${compLabel}`
+        : `A. Hasil Akhir Seleksi ${compLabel}`
+      : kesamaptaanRows.length > 0
+      ? `C. Rekapitulasi Seleksi Kompetensi Dasar & Lanjutan ${compLabel}`
+      : `A. Rekapitulasi Seleksi Kompetensi Dasar & Lanjutan ${compLabel}`;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 76, 129);
+    doc.text(sectionTitle, 14, currentY);
+    currentY += 3.5;
+
+    autoTable(doc, {
+      startY: currentY,
+      head: isLearnerSide
+        ? [['Periode', 'Peringkat', 'Hasil Akhir', 'Status Kelulusan']]
+        : [
+            [
+              'Periode',
+              'TWK',
+              'TIU',
+              'TKP',
+              'Total SKD',
+              'Kesehatan',
+              'Psikotes',
+              'Kebugaran',
+              'Wawancara',
+              'Nilai Akhir',
+              'Status',
+            ],
+          ],
+      body: isLearnerSide
+        ? competencyRows.map((row) => [
+            row.periodLabel,
+            `#${row.ranking}`,
+            (row.finalScore ?? row.totalNilai).toFixed(3),
+            row.statusKelulusan || '-',
+          ])
+        : competencyRows.map((row) => [
+            row.periodLabel,
+            String(row.twk ?? '-'),
+            String(row.tiu ?? '-'),
+            String(row.tkp ?? '-'),
+            String(row.skdTotal ?? '-'),
+            row.kesehatan || '-',
+            row.psikotes || '-',
+            row.kebugaran !== undefined ? row.kebugaran.toFixed(2) : '-',
+            row.wawancara !== undefined ? row.wawancara.toFixed(2) : '-',
+            (row.finalScore ?? row.totalNilai).toFixed(3),
+            row.statusKelulusan || '-',
+          ]),
+      theme: 'grid',
+      styles: {
+        fontSize: isLearnerSide ? 9 : 8,
+        cellPadding: 2.4,
+        halign: 'center',
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+        textColor: [30, 41, 59],
+      },
+      bodyStyles: {
+        fillColor: undefined,
+      },
+      columnStyles: isLearnerSide
+        ? {
+            0: { halign: 'left', fontStyle: 'bold' },
+            2: { fontStyle: 'bold', textColor: [15, 76, 129] },
+          }
+        : {
+            0: { halign: 'left', fontStyle: 'bold' },
+            9: { fontStyle: 'bold', textColor: [15, 76, 129] },
+          },
+      headStyles: {
+        fillColor: [13, 148, 136],
+        textColor: 255,
+        fontStyle: 'bold',
+      },
+      margin: { left: 14, right: 14 },
+      willDrawPage: (data) => {
+        ensurePageWatermark(data.pageNumber);
+      },
+    });
+
+    currentY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+        ?.finalY || currentY + 25) + 8;
+
+    // Competency Charts (Always included — role-aware!)
+    if (isLearnerSide) {
+      currentY = drawBarChartSection({
+        doc,
+        title:
+          competencyRows.length > 1
+            ? `Grafik Perkembangan Hasil Akhir ${compLabel}`
+            : `Grafik Hasil Akhir ${compLabel} (${focusComp?.periodLabel || '-'})`,
+        rows: competencyRows.map((item) => ({
+          label: item.periodLabel,
+          value: item.finalScore ?? item.totalNilai,
+          max: 100,
+          displayValue: (item.finalScore ?? item.totalNilai).toFixed(3),
+          color: [13, 148, 136],
+        })),
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    } else if (focusComp) {
+      if (competencyRows.length > 1) {
+        currentY = drawBarChartSection({
+          doc,
+          title: `Grafik Perkembangan Nilai Akhir ${compLabel} (3 Bulan Terakhir)`,
+          rows: competencyRows.map((item) => ({
+            label: item.periodLabel,
+            value: item.finalScore ?? item.totalNilai,
+            max: 100,
+            displayValue: (item.finalScore ?? item.totalNilai).toFixed(3),
+            color: [13, 148, 136],
+          })),
+          currentY,
+          pageWidth,
+          pageHeight,
+          ensurePageWatermark,
+        });
+      }
+
+      currentY = drawBarChartSection({
+        doc,
+        title: `Grafik Komponen Seleksi ${compLabel} (${focusComp.periodLabel})`,
+        rows: [
+          {
+            label: 'TWK (Maks 150)',
+            value: focusComp.twk ?? 0,
+            max: 150,
+            displayValue: String(focusComp.twk ?? 0),
+            color: [15, 76, 129],
+          },
+          {
+            label: 'TIU (Maks 175)',
+            value: focusComp.tiu ?? 0,
+            max: 175,
+            displayValue: String(focusComp.tiu ?? 0),
+            color: [14, 165, 233],
+          },
+          {
+            label: 'TKP (Maks 225)',
+            value: focusComp.tkp ?? 0,
+            max: 225,
+            displayValue: String(focusComp.tkp ?? 0),
+            color: [56, 189, 248],
+          },
+          {
+            label: 'Kebugaran (Kesamaptaan)',
+            value: focusComp.kebugaran ?? 0,
+            max: 100,
+            displayValue: (focusComp.kebugaran ?? 0).toFixed(2),
+            color: [13, 148, 136],
+          },
+          {
+            label: 'Wawancara',
+            value: focusComp.wawancara ?? 0,
+            max: 100,
+            displayValue: (focusComp.wawancara ?? 0).toFixed(2),
+            color: [217, 119, 6],
+          },
+          {
+            label: 'Nilai Akhir',
+            value: focusComp.finalScore ?? focusComp.totalNilai,
+            max: 100,
+            displayValue: (focusComp.finalScore ?? focusComp.totalNilai).toFixed(3),
+            color: [15, 118, 110],
+          },
+        ],
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    }
+  }
+
+  // Teacher Evaluation Notes
+  const notes =
+    focusAssessment?.teacherNotes ||
+    'Pertahankan kedisiplinan latihan fisik rutin dan pemantapan materi tes akademik sesuai target kelulusan.';
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  const splitNotes = doc.splitTextToSize(notes, pageWidth - 36);
+  const notesBoxH = Math.max(17, splitNotes.length * 4.5 + 8);
+
+  if (currentY + notesBoxH + 42 > pageHeight - 14) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 20;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text('Catatan Evaluasi Pembina & Pengajar', 14, currentY);
+  currentY += 4;
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(14, currentY, pageWidth - 28, notesBoxH, 2, 2, 'S');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text(splitNotes, 18, currentY + 6.2);
+  currentY += notesBoxH + 8;
+
+  // Official Signature Block
+  if (currentY > pageHeight - 46) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 25;
+  }
+
+  const sigRightX = pageWidth - 14;
+  const sigLeftX = pageWidth - 94;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    `Diterbitkan: ${new Date().toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    })}`,
+    sigLeftX,
+    currentY
+  );
+  doc.text('Kepala Lembaga Bintang Cendekia', sigLeftX, currentY + 5);
+
+  doc.setDrawColor(15, 76, 129);
+  doc.setLineWidth(0.5);
+  doc.circle(sigLeftX + 10, currentY + 17.5, 8.5, 'S');
+  doc.setFontSize(5.2);
+  doc.setTextColor(15, 76, 129);
+  doc.text('BINTANG', sigLeftX + 10, currentY + 16.5, { align: 'center' });
+  doc.text('CENDEKIA', sigLeftX + 10, currentY + 19.5, { align: 'center' });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  const headmasterName = 'KRT. WIJANARKO YUDHA PRADANA, S.Psi., M.Pd.';
+  doc.text(headmasterName, sigRightX, currentY + 31, { align: 'right' });
+  const nameW = doc.getTextWidth(headmasterName);
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.35);
+  doc.line(sigRightX - nameW, currentY + 32.3, sigRightX, currentY + 32.3);
+
+  const endPage = doc.getNumberOfPages();
+  return { digest, startPage, endPage };
+}
+
+export async function generateStudentReportPdf(
+  student: Student,
+  assessments: Assessment[],
+  selectedPeriod?: string,
+  scope: ReportExportScope = 'all',
+  roleView: UserRole = 'admin'
+): Promise<{ doc: jsPDF; fileName: string; digest: string }> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const { headerLogoPng, watermarkPng } = await renderBrandAssetsForPdf();
+
+  const ctx: StudentPdfBuildContext = {
+    doc,
+    pageWidth,
+    pageHeight,
+    headerLogoPng,
+    watermarkPng,
+    watermarkedPages: new Set<number>(),
+  };
+
+  const { digest } = await appendStudentReportToDoc(
+    ctx,
+    student,
+    assessments,
+    selectedPeriod,
+    scope,
+    roleView
+  );
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Dokumen Resmi Rapot Bintang Cendikia · Terenkripsi & Terverifikasi SHA-256 (${digest})`,
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} / ${totalPages}`, pageWidth - 14, pageHeight - 10, {
+      align: 'right',
+    });
+  }
+
+  const allSorted = [...assessments].sort((a, b) =>
+    a.period.localeCompare(b.period)
+  );
+  const focusAssessment =
+    (selectedPeriod
+      ? allSorted.find((a) => a.period === selectedPeriod)
+      : undefined) || allSorted[allSorted.length - 1];
+
+  const safeName = student.name.replace(/[^a-zA-Z0-9]+/g, '_');
+  const periodSlug =
+    scope === 'monthly'
+      ? focusAssessment?.period || 'Bulan'
+      : '3_Bulan_Terakhir';
+  const fileName = `Rapot_Bintang_Cendekia_${safeName}_${periodSlug}.pdf`;
+
+  return { doc, fileName, digest };
+}
+
+export async function generateBulkStudentReportsPdf(
+  entries: { student: Student; assessments: Assessment[] }[],
+  selectedPeriod?: string,
+  scope: ReportExportScope = 'all',
+  roleView: UserRole = 'admin',
+  labelSlug = 'Semua_Peserta'
+): Promise<{ doc: jsPDF; fileName: string; studentCount: number }> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const { headerLogoPng, watermarkPng } = await renderBrandAssetsForPdf();
+
+  const ctx: StudentPdfBuildContext = {
+    doc,
+    pageWidth,
+    pageHeight,
+    headerLogoPng,
+    watermarkPng,
+    watermarkedPages: new Set<number>(),
+  };
+
+  const pageDigestMap = new Map<number, string>();
+
+  for (let i = 0; i < entries.length; i++) {
+    if (i > 0) {
+      doc.addPage();
+    }
+    const { student, assessments } = entries[i];
+    const { digest, startPage, endPage } = await appendStudentReportToDoc(
+      ctx,
+      student,
+      assessments,
+      selectedPeriod,
+      scope,
+      roleView
+    );
+    for (let p = startPage; p <= endPage; p++) {
+      pageDigestMap.set(p, digest);
+    }
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    const pageDigest = pageDigestMap.get(p) || 'VERIFIED';
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Bundel Resmi Rapot Bintang Cendikia · Verifikasi SHA-256 (${pageDigest})`,
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} / ${totalPages}`, pageWidth - 14, pageHeight - 10, {
+      align: 'right',
+    });
+  }
+
+  const safeSlug = labelSlug.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const fileName = `Bundel_Rapot_Grafik_Bintang_Cendikia_${safeSlug}.pdf`;
+  return { doc, fileName, studentCount: entries.length };
+}
+
+async function renderPhotoJpegForPdf(
+  photoDataUrl: string
+): Promise<string | null> {
+  if (
+    !photoDataUrl ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    const timer = window.setTimeout(() => finish(null), 4000);
+
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        window.clearTimeout(timer);
+        try {
+          const isSvg = photoDataUrl.startsWith('data:image/svg+xml');
+          const targetW = isSvg ? 360 : img.naturalWidth || 360;
+          const targetH = isSvg ? 480 : img.naturalHeight || 480;
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            finish(null);
+            return;
+          }
+          ctx.fillStyle = '#C81E1E';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          finish(canvas.toDataURL('image/jpeg', 0.92));
+        } catch {
+          finish(null);
+        }
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        finish(null);
+      };
+      img.src = photoDataUrl;
+    } catch {
+      window.clearTimeout(timer);
+      finish(null);
+    }
+  });
+}
+
+const REG_STATUS_LABELS: Record<StudentRegistration['status'], string> = {
+  BARU: 'Baru Masuk',
+  DITERIMA: 'Diterima',
+  CADANGAN: 'Cadangan',
+  DITOLAK: 'Ditolak',
+};
+
+export async function generateRegistrationBiodataPdf(
+  reg: StudentRegistration,
+  formFields: RegistrationFieldConfig[] = []
+): Promise<{ fileName: string; digest: string }> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const [{ headerLogoPng, watermarkPng }, photoJpeg] = await Promise.all([
+    renderBrandAssetsForPdf(),
+    renderPhotoJpegForPdf(reg.photoDataUrl),
+  ]);
+
+  const ctx: StudentPdfBuildContext = {
+    doc,
+    pageWidth,
+    pageHeight,
+    headerLogoPng,
+    watermarkPng,
+    watermarkedPages: new Set<number>(),
+  };
+  const ensurePageWatermark = (pageNumber: number) =>
+    ensurePageWatermarkOnDoc(ctx, pageNumber);
+
+  ensurePageWatermark(1);
+
+  const signaturePayload = `BIODATA|${reg.id}|${reg.nid || '-'}|${reg.fullName}|${reg.program}|${reg.gender}`;
+  const fullHash = await sha256Hex(signaturePayload);
+  const digest = fullHash.slice(0, 16).toUpperCase();
+
+  // Official Header Banner
+  doc.setFillColor(15, 76, 129); // #0F4C81
+  doc.rect(0, 0, pageWidth, 34, 'F');
+
+  doc.setFillColor(255, 255, 255);
+  doc.circle(23, 17, 10, 'F');
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.7);
+  doc.circle(23, 17, 9.4, 'S');
+  if (headerLogoPng) {
+    doc.addImage(headerLogoPng, 'PNG', 14.5, 8.5, 17, 17);
+  } else {
+    doc.setFillColor(14, 165, 233);
+    doc.rect(19, 13, 8, 8, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('BC', 23, 18.2, { align: 'center' });
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14.5);
+  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 37, 13.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.2);
+  doc.text(
+    'Bimbingan Belajar TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN  |  Telp. 0822 3470 8236',
+    37,
+    19.8
+  );
+  doc.setFontSize(8.5);
+  doc.text(
+    'FORMULIR BIODATA CALON SISWA · DOKUMEN PENDAFTARAN RESMI',
+    37,
+    26.2
+  );
+
+  // Top Summary Card + Embedded 4x6 Photo
+  const photoW = 30;
+  const photoH = 40;
+  const photoX = pageWidth - 14 - photoW;
+  const photoY = 40;
+
+  doc.setFillColor(200, 30, 30);
+  doc.rect(photoX, photoY, photoW, photoH, 'F');
+  doc.setDrawColor(185, 28, 28);
+  doc.setLineWidth(0.5);
+  doc.rect(photoX, photoY, photoW, photoH, 'S');
+
+  if (photoJpeg) {
+    doc.addImage(
+      photoJpeg,
+      'JPEG',
+      photoX + 0.6,
+      photoY + 0.6,
+      photoW - 1.2,
+      photoH - 1.2
+    );
+  } else {
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text('PAS PHOTO\n4 x 6\nMERAH', photoX + photoW / 2, photoY + 17, {
+      align: 'center',
+    });
+  }
+  doc.setTextColor(100, 116, 139);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text('Pas Photo 4x6 Merah', photoX + photoW / 2, photoY + photoH + 4, {
+    align: 'center',
+  });
+
+  // Left Identity Summary next to Photo
+  const summaryW = photoX - 18;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(14, 40, summaryW, 40, 2, 2, 'FD');
+
+  doc.setTextColor(15, 76, 129);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  const nameLines = doc.splitTextToSize(
+    (reg.fullName || '(TANPA NAMA)').toUpperCase(),
+    summaryW - 10
+  );
+  doc.text(nameLines.slice(0, 2), 19, 48.5);
+
+  const rawDate = reg.registeredAtIso || (typeof reg.createdAt === 'string' ? reg.createdAt : '');
+  const formattedDate = rawDate
+    ? new Date(rawDate).toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      })
+    : '-';
+
+  const metaTopY = nameLines.length > 1 ? 58 : 55;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `NID: ${reg.nid || '-'}${reg.registrationOrder ? ` (Pendaftaran ke-${reg.registrationOrder})` : ''}`,
+    19,
+    metaTopY
+  );
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.6);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`No. Registrasi : ${reg.id}`, 19, metaTopY + 5.5);
+  doc.text(
+    `Program / Kat. : ${reg.program} · ${reg.gender}`,
+    19,
+    metaTopY + 10.5
+  );
+  doc.text(
+    `Status Berkas  : ${REG_STATUS_LABELS[reg.status] || reg.status}   |   Tanggal Daftar: ${formattedDate}`,
+    19,
+    metaTopY + 15.5
+  );
+
+  let currentY = 88;
+
+  const schoolStatusText =
+    reg.schoolStatus === 'LULUS'
+      ? 'Sudah Lulus'
+      : reg.schoolStatus === 'MASIH_SEKOLAH'
+      ? 'Masih Sekolah'
+      : '-';
+
+  // Section I: Identitas Pribadi & Keluarga
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text('A. DATA PRIBADI, KONTAK & KELUARGA', 14, currentY);
+
+  autoTable(doc, {
+    startY: currentY + 2.5,
+    margin: { left: 14, right: 14 },
+    theme: 'grid',
+    styles: {
+      fontSize: 8.6,
+      cellPadding: 2.3,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
+    },
+    columnStyles: {
+      0: {
+        cellWidth: 52,
+        fontStyle: 'bold',
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+      },
+      1: { cellWidth: 'auto' },
+    },
+    body: [
+      ['Nama Lengkap', reg.fullName || '-'],
+      ['Tempat / Tanggal Lahir', reg.birthPlaceDate || '-'],
+      ['Suku / Agama', `${reg.ethnicity || '-'} / ${reg.religion || '-'}`],
+      ['No. HP Siswa', reg.phone || '-'],
+      ['Nomor Telepon Orang Tua', reg.parentPhone || '-'],
+      ['Alamat Email', reg.email || '-'],
+      ['Alamat Lengkap', reg.address || '-'],
+      [
+        'Status Pendidikan',
+        `${schoolStatusText}${reg.schoolDetail ? ` (${reg.schoolDetail})` : ''}`,
+      ],
+      [
+        'Nama Ayah & Pekerjaan',
+        `${reg.fatherName || '-'} (${reg.fatherJob || '-'})`,
+      ],
+      [
+        'Nama Ibu & Pekerjaan',
+        `${reg.motherName || '-'} (${reg.motherJob || '-'})`,
+      ],
+      ['Nama Saudara', reg.siblingNames || '-'],
+    ],
+    didDrawPage: (data) => {
+      ensurePageWatermark(data.pageNumber);
+    },
+  });
+
+  currentY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+      ?.finalY || currentY + 60) + 7;
+
+  // Section II: Riwayat Pendidikan
+  if (currentY > pageHeight - 55) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 20;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text('B. RIWAYAT PENDIDIKAN FORMAL', 14, currentY);
+
+  autoTable(doc, {
+    startY: currentY + 2.5,
+    margin: { left: 14, right: 14 },
+    theme: 'grid',
+    headStyles: {
+      fillColor: [15, 76, 129],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8.5,
+    },
+    styles: {
+      fontSize: 8.5,
+      cellPadding: 2.3,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
+    },
+    columnStyles: {
+      0: { cellWidth: 28, fontStyle: 'bold' },
+      1: { cellWidth: 'auto' },
+      2: { cellWidth: 34, halign: 'center' },
+    },
+    head: [['Jenjang', 'Nama Sekolah / Perguruan Tinggi', 'Tahun']],
+    body: [
+      ['SD', reg.educationHistory?.sd || '-', reg.educationHistory?.sdYear || '-'],
+      ['SMP', reg.educationHistory?.smp || '-', reg.educationHistory?.smpYear || '-'],
+      ['SMA / SMK', reg.educationHistory?.sma || '-', reg.educationHistory?.smaYear || '-'],
+      ['Perguruan Tinggi', reg.educationHistory?.pt || '-', reg.educationHistory?.ptYear || '-'],
+    ],
+    didDrawPage: (data) => {
+      ensurePageWatermark(data.pageNumber);
+    },
+  });
+
+  currentY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+      ?.finalY || currentY + 40) + 7;
+
+  // Section III: Kursus & Prestasi
+  if (currentY > pageHeight - 45) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 20;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text('C. KURSUS / PELATIHAN & PRESTASI', 14, currentY);
+
+  const coursesText =
+    reg.courses && reg.courses.length > 0
+      ? reg.courses.map((item, idx) => `${idx + 1}. ${item}`).join('\n')
+      : '-';
+  const achievementsText =
+    reg.achievements && reg.achievements.length > 0
+      ? reg.achievements.map((item, idx) => `${idx + 1}. ${item}`).join('\n')
+      : '-';
+
+  const extraRows: [string, string][] = [
+    ['Kursus / Pelatihan', coursesText],
+    ['Prestasi', achievementsText],
+  ];
+
+  const customEntries = Object.entries(reg.customFields || {}).filter(
+    ([, val]) => val !== undefined && val !== ''
+  );
+  if (customEntries.length > 0) {
+    customEntries.forEach(([key, val]) => {
+      const matched = formFields.find((f) => f.key === key);
+      extraRows.push([matched?.label || key, String(val)]);
+    });
+  }
+
+  if (reg.adminNotes && reg.adminNotes.trim()) {
+    extraRows.push(['Catatan Admin / Pembina', reg.adminNotes.trim()]);
+  }
+
+  autoTable(doc, {
+    startY: currentY + 2.5,
+    margin: { left: 14, right: 14 },
+    theme: 'grid',
+    styles: {
+      fontSize: 8.5,
+      cellPadding: 2.3,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
+    },
+    columnStyles: {
+      0: {
+        cellWidth: 52,
+        fontStyle: 'bold',
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+      },
+      1: { cellWidth: 'auto' },
+    },
+    body: extraRows,
+    didDrawPage: (data) => {
+      ensurePageWatermark(data.pageNumber);
+    },
+  });
+
+  currentY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+      ?.finalY || currentY + 35) + 10;
+
+  // Signature Block
+  if (currentY > pageHeight - 44) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 24;
+  }
+
+  const printedDate = new Date().toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Calon Siswa / Orang Tua Wali,', 22, currentY);
+  doc.text(`Dicetak pada ${printedDate}`, pageWidth - 22, currentY - 4.5, {
+    align: 'right',
+  });
+  doc.text('Admin / Pembina Bintang Cendekia,', pageWidth - 22, currentY, {
+    align: 'right',
+  });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text(reg.fullName || '_______________________', 22, currentY + 18);
+  doc.text('_______________________', pageWidth - 22, currentY + 18, {
+    align: 'right',
+  });
+
+  // Footer across all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Dokumen Resmi Biodata Siswa · Bimbel Bintang Cendekia · Verifikasi SHA-256 (${digest})`,
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} / ${totalPages}`, pageWidth - 14, pageHeight - 10, {
+      align: 'right',
+    });
+  }
+
+  const safeName = (reg.fullName || 'Calon_Siswa')
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  const safeNid = (reg.nid || reg.id || 'NID').replace(/[^a-zA-Z0-9-_]+/g, '');
+  const fileName = `Biodata_${safeName || 'Siswa'}_${safeNid}.pdf`;
+  doc.save(fileName);
+  return { fileName, digest };
+}

@@ -1,0 +1,2104 @@
+import React, { useMemo, useState } from 'react';
+import {
+  LogIn,
+  Sun,
+  Moon,
+  ArrowRight,
+  Phone,
+  Mail,
+  MapPin,
+  Clock,
+  CheckCircle2,
+  Camera,
+  AlertTriangle,
+  ShieldCheck,
+  Award,
+  X,
+  Plus,
+  Trash2,
+  FileCheck2,
+  Printer,
+  ArrowLeft,
+  UserPlus,
+  Navigation,
+  LocateFixed,
+  Copy,
+  Check,
+  ExternalLink,
+  CalendarClock,
+  Building2,
+} from 'lucide-react';
+import { BintangCendekiaLogo } from './BintangCendekiaLogo';
+import { BimbelLocationMap, LatLngPoint } from './BimbelLocationMap';
+import {
+  EducationHistoryRecord,
+  GenderType,
+  ProgramType,
+  RegistrationFieldConfig,
+  SchoolStatusType,
+  SiteConfigData,
+  StudentRegistration,
+  TrainingGalleryCategory,
+  TrainingGalleryItem,
+} from '../types';
+import { resolveSiteImageUrl } from '../data/siteDefaults';
+import {
+  checkRedBackgroundPhoto,
+  compressImageFile,
+  RedBackgroundCheckResult,
+} from '../lib/imageUtils';
+
+interface PublicPortalScreenProps {
+  siteConfig: SiteConfigData;
+  viewMode: 'profile' | 'register';
+  onChangeViewMode: (mode: 'profile' | 'register') => void;
+  onGoToLogin: () => void;
+  onSubmitRegistration: (
+    payload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'>
+  ) => Promise<StudentRegistration>;
+  isDark: boolean;
+  onToggleTheme: () => void;
+}
+
+const EMPTY_EDUCATION: EducationHistoryRecord = {
+  sd: '',
+  sdYear: '',
+  smp: '',
+  smpYear: '',
+  sma: '',
+  smaYear: '',
+  pt: '',
+  ptYear: '',
+};
+
+const TRAINING_CATEGORIES: Array<'ALL' | TrainingGalleryCategory> = [
+  'ALL',
+  'Fisik & Samapta',
+  'Kelas Akademik SKD',
+  'Psikotes & Wawancara',
+  'Simulasi CAT',
+];
+
+export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
+  siteConfig,
+  viewMode,
+  onChangeViewMode,
+  onGoToLogin,
+  onSubmitRegistration,
+  isDark,
+  onToggleTheme,
+}) => {
+  const {
+    profile,
+    trainingGallery,
+    alumniGallery,
+    trainingSchedule = [],
+    branches = [],
+    formFields,
+  } = siteConfig;
+
+  const [trainingFilter, setTrainingFilter] = useState<'ALL' | TrainingGalleryCategory>('ALL');
+  const [scheduleFilter, setScheduleFilter] = useState<'ALL' | TrainingGalleryCategory>('ALL');
+  const [alumniProgramFilter, setAlumniProgramFilter] = useState<string>('ALL');
+  const [lightboxItem, setLightboxItem] = useState<TrainingGalleryItem | null>(null);
+
+  // Registration Form State
+  const [program, setProgram] = useState<Exclude<ProgramType, 'TNI/POLRI'>>('TNI');
+  const [gender, setGender] = useState<GenderType>('PUTRA');
+  const [fullName, setFullName] = useState('');
+  const [birthPlaceDate, setBirthPlaceDate] = useState('');
+  const [ethnicity, setEthnicity] = useState('');
+  const [religion, setReligion] = useState('Islam');
+  const [address, setAddress] = useState('');
+  const [phone, setPhone] = useState('');
+  const [parentPhone, setParentPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [fatherName, setFatherName] = useState('');
+  const [fatherJob, setFatherJob] = useState('');
+  const [motherName, setMotherName] = useState('');
+  const [motherJob, setMotherJob] = useState('');
+  const [siblingNames, setSiblingNames] = useState('');
+  const [schoolStatus, setSchoolStatus] = useState<SchoolStatusType>('MASIH_SEKOLAH');
+  const [schoolDetail, setSchoolDetail] = useState('');
+  const [educationHistory, setEducationHistory] =
+    useState<EducationHistoryRecord>(EMPTY_EDUCATION);
+  const [courses, setCourses] = useState<string[]>(['', '', '', '']);
+  const [achievements, setAchievements] = useState<string[]>(['', '', '']);
+  const [photoDataUrl, setPhotoDataUrl] = useState('');
+  const [redCheck, setRedCheck] = useState<RedBackgroundCheckResult | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [customValues, setCustomValues] = useState<Record<string, string>>({});
+
+  const [submitting, setSubmitting] = useState(false);
+  const [formErrors, setFormErrors] = useState<string[]>([]);
+  const [submittedRecord, setSubmittedRecord] = useState<StudentRegistration | null>(null);
+
+  // GPS, Multi-Branch & Visitor Location State
+  const [visitorCoords, setVisitorCoords] = useState<LatLngPoint | null>(null);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [copiedCoords, setCopiedCoords] = useState(false);
+  const [selectedLocationId, setSelectedLocationId] = useState<string>('pusat');
+
+  const campusLat =
+    typeof profile.latitude === 'number' && Number.isFinite(profile.latitude)
+      ? profile.latitude
+      : 0.507068;
+  const campusLng =
+    typeof profile.longitude === 'number' && Number.isFinite(profile.longitude)
+      ? profile.longitude
+      : 101.447779;
+
+  const allLocations = useMemo(() => {
+    const primary = {
+      id: 'pusat',
+      name: `${profile.name} (Sekretariat Pusat)`,
+      shortName: 'Sekretariat Pusat',
+      address: profile.address,
+      latitude: campusLat,
+      longitude: campusLng,
+      locationNotes: profile.locationNotes,
+      phone: profile.phone,
+      whatsapp: profile.whatsapp,
+      operatingHours: profile.operatingHours,
+      isPrimary: true,
+    };
+    const branchList = (branches || []).map((b) => ({
+      id: b.id,
+      name: b.name,
+      shortName: b.name,
+      address: b.address,
+      latitude:
+        typeof b.latitude === 'number' && Number.isFinite(b.latitude)
+          ? b.latitude
+          : campusLat,
+      longitude:
+        typeof b.longitude === 'number' && Number.isFinite(b.longitude)
+          ? b.longitude
+          : campusLng,
+      locationNotes: b.locationNotes,
+      phone: b.phone || profile.phone,
+      whatsapp: b.whatsapp || profile.whatsapp,
+      operatingHours: b.operatingHours || profile.operatingHours,
+      isPrimary: false,
+    }));
+    return [primary, ...branchList];
+  }, [profile, campusLat, campusLng, branches]);
+
+  const activeLocation = useMemo(
+    () => allLocations.find((loc) => loc.id === selectedLocationId) || allLocations[0],
+    [allLocations, selectedLocationId]
+  );
+
+  const calcDistanceKm = (lat: number, lng: number): number | null => {
+    if (!visitorCoords) return null;
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const R = 6371;
+    const dLat = toRad(lat - visitorCoords.lat);
+    const dLon = toRad(lng - visitorCoords.lng);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(visitorCoords.lat)) *
+        Math.cos(toRad(lat)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return Number((R * c).toFixed(2));
+  };
+
+  const activeDistanceKm = calcDistanceKm(
+    activeLocation.latitude,
+    activeLocation.longitude
+  );
+
+  const handleDetectVisitorGps = () => {
+    if (!navigator.geolocation) {
+      setGpsError('Perangkat atau browser tidak mendukung layanan GPS.');
+      return;
+    }
+    setLocatingGps(true);
+    setGpsError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setVisitorCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+        setLocatingGps(false);
+      },
+      (err) => {
+        setLocatingGps(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsError('Izin akses lokasi GPS ditolak oleh browser.');
+        } else {
+          setGpsError('Lokasi GPS perangkat tidak berhasil diambil.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleCopyCoordinates = async () => {
+    const coordText = `${activeLocation.latitude.toFixed(6)}, ${activeLocation.longitude.toFixed(6)}`;
+    try {
+      await navigator.clipboard.writeText(coordText);
+      setCopiedCoords(true);
+      window.setTimeout(() => setCopiedCoords(false), 2500);
+    } catch {
+      setCopiedCoords(false);
+    }
+  };
+
+  const fieldMap = useMemo(
+    () => new Map(formFields.map((f) => [f.key, f])),
+    [formFields]
+  );
+
+  const customFields = useMemo(
+    () => formFields.filter((f) => f.isCustom && f.enabled),
+    [formFields]
+  );
+
+  const isFieldEnabled = (key: string): boolean => fieldMap.get(key)?.enabled ?? true;
+  const isFieldRequired = (key: string): boolean => {
+    const f = fieldMap.get(key);
+    return Boolean(f && f.enabled && f.required);
+  };
+  const getFieldLabel = (key: string, fallback: string): string =>
+    fieldMap.get(key)?.label || fallback;
+  const getFieldPlaceholder = (key: string, fallback = ''): string =>
+    fieldMap.get(key)?.placeholder || fallback;
+
+  const filteredTraining = useMemo(() => {
+    if (trainingFilter === 'ALL') return trainingGallery;
+    return trainingGallery.filter((item) => item.category === trainingFilter);
+  }, [trainingGallery, trainingFilter]);
+
+  const filteredSchedule = useMemo(() => {
+    if (scheduleFilter === 'ALL') return trainingSchedule;
+    return trainingSchedule.filter((item) => item.category === scheduleFilter);
+  }, [trainingSchedule, scheduleFilter]);
+
+  const alumniPrograms = useMemo(() => {
+    const set = new Set(alumniGallery.map((a) => a.program).filter(Boolean));
+    return ['ALL', ...Array.from(set)];
+  }, [alumniGallery]);
+
+  const filteredAlumni = useMemo(() => {
+    if (alumniProgramFilter === 'ALL') return alumniGallery;
+    return alumniGallery.filter((a) => a.program === alumniProgramFilter);
+  }, [alumniGallery, alumniProgramFilter]);
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoUploading(true);
+    setFormErrors([]);
+    try {
+      const compressed = await compressImageFile(file, {
+        maxWidth: 300,
+        maxHeight: 400,
+        quality: 0.8,
+        fillBackgroundColor: '#C81E1E',
+      });
+      setPhotoDataUrl(compressed);
+      const check = await checkRedBackgroundPhoto(compressed);
+      setRedCheck(check);
+    } catch (err) {
+      setFormErrors([
+        err instanceof Error ? err.message : 'Gagal memproses file foto.',
+      ]);
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const resetRegistrationForm = () => {
+    setFullName('');
+    setBirthPlaceDate('');
+    setEthnicity('');
+    setReligion('Islam');
+    setAddress('');
+    setPhone('');
+    setParentPhone('');
+    setEmail('');
+    setFatherName('');
+    setFatherJob('');
+    setMotherName('');
+    setMotherJob('');
+    setSiblingNames('');
+    setSchoolStatus('MASIH_SEKOLAH');
+    setSchoolDetail('');
+    setEducationHistory(EMPTY_EDUCATION);
+    setCourses(['', '', '', '']);
+    setAchievements(['', '', '']);
+    setPhotoDataUrl('');
+    setRedCheck(null);
+    setCustomValues({});
+    setFormErrors([]);
+    setSubmittedRecord(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const errors: string[] = [];
+
+    const checkText = (key: string, val: string, fallback: string) => {
+      if (isFieldRequired(key) && !val.trim()) {
+        errors.push(`${getFieldLabel(key, fallback)} wajib diisi.`);
+      }
+    };
+
+    checkText('fullName', fullName, 'Nama Lengkap');
+    checkText('birthPlaceDate', birthPlaceDate, 'Tempat / Tgl Lahir');
+    checkText('ethnicity', ethnicity, 'Suku');
+    checkText('religion', religion, 'Agama');
+    checkText('address', address, 'Alamat Lengkap');
+    checkText('phone', phone, 'No. HP Siswa');
+    checkText('parentPhone', parentPhone, 'Nomor Telepon Orang Tua');
+    checkText('email', email, 'Email');
+    checkText('fatherName', fatherName, 'Nama Ayah');
+    checkText('fatherJob', fatherJob, 'Pekerjaan Ayah');
+    checkText('motherName', motherName, 'Nama Ibu');
+    checkText('motherJob', motherJob, 'Pekerjaan Ibu');
+    checkText('siblingNames', siblingNames, 'Nama Saudara');
+    checkText('schoolStatus', schoolStatus, 'Status Pendidikan');
+    checkText('schoolDetail', schoolDetail, 'Asal Sekolah / Kelas');
+
+    if (isFieldRequired('educationHistory')) {
+      const hasAnyEdu =
+        educationHistory.sd.trim() ||
+        educationHistory.smp.trim() ||
+        educationHistory.sma.trim() ||
+        educationHistory.pt.trim();
+      if (!hasAnyEdu) {
+        errors.push('Minimal satu baris Riwayat Pendidikan wajib diisi.');
+      }
+    }
+
+    const cleanCourses = courses.map((c) => c.trim()).filter(Boolean).slice(0, 10);
+    if (isFieldRequired('courses') && cleanCourses.length === 0) {
+      errors.push(`${getFieldLabel('courses', 'Kursus / Pelatihan')} wajib diisi minimal 1 item.`);
+    }
+
+    const cleanAchievements = achievements.map((a) => a.trim()).filter(Boolean).slice(0, 10);
+    if (isFieldRequired('achievements') && cleanAchievements.length === 0) {
+      errors.push(`${getFieldLabel('achievements', 'Prestasi')} wajib diisi minimal 1 item.`);
+    }
+
+    if (isFieldRequired('photoDataUrl') && !photoDataUrl) {
+      errors.push('Pas Photo 4x6 Background Merah wajib diunggah.');
+    }
+
+    customFields.forEach((cf) => {
+      const val = (customValues[cf.key] || '').trim();
+      if (cf.required && !val) {
+        errors.push(`${cf.label} wajib diisi.`);
+      }
+    });
+
+    if (errors.length > 0) {
+      setFormErrors(errors);
+      return;
+    }
+
+    setFormErrors([]);
+    setSubmitting(true);
+    const regId = `reg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const sanitizedCustom: Record<string, string> = {};
+    customFields.slice(0, 30).forEach((cf) => {
+      const v = (customValues[cf.key] || '').trim().slice(0, 300);
+      if (v) sanitizedCustom[cf.label.slice(0, 80)] = v;
+    });
+
+    const payload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'> = {
+      id: regId,
+      program,
+      gender,
+      fullName: fullName.trim().slice(0, 120),
+      birthPlaceDate: birthPlaceDate.trim().slice(0, 120),
+      ethnicity: ethnicity.trim().slice(0, 60),
+      religion: religion.trim().slice(0, 40),
+      address: address.trim().slice(0, 400),
+      phone: phone.trim().slice(0, 32),
+      parentPhone: parentPhone.trim().slice(0, 32),
+      email: email.trim().slice(0, 160),
+      fatherName: fatherName.trim().slice(0, 120),
+      fatherJob: fatherJob.trim().slice(0, 100),
+      motherName: motherName.trim().slice(0, 120),
+      motherJob: motherJob.trim().slice(0, 100),
+      siblingNames: siblingNames.trim().slice(0, 400),
+      schoolStatus: isFieldEnabled('schoolStatus') ? schoolStatus : '',
+      schoolDetail: schoolDetail.trim().slice(0, 160),
+      educationHistory: {
+        sd: educationHistory.sd.trim().slice(0, 160),
+        sdYear: educationHistory.sdYear.trim().slice(0, 20),
+        smp: educationHistory.smp.trim().slice(0, 160),
+        smpYear: educationHistory.smpYear.trim().slice(0, 20),
+        sma: educationHistory.sma.trim().slice(0, 160),
+        smaYear: educationHistory.smaYear.trim().slice(0, 20),
+        pt: educationHistory.pt.trim().slice(0, 160),
+        ptYear: educationHistory.ptYear.trim().slice(0, 20),
+      },
+      courses: cleanCourses,
+      achievements: cleanAchievements,
+      photoDataUrl,
+      customFields: sanitizedCustom,
+      status: 'BARU',
+      authorizedUids: [],
+    };
+
+    try {
+      const saved = await onSubmitRegistration(payload);
+      setSubmittedRecord(saved);
+    } catch (err) {
+      setFormErrors([
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengirim pendaftaran. Periksa koneksi internet dan coba lagi.',
+      ]);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const renderFieldLabel = (key: string, fallback: string) => {
+    const req = isFieldRequired(key);
+    return (
+      <span className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+        {getFieldLabel(key, fallback)}{' '}
+        {req ? (
+          <span className="text-rose-600 dark:text-rose-400 font-semibold">*</span>
+        ) : (
+          <span className="text-slate-400 dark:text-slate-500 font-normal">(Opsional)</span>
+        )}
+      </span>
+    );
+  };
+
+  const renderCustomFieldInput = (cf: RegistrationFieldConfig) => {
+    const val = customValues[cf.key] || '';
+    const onChange = (nextVal: string) =>
+      setCustomValues((prev) => ({ ...prev, [cf.key]: nextVal }));
+
+    return (
+      <div key={cf.key} className={cf.type === 'textarea' ? 'sm:col-span-2' : ''}>
+        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+          {cf.label}{' '}
+          {cf.required ? (
+            <span className="text-rose-600 dark:text-rose-400 font-semibold">*</span>
+          ) : (
+            <span className="text-slate-400 dark:text-slate-500 font-normal">(Opsional)</span>
+          )}
+        </label>
+        {cf.type === 'textarea' ? (
+          <textarea
+            rows={2}
+            value={val}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={cf.placeholder || `Masukkan ${cf.label.toLowerCase()}`}
+            className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+          />
+        ) : cf.type === 'select' ? (
+          <select
+            value={val}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+          >
+            <option value="">-- Pilih {cf.label} --</option>
+            {(cf.options || []).map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            type={cf.type === 'number' ? 'number' : cf.type === 'date' ? 'date' : 'text'}
+            value={val}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={cf.placeholder || `Masukkan ${cf.label.toLowerCase()}`}
+            className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+          />
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-dvh bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
+      {/* 3-Zone Top Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          {viewMode === 'register' ? (
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('profile')}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Kembali ke Profil</span>
+              </button>
+              <div className="hidden sm:flex items-center gap-2.5 min-w-0 pl-2 border-l border-slate-200 dark:border-slate-800">
+                <BintangCendekiaLogo size="sm" />
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                    Pendaftaran Siswa Baru
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {profile.name}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <a href="#profil-bimbel" className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:flex-initial">
+              <BintangCendekiaLogo size="sm" />
+              <div className="min-w-0">
+                <p className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {profile.name}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                  Profil Lembaga &amp; Galeri Pembinaan
+                </p>
+              </div>
+            </a>
+          )}
+
+          {viewMode === 'profile' ? (
+            <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-300">
+              <a
+                href="#profil-bimbel"
+                className="hover:text-[#0F4C81] dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+              >
+                Profil Bimbel
+              </a>
+              <a
+                href="#jadwal-latihan"
+                className="hover:text-[#0F4C81] dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+              >
+                Jadwal Latihan
+              </a>
+              <a
+                href="#galeri-latihan"
+                className="hover:text-[#0F4C81] dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+              >
+                Galeri Latihan
+              </a>
+              <a
+                href="#galeri-alumni"
+                className="hover:text-[#0F4C81] dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+              >
+                Galeri Alumni
+              </a>
+              <a
+                href="#lokasi-gps"
+                className="hover:text-[#0F4C81] dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+              >
+                Lokasi &amp; Cabang
+              </a>
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('register')}
+                className="inline-flex items-center gap-1.5 text-[#0F4C81] dark:text-sky-400 font-semibold hover:underline whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Daftar Siswa</span>
+              </button>
+            </nav>
+          ) : (
+            <p className="hidden md:block text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              FORMULIR BIODATA SISWA RESMI · {profile.nomorIzin}
+            </p>
+          )}
+
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-colors shrink-0"
+              aria-label={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
+              title={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#0F4C81]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onGoToLogin}
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#0F4C81] text-white text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <span>Masuk Portal</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {viewMode === 'profile' ? (
+        <>
+          {/* Section 1: Hero & Profil Bimbel */}
+          <section
+            id="profil-bimbel"
+            className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60"
+          >
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+                <div className="lg:col-span-7 space-y-5">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-slate-600 dark:text-slate-400">
+                    <span className="font-semibold text-[#0F4C81] dark:text-sky-400">
+                      NOMOR IZIN: {profile.nomorIzin}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>SK KEMENKUMHAM RI: {profile.skKemenkumham}</span>
+                  </div>
+
+                  <h1 className="font-display text-3xl sm:text-4xl lg:text-[44px] font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.15] text-balance">
+                    {profile.name}
+                  </h1>
+
+                  <p className="text-base sm:text-lg font-medium text-[#0F4C81] dark:text-sky-400 leading-snug">
+                    {profile.tagline}
+                  </p>
+
+                  <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                    {profile.description}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onChangeViewMode('register')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap"
+                    >
+                      <span>Daftar Siswa Baru</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onGoToLogin}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-sm font-semibold rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+                    >
+                      <span>Masuk Portal Rapot</span>
+                    </button>
+                  </div>
+                </div>
+
+            <div className="lg:col-span-5">
+              <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[16/10] sm:aspect-[4/3]">
+                <img
+                  src={resolveSiteImageUrl(profile.heroImageUrl)}
+                  alt={`${profile.name} — Pelatihan Terpadu`}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Institutional Key Metrics Strip */}
+          {profile.highlights.length > 0 && (
+            <div className="mt-10 pt-8 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 lg:grid-cols-4 gap-6">
+              {profile.highlights.map((stat, idx) => (
+                <div key={`${stat.label}-${idx}`}>
+                  <p className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-[#0F4C81] dark:text-sky-400">
+                    {stat.value}
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
+                    {stat.label}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Programs & Contact Overview */}
+          <div className="mt-10 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 mb-3">
+                Program Pembinaan Resmi
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {profile.programs.map((prog, idx) => (
+                  <div
+                    key={`${prog}-${idx}`}
+                    className="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-300"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                    <span>{prog}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                Sekretariat &amp; Informasi Resmi
+              </h2>
+              <div className="space-y-2.5 text-sm text-slate-600 dark:text-slate-300">
+                <div className="flex items-start gap-2.5">
+                  <MapPin className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
+                  <span>{profile.address}</span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Phone className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                  <span className="font-mono tabular-nums">
+                    {profile.phone} · WA {profile.whatsapp}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Mail className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                  <span>{profile.email}</span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                  <span>{profile.operatingHours}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 1B: Jadwal Latihan Fisik & Akademik (Mengisi Slot Di Bawah Profil) */}
+      <section
+        id="jadwal-latihan"
+        className="border-b border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-950"
+      >
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+                Agenda Pembinaan Mingguan
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                Jadwal Latihan &amp; Kelas Pembinaan
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {TRAINING_CATEGORIES.map((cat) => {
+                const active = scheduleFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setScheduleFilter(cat)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {cat === 'ALL' ? 'Semua Jadwal' : cat}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {filteredSchedule.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+              Belum ada jadwal latihan untuk kategori ini.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {filteredSchedule.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-[#0F4C81]/50 dark:hover:border-sky-500/50 transition-colors"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md bg-[#0F4C81]/10 dark:bg-sky-500/15 text-[#0F4C81] dark:text-sky-300">
+                        <CalendarClock className="w-3.5 h-3.5" />
+                        <span>{item.dayLabel}</span>
+                      </span>
+                      <span className="text-[11px] font-medium text-teal-700 dark:text-teal-400">
+                        {item.category}
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="font-mono tabular-nums text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {item.timeRange}
+                      </p>
+                      <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 mt-1 leading-snug">
+                        {item.title}
+                      </h3>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+                    <div className="flex items-start gap-2">
+                      <MapPin className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
+                      <span>{item.location}</span>
+                    </div>
+                    {item.coachOrNotes && (
+                      <p className="text-slate-500 dark:text-slate-400 pl-5 leading-relaxed">
+                        {item.coachOrNotes}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Section 2: Galeri Latihan */}
+      <section
+        id="galeri-latihan"
+        className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16"
+      >
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+              Dokumentasi Pembinaan
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+              Galeri Latihan Fisik &amp; Akademik
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {TRAINING_CATEGORIES.map((cat) => {
+              const active = trainingFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setTrainingFilter(cat)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {cat === 'ALL' ? 'Semua Kegiatan' : cat}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {filteredTraining.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+            Belum ada dokumentasi latihan pada kategori ini.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredTraining.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setLightboxItem(item)}
+                className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden hover:border-[#0F4C81]/60 dark:hover:border-sky-500/60 transition-colors flex flex-col"
+              >
+                <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                  <img
+                    src={resolveSiteImageUrl(item.imageUrl)}
+                    alt={item.title}
+                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                  />
+                </div>
+                <div className="p-5 flex-1 flex flex-col">
+                  <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400">
+                    {item.category} · {item.dateLabel}
+                  </p>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 mt-1.5 leading-snug">
+                    {item.title}
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 line-clamp-3 leading-relaxed">
+                    {item.description}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 3: Galeri Alumni */}
+      <section
+        id="galeri-alumni"
+        className="border-y border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50"
+      >
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                Jejak Kelulusan Siswa
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                Galeri Alumni Berprestasi
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {alumniPrograms.map((prog) => {
+                const active = alumniProgramFilter === prog;
+                return (
+                  <button
+                    key={prog}
+                    type="button"
+                    onClick={() => setAlumniProgramFilter(prog)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                        : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {prog === 'ALL' ? 'Semua Jalur' : prog}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {filteredAlumni.length === 0 ? (
+            <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+              Belum ada data alumni pada jalur ini.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {filteredAlumni.map((alu) => (
+                <article
+                  key={alu.id}
+                  className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden grid grid-cols-1 sm:grid-cols-12"
+                >
+                  <div className="sm:col-span-5 aspect-[4/3] sm:aspect-auto bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <img
+                      src={resolveSiteImageUrl(alu.imageUrl)}
+                      alt={alu.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="sm:col-span-7 p-5 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400">
+                        <Award className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {alu.program} · Angkatan {alu.graduationYear}
+                        </span>
+                      </div>
+                      <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 mt-1">
+                        {alu.name}
+                      </h3>
+                      <p className="text-xs font-semibold text-[#0F4C81] dark:text-sky-400 mt-0.5">
+                        {alu.acceptedAt}
+                      </p>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 mt-2.5 leading-relaxed">
+                        &ldquo;{alu.quote}&rdquo;
+                      </p>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Bottom Registration Call-To-Action Band on Profile View */}
+      <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <div className="bg-[#0F4C81] text-white rounded-2xl p-7 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="max-w-2xl space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-sky-200">
+              Pendaftaran Peserta Baru
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold">
+              Siap Bergabung Bersama {profile.name}?
+            </h2>
+            <p className="text-sm text-sky-100/90 leading-relaxed">
+              Isi formulir biodata resmi calon siswa secara online pada halaman pendaftaran khusus kami.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('register')}
+            className="inline-flex items-center justify-center gap-2 px-6 py-3.5 bg-white text-[#0F4C81] text-sm font-bold rounded-xl hover:bg-sky-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Buka Formulir Pendaftaran</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Section 4 (Paling Bawah): Lokasi Sekretariat, Cabang-Cabang Bimbel & Lapangan Pembinaan */}
+      <section
+        id="lokasi-gps"
+        className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60"
+      >
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+                Alamat Lengkap, Cabang Bimbel &amp; Titik Lokasi GPS
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                Lokasi Sekretariat &amp; Lapangan Pembinaan
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={handleDetectVisitorGps}
+              disabled={locatingGps}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-900 text-[#0F4C81] dark:text-sky-400 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-60 whitespace-nowrap self-start md:self-auto"
+            >
+              <LocateFixed className="w-3.5 h-3.5" />
+              <span>
+                {locatingGps
+                  ? 'Mendeteksi GPS Anda...'
+                  : 'Deteksi GPS Saya & Hitung Jarak'}
+              </span>
+            </button>
+          </div>
+
+          {/* Selector Pusat & Cabang-Cabang Bimbel */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+            {allLocations.map((loc) => {
+              const isSelected = loc.id === activeLocation.id;
+              const locDistance = calcDistanceKm(loc.latitude, loc.longitude);
+              return (
+                <button
+                  key={loc.id}
+                  type="button"
+                  onClick={() => setSelectedLocationId(loc.id)}
+                  className={`text-left p-4 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
+                    isSelected
+                      ? 'bg-[#0F4C81]/5 dark:bg-sky-500/10 border-[#0F4C81] dark:border-sky-400'
+                      : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider">
+                      <Building2
+                        className={`w-3.5 h-3.5 ${
+                          loc.isPrimary
+                            ? 'text-[#0F4C81] dark:text-sky-400'
+                            : 'text-teal-700 dark:text-teal-400'
+                        }`}
+                      />
+                      <span
+                        className={
+                          loc.isPrimary
+                            ? 'text-[#0F4C81] dark:text-sky-400'
+                            : 'text-teal-700 dark:text-teal-400'
+                        }
+                      >
+                        {loc.isPrimary ? 'Sekretariat Pusat' : 'Cabang Bimbel'}
+                      </span>
+                    </div>
+                    {locDistance !== null && (
+                      <span className="font-mono tabular-nums text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                        ± {locDistance} km
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                      {loc.shortName}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
+                      {loc.address}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-5">
+              <div className="space-y-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {activeLocation.isPrimary
+                      ? 'Alamat Sekretariat Pusat'
+                      : 'Alamat Cabang Terpilih'}
+                  </p>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 mt-1">
+                    {activeLocation.name}
+                  </h3>
+                  <div className="mt-2 flex items-start gap-2.5">
+                    <MapPin className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-1" />
+                    <p className="text-sm font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
+                      {activeLocation.address}
+                    </p>
+                  </div>
+                  {activeLocation.locationNotes && (
+                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed pl-6">
+                      {activeLocation.locationNotes}
+                    </p>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Koordinat GPS Lokasi
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCoordinates()}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+                    >
+                      {copiedCoords ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                          <span>Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Salin Koordinat</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
+                    <div>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Latitude
+                      </span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {activeLocation.latitude.toFixed(6)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Longitude
+                      </span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {activeLocation.longitude.toFixed(6)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {visitorCoords && (
+                  <div className="p-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs space-y-1">
+                    <p className="font-semibold text-teal-800 dark:text-teal-300">
+                      GPS Perangkat Anda Terdeteksi
+                    </p>
+                    <p className="font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                      {visitorCoords.lat.toFixed(6)}, {visitorCoords.lng.toFixed(6)}
+                      {activeDistanceKm !== null
+                        ? ` · Jarak ke titik ini ± ${activeDistanceKm} km`
+                        : ''}
+                    </p>
+                  </div>
+                )}
+
+                {gpsError && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                    {gpsError}
+                  </div>
+                )}
+
+                <div className="pt-1 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                    <span>{activeLocation.operatingHours}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Phone className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                    <span className="font-mono tabular-nums">
+                      {activeLocation.phone} · WhatsApp {activeLocation.whatsapp}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <a
+                  href={
+                    visitorCoords
+                      ? `https://www.google.com/maps/dir/?api=1&origin=${visitorCoords.lat},${visitorCoords.lng}&destination=${activeLocation.latitude},${activeLocation.longitude}`
+                      : `https://www.google.com/maps/search/?api=1&query=${activeLocation.latitude},${activeLocation.longitude}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-xs font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>
+                    {visitorCoords
+                      ? 'Petunjuk Rute ke Lokasi Ini'
+                      : 'Buka Lokasi di Google Maps'}
+                  </span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <BimbelLocationMap
+                name={activeLocation.name}
+                address={activeLocation.address}
+                latitude={activeLocation.latitude}
+                longitude={activeLocation.longitude}
+                locations={allLocations}
+                activeLocationId={activeLocation.id}
+                onSelectMarker={(id) => setSelectedLocationId(id)}
+                visitorCoords={visitorCoords}
+                isDark={isDark}
+                heightClass="h-[340px] sm:h-[440px]"
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+        </>
+      ) : (
+      /* Dedicated Separate View: Formulir Pendaftaran Resmi (BIODATA SISWA) */
+      <section
+        id="form-daftar"
+        className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12"
+      >
+        {/* Dedicated Registration Page Header Banner */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+              Halaman Khusus Pendaftaran Siswa Baru
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+              Formulir Biodata Calon Siswa
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
+              Kolom bertanda{' '}
+              <span className="text-rose-600 dark:text-rose-400 font-semibold">*</span>{' '}
+              wajib diisi. Siapkan pas photo 4x6 berlatar belakang merah sebelum mengirim.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('profile')}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Kembali ke Profil &amp; Galeri</span>
+          </button>
+        </div>
+
+        {submittedRecord ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-center shrink-0">
+                  <FileCheck2 className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                </div>
+                <div>
+                  <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Pendaftaran Biodata Berhasil Dikirim
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+                    Nomor Registrasi:{' '}
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {submittedRecord.id}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => onChangeViewMode('profile')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Kembali ke Profil</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Cetak Bukti</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={resetRegistrationForm}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                >
+                  <span>Daftar Siswa Lain</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-start">
+              {submittedRecord.photoDataUrl && (
+                <div className="sm:col-span-3 flex flex-col items-center">
+                  <div className="w-28 aspect-[3/4] rounded-lg overflow-hidden border-2 border-rose-700 bg-[#C81E1E]">
+                    <img
+                      src={submittedRecord.photoDataUrl}
+                      alt="Pas Photo 4x6"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                    Pas Photo 4x6
+                  </span>
+                </div>
+              )}
+              <div className="sm:col-span-9 space-y-4">
+                {submittedRecord.nid && (
+                  <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+                        NID Siswa (Otomatis Urutan-Bulan-Tahun Daftar)
+                      </p>
+                      <p className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+                        {submittedRecord.nid}
+                      </p>
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 sm:text-right">
+                      <span className="block font-medium">
+                        Pendaftaran ke-{submittedRecord.registrationOrder || '-'}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {submittedRecord.registeredAtIso
+                          ? new Date(submittedRecord.registeredAtIso).toLocaleDateString('id-ID', {
+                              month: 'long',
+                              year: 'numeric',
+                            })
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Nama Lengkap</p>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">
+                      {submittedRecord.fullName || '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Program &amp; Kategori
+                    </p>
+                    <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
+                      {submittedRecord.program} · {submittedRecord.gender}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      No. HP Siswa / Orang Tua
+                    </p>
+                    <p className="font-mono text-slate-800 dark:text-slate-200">
+                      {submittedRecord.phone || '-'} / {submittedRecord.parentPhone || '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Status Pendidikan
+                    </p>
+                    <p className="font-medium text-slate-800 dark:text-slate-200">
+                      {submittedRecord.schoolStatus === 'LULUS'
+                        ? 'Lulus'
+                        : submittedRecord.schoolStatus === 'MASIH_SEKOLAH'
+                        ? 'Masih Sekolah'
+                        : '-'}{' '}
+                      {submittedRecord.schoolDetail ? `(${submittedRecord.schoolDetail})` : ''}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <form
+            onSubmit={handleSubmit}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm"
+          >
+            {/* Official Paper Header Strip */}
+            <div className="px-6 py-5 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <BintangCendekiaLogo size="md" />
+                <div>
+                  <h3 className="font-display text-lg font-bold tracking-wide text-slate-900 dark:text-slate-100 uppercase">
+                    {profile.name}
+                  </h3>
+                  <p className="text-xs font-mono text-slate-600 dark:text-slate-400 mt-0.5">
+                    NOMOR IZIN : {profile.nomorIzin}
+                  </p>
+                  <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
+                    SK KEMENKUMHAM RI : {profile.skKemenkumham}
+                  </p>
+                </div>
+              </div>
+              <div className="sm:text-right">
+                <p className="font-display text-sm font-bold tracking-widest text-[#0F4C81] dark:text-sky-400 uppercase">
+                  BIODATA SISWA
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Formulir Pendaftaran Resmi
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 sm:p-8 space-y-8">
+              {/* Top Row: Program/Gender/Identitas + Pas Photo 4x6 Merah */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-8 space-y-4">
+                  {/* Program & Gender */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {isFieldEnabled('program') && (
+                      <div>
+                        {renderFieldLabel('program', 'Program Bimbingan')}
+                        <select
+                          value={program}
+                          onChange={(e) =>
+                            setProgram(e.target.value as Exclude<ProgramType, 'TNI/POLRI'>)
+                          }
+                          className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                        >
+                          <option value="TNI">TNI</option>
+                          <option value="POLRI">POLRI</option>
+                          <option value="KEDINASAN">KEDINASAN</option>
+                          <option value="CPNS">CPNS</option>
+                          <option value="PPPK">PPPK</option>
+                          <option value="BUMN">BUMN</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {isFieldEnabled('gender') && (
+                      <div>
+                        {renderFieldLabel('gender', 'Kategori (Putra / Putri)')}
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['PUTRA', 'PUTRI'] as GenderType[]).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setGender(g)}
+                              className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-colors ${
+                                gender === g
+                                  ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              {g === 'PUTRA' ? 'Putra' : 'Putri'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Nama & TTL */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {isFieldEnabled('fullName') && (
+                      <div className="sm:col-span-2">
+                        {renderFieldLabel('fullName', 'Nama Lengkap')}
+                        <input
+                          type="text"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder={getFieldPlaceholder(
+                            'fullName',
+                            'Nama lengkap sesuai KTP / Ijazah'
+                          )}
+                          className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                        />
+                      </div>
+                    )}
+
+                    {isFieldEnabled('birthPlaceDate') && (
+                      <div className="sm:col-span-2">
+                        {renderFieldLabel('birthPlaceDate', 'Tempat / Tgl Lahir')}
+                        <input
+                          type="text"
+                          value={birthPlaceDate}
+                          onChange={(e) => setBirthPlaceDate(e.target.value)}
+                          placeholder={getFieldPlaceholder(
+                            'birthPlaceDate',
+                            'Contoh: Pekanbaru, 14 Mei 2006'
+                          )}
+                          className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                        />
+                      </div>
+                    )}
+
+                    {isFieldEnabled('ethnicity') && (
+                      <div>
+                        {renderFieldLabel('ethnicity', 'Suku')}
+                        <input
+                          type="text"
+                          value={ethnicity}
+                          onChange={(e) => setEthnicity(e.target.value)}
+                          placeholder={getFieldPlaceholder('ethnicity', 'Suku bangsa')}
+                          className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                        />
+                      </div>
+                    )}
+
+                    {isFieldEnabled('religion') && (
+                      <div>
+                        {renderFieldLabel('religion', 'Agama')}
+                        <select
+                          value={religion}
+                          onChange={(e) => setReligion(e.target.value)}
+                          className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                        >
+                          {(
+                            fieldMap.get('religion')?.options || [
+                              'Islam',
+                              'Kristen Protestan',
+                              'Katolik',
+                              'Hindu',
+                              'Buddha',
+                              'Konghucu',
+                            ]
+                          ).map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Pas Photo 4x6 Background Merah Box */}
+                {isFieldEnabled('photoDataUrl') && (
+                  <div className="lg:col-span-4 flex flex-col items-center lg:items-end">
+                    <div className="w-full max-w-[210px] bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 text-center space-y-3">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        {getFieldLabel('photoDataUrl', 'Pas Photo 4x6 Background Merah')}{' '}
+                        {isFieldRequired('photoDataUrl') ? (
+                          <span className="text-rose-600 dark:text-rose-400">*</span>
+                        ) : (
+                          <span className="text-slate-400 font-normal">(Opsional)</span>
+                        )}
+                      </p>
+
+                      <div className="mx-auto w-32 aspect-[3/4] rounded-lg overflow-hidden border-2 border-[#B91C1C] bg-[#C81E1E] flex flex-col items-center justify-center text-white relative">
+                        {photoDataUrl ? (
+                          <img
+                            src={photoDataUrl}
+                            alt="Preview Pas Photo 4x6 Background Merah"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="p-3 text-center space-y-1.5">
+                            <Camera className="w-6 h-6 mx-auto opacity-90" />
+                            <p className="text-[11px] font-semibold leading-tight">
+                              Pas Photo 4x6
+                            </p>
+                            <p className="text-[10px] opacity-90">
+                              Background Merah
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="block">
+                        <span className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] cursor-pointer transition-colors">
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>
+                            {photoUploading
+                              ? 'Memproses...'
+                              : photoDataUrl
+                              ? 'Ganti Pas Photo'
+                              : 'Unggah Foto 4x6'}
+                          </span>
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {redCheck && (
+                        <p
+                          className={`text-[11px] leading-snug text-left rounded-md px-2.5 py-1.5 border ${
+                            redCheck.looksRed
+                              ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300'
+                              : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {redCheck.message}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Alamat, Kontak Siswa, Kontak Orang Tua, Email */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                {isFieldEnabled('address') && (
+                  <div className="sm:col-span-2">
+                    {renderFieldLabel('address', 'Alamat Lengkap')}
+                    <textarea
+                      rows={2}
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder={getFieldPlaceholder(
+                        'address',
+                        'Jalan, RT/RW, Kelurahan, Kecamatan, Kota/Kabupaten'
+                      )}
+                      className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    />
+                  </div>
+                )}
+
+                {isFieldEnabled('phone') && (
+                  <div>
+                    {renderFieldLabel('phone', 'No. HP Siswa')}
+                    <input
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder={getFieldPlaceholder('phone', '08xxxxxxxxxx')}
+                      className="w-full px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    />
+                  </div>
+                )}
+
+                {isFieldEnabled('parentPhone') && (
+                  <div>
+                    {renderFieldLabel('parentPhone', 'Nomor Telepon Orang Tua / Wali')}
+                    <input
+                      type="tel"
+                      value={parentPhone}
+                      onChange={(e) => setParentPhone(e.target.value)}
+                      placeholder={getFieldPlaceholder(
+                        'parentPhone',
+                        '08xxxxxxxxxx (Aktif untuk rapot)'
+                      )}
+                      className="w-full px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    />
+                  </div>
+                )}
+
+                {isFieldEnabled('email') && (
+                  <div className="sm:col-span-2">
+                    {renderFieldLabel('email', 'Email Aktif')}
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={getFieldPlaceholder('email', 'nama@email.com')}
+                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Data Keluarga */}
+              {(isFieldEnabled('fatherName') ||
+                isFieldEnabled('fatherJob') ||
+                isFieldEnabled('motherName') ||
+                isFieldEnabled('motherJob') ||
+                isFieldEnabled('siblingNames')) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                  {isFieldEnabled('fatherName') && (
+                    <div>
+                      {renderFieldLabel('fatherName', 'Nama Ayah')}
+                      <input
+                        type="text"
+                        value={fatherName}
+                        onChange={(e) => setFatherName(e.target.value)}
+                        placeholder={getFieldPlaceholder('fatherName', 'Nama lengkap ayah')}
+                        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+
+                  {isFieldEnabled('fatherJob') && (
+                    <div>
+                      {renderFieldLabel('fatherJob', 'Pekerjaan Ayah')}
+                      <input
+                        type="text"
+                        value={fatherJob}
+                        onChange={(e) => setFatherJob(e.target.value)}
+                        placeholder={getFieldPlaceholder('fatherJob', 'Pekerjaan ayah')}
+                        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+
+                  {isFieldEnabled('motherName') && (
+                    <div>
+                      {renderFieldLabel('motherName', 'Nama Ibu')}
+                      <input
+                        type="text"
+                        value={motherName}
+                        onChange={(e) => setMotherName(e.target.value)}
+                        placeholder={getFieldPlaceholder('motherName', 'Nama lengkap ibu')}
+                        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+
+                  {isFieldEnabled('motherJob') && (
+                    <div>
+                      {renderFieldLabel('motherJob', 'Pekerjaan Ibu')}
+                      <input
+                        type="text"
+                        value={motherJob}
+                        onChange={(e) => setMotherJob(e.target.value)}
+                        placeholder={getFieldPlaceholder('motherJob', 'Pekerjaan ibu')}
+                        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+
+                  {isFieldEnabled('siblingNames') && (
+                    <div className="sm:col-span-2">
+                      {renderFieldLabel('siblingNames', 'Nama Saudara')}
+                      <textarea
+                        rows={2}
+                        value={siblingNames}
+                        onChange={(e) => setSiblingNames(e.target.value)}
+                        placeholder={getFieldPlaceholder(
+                          'siblingNames',
+                          'Nama saudara kandung (pisahkan dengan koma)'
+                        )}
+                        className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Status Pendidikan (Lulus / Masih Sekolah) & Riwayat Pendidikan */}
+              <div className="space-y-5 pt-4 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {isFieldEnabled('schoolStatus') && (
+                    <div>
+                      {renderFieldLabel(
+                        'schoolStatus',
+                        'Status Pendidikan Saat Ini (Lulus / Masih Sekolah)'
+                      )}
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          { value: 'LULUS' as const, label: 'Sudah Lulus' },
+                          { value: 'MASIH_SEKOLAH' as const, label: 'Masih Sekolah' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setSchoolStatus(opt.value)}
+                            className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-colors ${
+                              schoolStatus === opt.value
+                                ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                                : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {isFieldEnabled('schoolDetail') && (
+                    <div>
+                      {renderFieldLabel(
+                        'schoolDetail',
+                        'Asal Sekolah / Kelas / Perguruan Tinggi'
+                      )}
+                      <input
+                        type="text"
+                        value={schoolDetail}
+                        onChange={(e) => setSchoolDetail(e.target.value)}
+                        placeholder={getFieldPlaceholder(
+                          'schoolDetail',
+                          'Contoh: SMAN 1 Pekanbaru (Kelas XII)'
+                        )}
+                        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Pendidikan Table & Kursus/Pelatihan mirroring the paper form */}
+                {(isFieldEnabled('educationHistory') || isFieldEnabled('courses')) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    {isFieldEnabled('educationHistory') && (
+                      <div className="lg:col-span-7">
+                        {renderFieldLabel(
+                          'educationHistory',
+                          'Riwayat Pendidikan & Tahun Lulus'
+                        )}
+                        <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                          <table className="w-full text-sm">
+                            <thead className="bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                              <tr>
+                                <th className="px-3 py-2 text-left w-16">Jenjang</th>
+                                <th className="px-3 py-2 text-left">Nama Sekolah / PT</th>
+                                <th className="px-3 py-2 text-left w-28">Tahun Lulus</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                              {(
+                                [
+                                  { label: 'SD', nameKey: 'sd', yearKey: 'sdYear' },
+                                  { label: 'SMP', nameKey: 'smp', yearKey: 'smpYear' },
+                                  { label: 'SMA', nameKey: 'sma', yearKey: 'smaYear' },
+                                  { label: 'PT', nameKey: 'pt', yearKey: 'ptYear' },
+                                ] as const
+                              ).map((row) => (
+                                <tr key={row.label}>
+                                  <td className="px-3 py-2 font-semibold text-slate-700 dark:text-slate-300">
+                                    {row.label}
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <input
+                                      type="text"
+                                      value={educationHistory[row.nameKey]}
+                                      onChange={(e) =>
+                                        setEducationHistory((prev) => ({
+                                          ...prev,
+                                          [row.nameKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder={`Nama ${row.label}`}
+                                      className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0F4C81]"
+                                    />
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <input
+                                      type="text"
+                                      value={educationHistory[row.yearKey]}
+                                      onChange={(e) =>
+                                        setEducationHistory((prev) => ({
+                                          ...prev,
+                                          [row.yearKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Tahun"
+                                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0F4C81]"
+                                    />
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {isFieldEnabled('courses') && (
+                      <div className="lg:col-span-5">
+                        {renderFieldLabel('courses', 'Kursus / Pelatihan')}
+                        <div className="space-y-2 border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50/50 dark:bg-slate-800/40">
+                          {courses.map((item, idx) => (
+                            <div key={idx} className="flex items-center gap-2">
+                              <span className="text-xs font-mono text-slate-400 w-5">
+                                {idx + 1}.
+                              </span>
+                              <input
+                                type="text"
+                                value={item}
+                                onChange={(e) =>
+                                  setCourses((prev) =>
+                                    prev.map((c, i) => (i === idx ? e.target.value : c))
+                                  )
+                                }
+                                placeholder={`Kursus / pelatihan ke-${idx + 1}`}
+                                className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0F4C81]"
+                              />
+                              {courses.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCourses((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="p-1 text-slate-400 hover:text-rose-600"
+                                  aria-label="Hapus baris kursus"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                          {courses.length < 8 && (
+                            <button
+                              type="button"
+                              onClick={() => setCourses((prev) => [...prev, ''])}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Tambah baris kursus</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Prestasi */}
+                {isFieldEnabled('achievements') && (
+                  <div>
+                    {renderFieldLabel('achievements', 'Prestasi')}
+                    <div className="space-y-2">
+                      {achievements.map((item, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <span className="text-xs font-mono text-slate-400 w-5">
+                            {idx + 1}.
+                          </span>
+                          <input
+                            type="text"
+                            value={item}
+                            onChange={(e) =>
+                              setAchievements((prev) =>
+                                prev.map((a, i) => (i === idx ? e.target.value : a))
+                              )
+                            }
+                            placeholder={`Prestasi akademik / olahraga / organisasi ke-${idx + 1}`}
+                            className="flex-1 px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                          />
+                          {achievements.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAchievements((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="p-1.5 text-slate-400 hover:text-rose-600"
+                              aria-label="Hapus baris prestasi"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {achievements.length < 8 && (
+                        <button
+                          type="button"
+                          onClick={() => setAchievements((prev) => [...prev, ''])}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Tambah baris prestasi</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Dynamic Custom Form Fields Configured by Admin */}
+              {customFields.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                  <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 mb-3">
+                    Informasi Tambahan Pendaftaran
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {customFields.map(renderCustomFieldInput)}
+                  </div>
+                </div>
+              )}
+
+              {/* Validation Errors */}
+              {formErrors.length > 0 && (
+                <div className="p-4 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                  <div className="flex items-center gap-2 font-semibold text-sm">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>Mohon lengkapi kolom wajib berikut:</span>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-0.5">
+                    {formErrors.map((err, idx) => (
+                      <li key={idx}>{err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                  <span>
+                    Data biodata langsung diterima oleh tim Admin &amp; Pembina {profile.name}.
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60 whitespace-nowrap"
+                >
+                  <span>{submitting ? 'Mengirim Biodata...' : 'Kirim Formulir Pendaftaran'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+      </section>
+      )}
+
+      {/* Footer */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-8">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+          <p>
+            © {new Date().getFullYear()} {profile.name} · Izin {profile.nomorIzin} · SK{' '}
+            {profile.skKemenkumham}
+          </p>
+          <button
+            type="button"
+            onClick={onGoToLogin}
+            className="font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+          >
+            Masuk Portal Admin / Pembina / Siswa
+          </button>
+        </div>
+      </footer>
+
+      {/* Training Gallery Lightbox Modal */}
+      {lightboxItem && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+          onClick={() => setLightboxItem(null)}
+        >
+          <div
+            className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="aspect-[16/10] bg-slate-100 dark:bg-slate-800 relative">
+              <img
+                src={resolveSiteImageUrl(lightboxItem.imageUrl)}
+                alt={lightboxItem.title}
+                className="w-full h-full object-cover"
+              />
+              <button
+                type="button"
+                onClick={() => setLightboxItem(null)}
+                className="absolute top-3 right-3 w-9 h-9 rounded-full bg-slate-950/70 text-white flex items-center justify-center hover:bg-slate-950"
+                aria-label="Tutup pratinjau"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 sm:p-6">
+              <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400">
+                {lightboxItem.category} · {lightboxItem.dateLabel}
+              </p>
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 mt-1">
+                {lightboxItem.title}
+              </h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
+                {lightboxItem.description}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

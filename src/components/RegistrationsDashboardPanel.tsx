@@ -1,0 +1,1591 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts';
+import {
+  Users,
+  Settings2,
+  Search,
+  Eye,
+  Trash2,
+  UserPlus,
+  Download,
+  Plus,
+  Save,
+  X,
+  CheckSquare,
+  Printer,
+  ArrowUp,
+  ArrowDown,
+  BarChart2,
+} from 'lucide-react';
+import {
+  RegistrationFieldConfig,
+  RegistrationFieldInputType,
+  RegistrationStatus,
+  SiteConfigData,
+  StudentRegistration,
+  UserRole,
+} from '../types';
+import { BintangCendekiaLogo } from './BintangCendekiaLogo';
+import { formatNid, parseRegistrationDate, sanitizeNidInput } from '../lib/nid';
+import { generateRegistrationBiodataPdf } from '../lib/pdfExport';
+
+interface RegistrationsDashboardPanelProps {
+  roleView: UserRole;
+  registrations: StudentRegistration[];
+  siteConfig: SiteConfigData;
+  onUpdateRegistration: (
+    id: string,
+    updates: Partial<
+      Pick<
+        StudentRegistration,
+        'status' | 'adminNotes' | 'linkedStudentId' | 'nid'
+      >
+    >
+  ) => Promise<void>;
+  onDeleteRegistration: (id: string) => Promise<void>;
+  onPromoteToStudent: (reg: StudentRegistration) => Promise<void>;
+  onSaveSiteConfig: (nextConfig: SiteConfigData) => Promise<void>;
+  onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
+  isDark?: boolean;
+}
+
+const STATUS_LABELS: Record<RegistrationStatus, string> = {
+  BARU: 'Baru Masuk',
+  DITERIMA: 'Diterima',
+  CADANGAN: 'Cadangan',
+  DITOLAK: 'Ditolak',
+};
+
+const MONTH_SHORT_ID: Record<string, string> = {
+  '01': 'Jan',
+  '02': 'Feb',
+  '03': 'Mar',
+  '04': 'Apr',
+  '05': 'Mei',
+  '06': 'Jun',
+  '07': 'Jul',
+  '08': 'Agu',
+  '09': 'Sep',
+  '10': 'Okt',
+  '11': 'Nov',
+  '12': 'Des',
+};
+
+const SECTION_LABELS: Record<string, string> = {
+  identitas: 'Identitas & Kontak',
+  keluarga: 'Data Keluarga',
+  pendidikan: 'Pendidikan & Prestasi',
+  dokumen: 'Pas Photo',
+  tambahan: 'Kolom Tambahan',
+};
+
+export const RegistrationsDashboardPanel: React.FC<
+  RegistrationsDashboardPanelProps
+> = ({
+  roleView,
+  registrations,
+  siteConfig,
+  onUpdateRegistration,
+  onDeleteRegistration,
+  onPromoteToStudent,
+  onSaveSiteConfig,
+  onStatusToast,
+  isDark = false,
+}) => {
+  const isAdmin = roleView === 'admin';
+  const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
+
+  // Filter states
+  const [searchQuery, setSearchQuery] = useState('');
+  const [programFilter, setProgramFilter] = useState('ALL');
+  const [genderFilter, setGenderFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+
+  // Detail modal states
+  const [selectedReg, setSelectedReg] = useState<StudentRegistration | null>(null);
+  const [modalStatus, setModalStatus] = useState<RegistrationStatus>('BARU');
+  const [modalNid, setModalNid] = useState('');
+  const [modalNotes, setModalNotes] = useState('');
+  const [busyAction, setBusyAction] = useState(false);
+  const [downloadingBiodataId, setDownloadingBiodataId] = useState<string | null>(
+    null
+  );
+
+  // Form field settings state
+  const [fieldsDraft, setFieldsDraft] = useState<RegistrationFieldConfig[]>(
+    siteConfig.formFields
+  );
+  const [savingFields, setSavingFields] = useState(false);
+
+  // New custom field builder
+  const [newLabel, setNewLabel] = useState('');
+  const [newType, setNewType] =
+    useState<Exclude<RegistrationFieldInputType, 'photo' | 'education_table' | 'string_list'>>('text');
+  const [newPlaceholder, setNewPlaceholder] = useState('');
+  const [newOptionsText, setNewOptionsText] = useState('');
+  const [newEnabled, setNewEnabled] = useState(true);
+  const [newRequired, setNewRequired] = useState(false);
+
+  useEffect(() => {
+    setFieldsDraft(siteConfig.formFields);
+  }, [siteConfig.formFields]);
+
+  useEffect(() => {
+    if (!isAdmin && activeTab === 'form-settings') {
+      setActiveTab('list');
+    }
+  }, [isAdmin, activeTab]);
+
+  const filteredRegistrations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return registrations.filter((reg) => {
+      if (programFilter !== 'ALL' && reg.program !== programFilter) return false;
+      if (genderFilter !== 'ALL' && reg.gender !== genderFilter) return false;
+      if (statusFilter !== 'ALL' && reg.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        reg.fullName.toLowerCase().includes(q) ||
+        (reg.nid || '').toLowerCase().includes(q) ||
+        reg.phone.toLowerCase().includes(q) ||
+        reg.parentPhone.toLowerCase().includes(q) ||
+        reg.schoolDetail.toLowerCase().includes(q) ||
+        reg.id.toLowerCase().includes(q)
+      );
+    });
+  }, [registrations, searchQuery, programFilter, genderFilter, statusFilter]);
+
+  const stats = useMemo(() => {
+    return {
+      total: registrations.length,
+      baru: registrations.filter((r) => r.status === 'BARU').length,
+      diterima: registrations.filter((r) => r.status === 'DITERIMA').length,
+      cadangan: registrations.filter((r) => r.status === 'CADANGAN').length,
+      ditolak: registrations.filter((r) => r.status === 'DITOLAK').length,
+      putra: registrations.filter((r) => r.gender === 'PUTRA').length,
+      putri: registrations.filter((r) => r.gender === 'PUTRI').length,
+    };
+  }, [registrations]);
+
+  const programChartData = useMemo(() => {
+    const basePrograms = ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'];
+    const map = new Map<
+      string,
+      { program: string; Putra: number; Putri: number; Total: number }
+    >();
+    basePrograms.forEach((p) =>
+      map.set(p, { program: p, Putra: 0, Putri: 0, Total: 0 })
+    );
+    registrations.forEach((r) => {
+      const prog = (r.program || 'LAINNYA').toUpperCase();
+      const entry = map.get(prog) || {
+        program: prog,
+        Putra: 0,
+        Putri: 0,
+        Total: 0,
+      };
+      if (r.gender === 'PUTRI') entry.Putri += 1;
+      else entry.Putra += 1;
+      entry.Total += 1;
+      map.set(prog, entry);
+    });
+    return Array.from(map.values());
+  }, [registrations]);
+
+  const monthlyChartData = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; periode: string; Putra: number; Putri: number; Total: number }
+    >();
+    registrations.forEach((r) => {
+      const regDate = parseRegistrationDate(r.registeredAtIso || r.createdAt);
+      const month = String(regDate.getMonth() + 1).padStart(2, '0');
+      const year = String(regDate.getFullYear());
+      const key = `${year}-${month}`;
+      const label = `${MONTH_SHORT_ID[month] || month} ${year}`;
+      const entry = map.get(key) || {
+        key,
+        periode: label,
+        Putra: 0,
+        Putri: 0,
+        Total: 0,
+      };
+      if (r.gender === 'PUTRI') entry.Putri += 1;
+      else entry.Putra += 1;
+      entry.Total += 1;
+      map.set(key, entry);
+    });
+    return Array.from(map.values()).sort((a, b) => a.key.localeCompare(b.key));
+  }, [registrations]);
+
+  const triggerBlobDownload = (href: string, filename: string) => {
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleDownloadPhoto = (reg: StudentRegistration) => {
+    const src = reg.photoDataUrl;
+    if (!src) {
+      onStatusToast('Foto 4x6 peserta belum tersedia untuk diunduh.', 'error');
+      return;
+    }
+
+    const nameSlug = (reg.fullName || 'Pendaftar')
+      .trim()
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 40);
+    const idSlug = (reg.nid || reg.id || 'photo').replace(/[^a-zA-Z0-9-_]+/g, '');
+    const filename = `PasPhoto_4x6_${nameSlug}_${idSlug}.jpg`;
+
+    // Direct JPEG data URL can be downloaded immediately
+    if (src.startsWith('data:image/jpeg') || src.startsWith('data:image/jpg')) {
+      triggerBlobDownload(src, filename);
+      onStatusToast(`Pas photo ${reg.fullName} berhasil diunduh.`, 'success');
+      return;
+    }
+
+    // Render PNG / SVG data URL onto canvas and export clean 4x6 JPG
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = src.startsWith('data:image/svg+xml')
+          ? 450
+          : img.naturalWidth || 450;
+        const h = src.startsWith('data:image/svg+xml')
+          ? 600
+          : img.naturalHeight || 600;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          triggerBlobDownload(src, filename);
+          return;
+        }
+        ctx.fillStyle = '#C81E1E';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const jpegUrl = canvas.toDataURL('image/jpeg', 0.94);
+        triggerBlobDownload(jpegUrl, filename);
+        onStatusToast(`Pas photo ${reg.fullName} berhasil diunduh.`, 'success');
+      } catch {
+        triggerBlobDownload(src, filename);
+      }
+    };
+    img.onerror = () => {
+      triggerBlobDownload(src, filename);
+    };
+    img.src = src;
+  };
+
+  const handleDownloadBiodataPdf = async (reg: StudentRegistration) => {
+    setDownloadingBiodataId(reg.id);
+    try {
+      const { fileName } = await generateRegistrationBiodataPdf(
+        reg,
+        siteConfig.formFields
+      );
+      onStatusToast(`Biodata PDF berhasil diunduh (${fileName}).`, 'success');
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membuat file PDF biodata siswa.',
+        'error'
+      );
+    } finally {
+      setDownloadingBiodataId(null);
+    }
+  };
+
+  const openModal = (reg: StudentRegistration) => {
+    setSelectedReg(reg);
+    setModalStatus(reg.status);
+    setModalNid(
+      reg.nid ||
+        formatNid(reg.registrationOrder || 1, reg.registeredAtIso || reg.createdAt)
+    );
+    setModalNotes(reg.adminNotes || '');
+  };
+
+  const handleSaveModalStatus = async () => {
+    if (!selectedReg) return;
+    const cleanNid = sanitizeNidInput(modalNid);
+    if (!cleanNid) {
+      onStatusToast(
+        'NID tidak boleh kosong dan hanya boleh berisi huruf, angka, atau tanda hubung.',
+        'error'
+      );
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await onUpdateRegistration(selectedReg.id, {
+        status: modalStatus,
+        nid: cleanNid,
+        adminNotes: modalNotes.trim().slice(0, 1000),
+      });
+      setModalNid(cleanNid);
+      setSelectedReg((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: modalStatus,
+              nid: cleanNid,
+              adminNotes: modalNotes.trim(),
+            }
+          : null
+      );
+      onStatusToast('Status, NID & catatan pendaftaran berhasil diperbarui.', 'success');
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui status.',
+        'error'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handlePromoteClick = async (reg: StudentRegistration) => {
+    const cleanModalNid = sanitizeNidInput(modalNid);
+    const regToPromote: StudentRegistration = cleanModalNid
+      ? { ...reg, nid: cleanModalNid }
+      : reg;
+    setBusyAction(true);
+    try {
+      await onPromoteToStudent(regToPromote);
+      setSelectedReg(null);
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal menambahkan siswa aktif.',
+        'error'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (filteredRegistrations.length === 0) {
+      onStatusToast('Tidak ada data pendaftar untuk diunduh.', 'error');
+      return;
+    }
+
+    const toRows = (list: StudentRegistration[]) =>
+      list.map((r, idx) => ({
+        No: idx + 1,
+        NID: r.nid || '-',
+        'Pendaftaran Ke-': r.registrationOrder ?? '-',
+        'No. Registrasi': r.id,
+        Program: r.program,
+        Kategori: r.gender,
+        'Nama Lengkap': r.fullName,
+        'Tempat/Tgl Lahir': r.birthPlaceDate,
+        Suku: r.ethnicity,
+        Agama: r.religion,
+        Alamat: r.address,
+        'No. HP Siswa': r.phone,
+        'No. Telp Orang Tua': r.parentPhone,
+        Email: r.email,
+        'Nama Ayah': r.fatherName,
+        'Pekerjaan Ayah': r.fatherJob,
+        'Nama Ibu': r.motherName,
+        'Pekerjaan Ibu': r.motherJob,
+        'Nama Saudara': r.siblingNames,
+        'Status Pendidikan':
+          r.schoolStatus === 'LULUS'
+            ? 'Lulus'
+            : r.schoolStatus === 'MASIH_SEKOLAH'
+            ? 'Masih Sekolah'
+            : '-',
+        'Asal Sekolah / Kelas': r.schoolDetail,
+        SD: `${r.educationHistory.sd} (${r.educationHistory.sdYear})`,
+        SMP: `${r.educationHistory.smp} (${r.educationHistory.smpYear})`,
+        SMA: `${r.educationHistory.sma} (${r.educationHistory.smaYear})`,
+        PT: `${r.educationHistory.pt} (${r.educationHistory.ptYear})`,
+        'Kursus/Pelatihan': r.courses.join('; '),
+        Prestasi: r.achievements.join('; '),
+        'Foto 4x6': r.photoDataUrl ? 'Terlampir' : 'Belum ada',
+        Status: STATUS_LABELS[r.status],
+      }));
+
+    const wb = XLSX.utils.book_new();
+    const putraRows = toRows(
+      filteredRegistrations.filter((r) => r.gender === 'PUTRA')
+    );
+    const putriRows = toRows(
+      filteredRegistrations.filter((r) => r.gender === 'PUTRI')
+    );
+
+    if (putraRows.length > 0) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(putraRows),
+        'Pendaftar Putra'
+      );
+    }
+    if (putriRows.length > 0) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(putriRows),
+        'Pendaftar Putri'
+      );
+    }
+    XLSX.writeFile(
+      wb,
+      `Rekap_Pendaftar_Bintang_Cendekia_${new Date().toISOString().slice(0, 10)}.xlsx`
+    );
+    onStatusToast('Rekap pendaftar (Putra & Putri) berhasil diunduh.', 'success');
+  };
+
+  // Form Settings Handlers
+  const toggleFieldEnabled = (key: string) => {
+    setFieldsDraft((prev) =>
+      prev.map((f) => {
+        if (f.key !== key) return f;
+        const nextEnabled = !f.enabled;
+        return {
+          ...f,
+          enabled: nextEnabled,
+          required: nextEnabled ? f.required : false,
+        };
+      })
+    );
+  };
+
+  const toggleFieldRequired = (key: string) => {
+    setFieldsDraft((prev) =>
+      prev.map((f) => {
+        if (f.key !== key) return f;
+        const nextReq = !f.required;
+        return {
+          ...f,
+          enabled: nextReq ? true : f.enabled,
+          required: nextReq,
+        };
+      })
+    );
+  };
+
+  const updateFieldLabel = (key: string, label: string) => {
+    setFieldsDraft((prev) =>
+      prev.map((f) => (f.key === key ? { ...f, label } : f))
+    );
+  };
+
+  const handleAddCustomField = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLabel.trim()) {
+      onStatusToast('Nama kolom tambahan wajib diisi.', 'error');
+      return;
+    }
+    if (fieldsDraft.length >= 60) {
+      onStatusToast('Batas maksimal 60 kolom formulir tercapai.', 'error');
+      return;
+    }
+
+    const slug = newLabel
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .slice(0, 28);
+    const key = `custom_${slug}_${Date.now().toString(36)}`;
+    const options =
+      newType === 'select'
+        ? newOptionsText
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+
+    if (newType === 'select' && (!options || options.length === 0)) {
+      onStatusToast('Isikan minimal 1 opsi pilihan (pisahkan dengan koma).', 'error');
+      return;
+    }
+
+    const nextField: RegistrationFieldConfig = {
+      key,
+      label: newLabel.trim().slice(0, 80),
+      type: newType,
+      section: 'tambahan',
+      enabled: newEnabled || newRequired,
+      required: newRequired,
+      isCustom: true,
+      placeholder: newPlaceholder.trim().slice(0, 120) || undefined,
+      options,
+    };
+
+    setFieldsDraft((prev) => [...prev, nextField]);
+    setNewLabel('');
+    setNewType('text');
+    setNewPlaceholder('');
+    setNewOptionsText('');
+    setNewEnabled(true);
+    setNewRequired(false);
+    onStatusToast(
+      'Kolom baru ditambahkan ke daftar. Klik "Simpan Pengaturan Form" untuk menerapkan.',
+      'success'
+    );
+  };
+
+  const moveCustomField = (key: string, dir: -1 | 1) => {
+    setFieldsDraft((prev) => {
+      const idx = prev.findIndex((f) => f.key === key);
+      if (idx < 0) return prev;
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length || !prev[target].isCustom) {
+        return prev;
+      }
+      const next = [...prev];
+      const temp = next[idx];
+      next[idx] = next[target];
+      next[target] = temp;
+      return next;
+    });
+  };
+
+  const handleSaveFormSettings = async () => {
+    setSavingFields(true);
+    try {
+      await onSaveSiteConfig({
+        ...siteConfig,
+        formFields: fieldsDraft,
+      });
+      onStatusToast(
+        'Pengaturan kolom & wajib isi formulir pendaftaran berhasil disimpan.',
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan form.',
+        'error'
+      );
+    } finally {
+      setSavingFields(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Tabs */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+            Dashboard Pendaftaran Siswa Baru
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            Kelola biodata pendaftar masuk, verifikasi pas photo 4x6 background merah, dan atur kolom formulir pendaftaran.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('list')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              activeTab === 'list'
+                ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Daftar Pendaftar ({registrations.length})</span>
+          </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('form-settings')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                activeTab === 'form-settings'
+                  ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <Settings2 className="w-4 h-4" />
+              <span>Pengaturan Form &amp; Wajib Isi</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Tab 1: Daftar Pendaftar */}
+      {activeTab === 'list' && (
+        <div className="space-y-5">
+          {/* Stats Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Total Pendaftar</p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                {stats.total}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Putra {stats.putra} · Putri {stats.putri}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Menunggu Verifikasi</p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-[#0F4C81] dark:text-sky-400 mt-1">
+                {stats.baru}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Status Baru</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Siswa Diterima</p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-teal-700 dark:text-teal-400 mt-1">
+                {stats.diterima}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Lolos Berkas</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Ekspor Rekap</p>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="mt-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-700"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh Excel Pendaftar</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Grafik Total Pendaftar */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+              <div className="flex items-start justify-between gap-2 mb-4">
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <BarChart2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                    <span>Grafik Total Pendaftar per Program</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Perbandingan jumlah pendaftar Putra, Putri, dan Total di tiap program
+                  </p>
+                </div>
+                <span className="text-xs font-mono font-semibold text-[#0F4C81] dark:text-sky-400 whitespace-nowrap shrink-0">
+                  Total: {stats.total}
+                </span>
+              </div>
+
+              <div className="h-56 w-full min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={programChartData}
+                    margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke={isDark ? '#1e293b' : '#e2e8f0'}
+                    />
+                    <XAxis
+                      dataKey="program"
+                      tick={{
+                        fill: isDark ? '#94a3b8' : '#475569',
+                        fontSize: 11,
+                      }}
+                      axisLine={{ stroke: isDark ? '#1e293b' : '#e2e8f0' }}
+                    />
+                    <YAxis
+                      allowDecimals={false}
+                      tick={{
+                        fill: isDark ? '#94a3b8' : '#475569',
+                        fontSize: 11,
+                      }}
+                      axisLine={{ stroke: isDark ? '#1e293b' : '#e2e8f0' }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                        border: `1px solid ${isDark ? '#334155' : '#e2e8f0'}`,
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        color: isDark ? '#f1f5f9' : '#0f172a',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar
+                      dataKey="Putra"
+                      name="Putra"
+                      fill="#0ea5e9"
+                      radius={[4, 4, 0, 0]}
+                    />
+                    <Bar
+                      dataKey="Putri"
+                      name="Putri"
+                      fill="#14b8a6"
+                      radius={[4, 4, 0, 0]}
+                    />
+                    <Bar
+                      dataKey="Total"
+                      name="Total Pendaftar"
+                      fill="#0F4C81"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <BarChart2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <span>Grafik Total Pendaftar per Bulan</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Rekap pendaftar masuk berdasarkan bulan pendaftaran · Baru {stats.baru}, Diterima {stats.diterima}, Cadangan {stats.cadangan}, Ditolak {stats.ditolak}
+                  </p>
+                </div>
+              </div>
+
+              {monthlyChartData.length === 0 ? (
+                <div className="h-56 flex items-center justify-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                  Belum ada data pendaftar untuk ditampilkan di grafik bulanan.
+                </div>
+              ) : (
+                <div className="h-56 w-full min-w-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={monthlyChartData}
+                      margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
+                    >
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke={isDark ? '#1e293b' : '#e2e8f0'}
+                      />
+                      <XAxis
+                        dataKey="periode"
+                        tick={{
+                          fill: isDark ? '#94a3b8' : '#475569',
+                          fontSize: 11,
+                        }}
+                        axisLine={{ stroke: isDark ? '#1e293b' : '#e2e8f0' }}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{
+                          fill: isDark ? '#94a3b8' : '#475569',
+                          fontSize: 11,
+                        }}
+                        axisLine={{ stroke: isDark ? '#1e293b' : '#e2e8f0' }}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                          border: `1px solid ${isDark ? '#334155' : '#e2e8f0'}`,
+                          borderRadius: '8px',
+                          fontSize: '12px',
+                          color: isDark ? '#f1f5f9' : '#0f172a',
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar
+                        dataKey="Total"
+                        name="Total Pendaftar"
+                        fill="#0F4C81"
+                        radius={[4, 4, 0, 0]}
+                      />
+                      <Bar
+                        dataKey="Putra"
+                        name="Putra"
+                        fill="#0ea5e9"
+                        radius={[4, 4, 0, 0]}
+                      />
+                      <Bar
+                        dataKey="Putri"
+                        name="Putri"
+                        fill="#14b8a6"
+                        radius={[4, 4, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Filter Toolbar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama, NID, HP, sekolah..."
+                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <select
+              value={programFilter}
+              onChange={(e) => setProgramFilter(e.target.value)}
+              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              <option value="ALL">Semua Program</option>
+              <option value="TNI">TNI</option>
+              <option value="POLRI">POLRI</option>
+              <option value="KEDINASAN">KEDINASAN</option>
+              <option value="CPNS">CPNS</option>
+              <option value="PPPK">PPPK</option>
+              <option value="BUMN">BUMN</option>
+            </select>
+            <select
+              value={genderFilter}
+              onChange={(e) => setGenderFilter(e.target.value)}
+              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              <option value="ALL">Putra &amp; Putri</option>
+              <option value="PUTRA">Putra Saja</option>
+              <option value="PUTRI">Putri Saja</option>
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              <option value="ALL">Semua Status</option>
+              <option value="BARU">Baru Masuk</option>
+              <option value="DITERIMA">Diterima</option>
+              <option value="CADANGAN">Cadangan</option>
+              <option value="DITOLAK">Ditolak</option>
+            </select>
+          </div>
+
+          {/* Registrations Table */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {filteredRegistrations.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                Belum ada data pendaftaran yang sesuai dengan filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-4 py-3">Foto</th>
+                      <th className="px-4 py-3">Nama Calon Siswa</th>
+                      <th className="px-4 py-3">Program &amp; Gender</th>
+                      <th className="px-4 py-3">Kontak Siswa / Orang Tua</th>
+                      <th className="px-4 py-3">Status Sekolah</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {filteredRegistrations.map((reg) => (
+                      <tr
+                        key={reg.id}
+                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex flex-col items-start gap-1.5">
+                            <div className="w-11 aspect-[3/4] rounded overflow-hidden border border-rose-700 bg-[#C81E1E] flex items-center justify-center text-[10px] font-bold text-white shrink-0">
+                              {reg.photoDataUrl ? (
+                                <img
+                                  src={reg.photoDataUrl}
+                                  alt={reg.fullName}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <span>4x6</span>
+                              )}
+                            </div>
+                            {reg.photoDataUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadPhoto(reg)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded hover:bg-[#0F4C81] hover:text-white hover:border-[#0F4C81] dark:hover:bg-[#0F4C81] transition-colors whitespace-nowrap"
+                                title={`Unduh pas photo 4x6 ${reg.fullName}`}
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Unduh</span>
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-slate-400">
+                                Belum ada
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900 dark:text-slate-100">
+                            {reg.fullName || '(Tanpa Nama)'}
+                          </p>
+                          <p className="text-[11px] font-mono font-semibold text-[#0F4C81] dark:text-sky-400 mt-0.5">
+                            NID: {reg.nid || '-'}
+                            {reg.registrationOrder ? ` (#${reg.registrationOrder})` : ''}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {reg.birthPlaceDate || reg.id}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
+                            {reg.program}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {reg.gender}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono">
+                          <p className="text-slate-800 dark:text-slate-200">
+                            Siswa: {reg.phone || '-'}
+                          </p>
+                          <p className="text-slate-500 dark:text-slate-400">
+                            Ortu: {reg.parentPhone || '-'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <p className="font-medium text-slate-800 dark:text-slate-200">
+                            {reg.schoolStatus === 'LULUS'
+                              ? 'Sudah Lulus'
+                              : reg.schoolStatus === 'MASIH_SEKOLAH'
+                              ? 'Masih Sekolah'
+                              : '-'}
+                          </p>
+                          <p className="text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
+                            {reg.schoolDetail || '-'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold">
+                          <span
+                            className={
+                              reg.status === 'DITERIMA'
+                                ? 'text-teal-700 dark:text-teal-400'
+                                : reg.status === 'DITOLAK'
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : reg.status === 'CADANGAN'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-[#0F4C81] dark:text-sky-400'
+                            }
+                          >
+                            {STATUS_LABELS[reg.status]}
+                          </span>
+                          {reg.linkedStudentId && (
+                            <p className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              Sudah jadi Siswa Aktif
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => openModal(reg)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Biodata</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={downloadingBiodataId === reg.id}
+                              onClick={() => handleDownloadBiodataPdf(reg)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 disabled:opacity-60 transition-colors whitespace-nowrap"
+                              title={`Unduh PDF biodata ${reg.fullName}`}
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>
+                                {downloadingBiodataId === reg.id
+                                  ? 'Membuat...'
+                                  : 'Unduh PDF'}
+                              </span>
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteRegistration(reg.id)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                                aria-label="Hapus pendaftaran"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2: Pengaturan Form & Wajib Isi (Admin-only) */}
+      {activeTab === 'form-settings' && isAdmin && (
+        <div className="space-y-6">
+          {/* Save Bar */}
+          <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+              <CheckSquare className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
+              <span>
+                Centang kolom <strong>Tampilkan di Form</strong> untuk menampilkan pertanyaan di halaman pendaftaran, dan centang <strong>Wajib Diisi</strong> untuk menandai kolom wajib.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveFormSettings}
+              disabled={savingFields}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              <span>
+                {savingFields ? 'Menyimpan...' : 'Simpan Pengaturan Form'}
+              </span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Field Checklist Table */}
+            <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Daftar Kolom Formulir Biodata Siswa
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-4 py-3">Label Kolom di Formulir</th>
+                      <th className="px-3 py-3">Bagian</th>
+                      <th className="px-3 py-3 text-center">Tampilkan</th>
+                      <th className="px-3 py-3 text-center">Wajib Diisi</th>
+                      <th className="px-3 py-3 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {fieldsDraft.map((field, idx) => (
+                      <tr key={field.key}>
+                        <td className="px-4 py-2.5">
+                          <input
+                            type="text"
+                            value={field.label}
+                            onChange={(e) =>
+                              updateFieldLabel(field.key, e.target.value)
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {SECTION_LABELS[field.section] || field.section}
+                          {field.isCustom && ' (Tambahan)'}
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={field.enabled}
+                            onChange={() => toggleFieldEnabled(field.key)}
+                            className="w-4 h-4 accent-[#0F4C81] cursor-pointer"
+                            aria-label={`Tampilkan ${field.label}`}
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={field.required}
+                            disabled={!field.enabled}
+                            onChange={() => toggleFieldRequired(field.key)}
+                            className="w-4 h-4 accent-rose-600 cursor-pointer disabled:opacity-40"
+                            aria-label={`Wajib isi ${field.label}`}
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          {field.isCustom ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => moveCustomField(field.key, -1)}
+                                disabled={
+                                  idx === 0 || !fieldsDraft[idx - 1]?.isCustom
+                                }
+                                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30"
+                                aria-label="Geser naik"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => moveCustomField(field.key, 1)}
+                                disabled={idx === fieldsDraft.length - 1}
+                                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30"
+                                aria-label="Geser turun"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFieldsDraft((prev) =>
+                                    prev.filter((f) => f.key !== field.key)
+                                  )
+                                }
+                                className="p-1 text-rose-500 hover:text-rose-700"
+                                aria-label="Hapus kolom"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Bawaan</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Add Custom Field Builder */}
+            <form
+              onSubmit={handleAddCustomField}
+              className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+            >
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                Tambah Kolom Form Baru
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tambahkan pertanyaan baru seperti Tinggi/Berat Badan, Ukuran Baju, atau Asal Info Bimbel.
+              </p>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Nama Kolom / Pertanyaan
+                </label>
+                <input
+                  type="text"
+                  value={newLabel}
+                  onChange={(e) => setNewLabel(e.target.value)}
+                  placeholder="Contoh: Tinggi Badan (cm)"
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Jenis Input
+                </label>
+                <select
+                  value={newType}
+                  onChange={(e) =>
+                    setNewType(
+                      e.target.value as Exclude<
+                        RegistrationFieldInputType,
+                        'photo' | 'education_table' | 'string_list'
+                      >
+                    )
+                  }
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="text">Teks Singkat</option>
+                  <option value="textarea">Teks Panjang / Paragraf</option>
+                  <option value="number">Angka</option>
+                  <option value="date">Tanggal</option>
+                  <option value="select">Pilihan Dropdown</option>
+                </select>
+              </div>
+
+              {newType === 'select' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Opsi Pilihan (pisahkan koma)
+                  </label>
+                  <input
+                    type="text"
+                    value={newOptionsText}
+                    onChange={(e) => setNewOptionsText(e.target.value)}
+                    placeholder="Contoh: S, M, L, XL, XXL"
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Teks Bantuan / Placeholder
+                </label>
+                <input
+                  type="text"
+                  value={newPlaceholder}
+                  onChange={(e) => setNewPlaceholder(e.target.value)}
+                  placeholder="Contoh: Masukkan tinggi badan..."
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newEnabled}
+                    onChange={(e) => setNewEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#0F4C81]"
+                  />
+                  <span>Langsung tampilkan di formulir pendaftaran</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newRequired}
+                    onChange={(e) => setNewRequired(e.target.checked)}
+                    className="w-4 h-4 accent-rose-600"
+                  />
+                  <span>Wajib diisi oleh calon siswa (*)</span>
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Kolom ke Daftar</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Biodata Siswa Detail Modal */}
+      {selectedReg && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          onClick={() => setSelectedReg(null)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[90dvh] overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Official Header */}
+            <div className="px-4 sm:px-6 py-4 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-10">
+              <div className="flex items-center gap-3 min-w-0">
+                <BintangCendekiaLogo size="sm" />
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                    BIODATA SISWA · {selectedReg.fullName}
+                  </h3>
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
+                    NID: {sanitizeNidInput(modalNid) || selectedReg.nid || '-'} · {selectedReg.id} · {selectedReg.program} · {selectedReg.gender}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                <button
+                  type="button"
+                  disabled={downloadingBiodataId === selectedReg.id}
+                  onClick={() =>
+                    handleDownloadBiodataPdf({
+                      ...selectedReg,
+                      nid: sanitizeNidInput(modalNid) || selectedReg.nid,
+                      status: modalStatus,
+                      adminNotes: modalNotes.trim() || selectedReg.adminNotes,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {downloadingBiodataId === selectedReg.id
+                      ? 'Menyiapkan PDF...'
+                      : 'Unduh Biodata PDF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Cetak</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedReg(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                  aria-label="Tutup detail"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-6">
+              {/* Top: Biodata + 4x6 Photo */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                <div className="md:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Program / Kategori</p>
+                    <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
+                      {selectedReg.program} · {selectedReg.gender}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Status Pendidikan</p>
+                    <p className="font-semibold">
+                      {selectedReg.schoolStatus === 'LULUS'
+                        ? 'Sudah Lulus'
+                        : selectedReg.schoolStatus === 'MASIH_SEKOLAH'
+                        ? 'Masih Sekolah'
+                        : '-'}{' '}
+                      {selectedReg.schoolDetail ? `(${selectedReg.schoolDetail})` : ''}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Tempat / Tgl Lahir</p>
+                    <p className="font-medium">{selectedReg.birthPlaceDate || '-'}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Suku / Agama</p>
+                    <p className="font-medium">
+                      {selectedReg.ethnicity || '-'} · {selectedReg.religion || '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">No. HP Siswa</p>
+                    <p className="font-mono">{selectedReg.phone || '-'}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Nomor Telepon Orang Tua
+                    </p>
+                    <p className="font-mono font-semibold text-[#0F4C81] dark:text-sky-400">
+                      {selectedReg.parentPhone || '-'}
+                    </p>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Email &amp; Alamat</p>
+                    <p className="font-medium">
+                      {selectedReg.email || '-'} · {selectedReg.address || '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Ayah &amp; Pekerjaan</p>
+                    <p className="font-medium">
+                      {selectedReg.fatherName || '-'} ({selectedReg.fatherJob || '-'})
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Ibu &amp; Pekerjaan</p>
+                    <p className="font-medium">
+                      {selectedReg.motherName || '-'} ({selectedReg.motherJob || '-'})
+                    </p>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Nama Saudara</p>
+                    <p className="font-medium">{selectedReg.siblingNames || '-'}</p>
+                  </div>
+                </div>
+
+                <div className="md:col-span-3 flex flex-col items-center">
+                  <div className="w-32 aspect-[3/4] rounded-lg overflow-hidden border-2 border-[#B91C1C] bg-[#C81E1E] flex items-center justify-center text-white text-xs font-semibold">
+                    {selectedReg.photoDataUrl ? (
+                      <img
+                        src={selectedReg.photoDataUrl}
+                        alt={selectedReg.fullName}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>Tidak ada foto</span>
+                    )}
+                  </div>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                    Pas Photo 4x6 Merah
+                  </span>
+                  {selectedReg.photoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPhoto(selectedReg)}
+                      className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Unduh Foto 4x6</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Education, Courses, Achievements */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                    Riwayat Pendidikan
+                  </h4>
+                  <div className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden text-xs">
+                    <table className="w-full">
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {[
+                          ['SD', selectedReg.educationHistory.sd, selectedReg.educationHistory.sdYear],
+                          ['SMP', selectedReg.educationHistory.smp, selectedReg.educationHistory.smpYear],
+                          ['SMA', selectedReg.educationHistory.sma, selectedReg.educationHistory.smaYear],
+                          ['PT', selectedReg.educationHistory.pt, selectedReg.educationHistory.ptYear],
+                        ].map(([lvl, name, yr]) => (
+                          <tr key={lvl}>
+                            <td className="px-3 py-2 font-semibold w-14 bg-slate-50 dark:bg-slate-800">
+                              {lvl}
+                            </td>
+                            <td className="px-3 py-2">{name || '-'}</td>
+                            <td className="px-3 py-2 font-mono w-20 text-right">
+                              {yr || '-'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                      Kursus / Pelatihan
+                    </h4>
+                    {selectedReg.courses.length > 0 ? (
+                      <ol className="list-decimal pl-5 text-xs space-y-1">
+                        {selectedReg.courses.map((c, i) => (
+                          <li key={i}>{c}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-xs text-slate-400">-</p>
+                    )}
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                      Prestasi
+                    </h4>
+                    {selectedReg.achievements.length > 0 ? (
+                      <ol className="list-decimal pl-5 text-xs space-y-1">
+                        {selectedReg.achievements.map((a, i) => (
+                          <li key={i}>{a}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-xs text-slate-400">-</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Custom Fields */}
+              {Object.keys(selectedReg.customFields || {}).length > 0 && (
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                    Kolom Tambahan
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    {Object.entries(selectedReg.customFields).map(([k, v]) => (
+                      <div key={k} className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <p className="text-slate-500 dark:text-slate-400">{k}</p>
+                        <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                          {v}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Staff Decision Box */}
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4 print:hidden">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      NID Siswa (Otomatis · Dapat Diedit)
+                    </label>
+                    <input
+                      type="text"
+                      value={modalNid}
+                      onChange={(e) => setModalNid(e.target.value)}
+                      placeholder="031-12-2026"
+                      maxLength={40}
+                      className="w-full px-3 py-2 text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[#0F4C81] dark:text-sky-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Status Verifikasi
+                    </label>
+                    <select
+                      value={modalStatus}
+                      onChange={(e) =>
+                        setModalStatus(e.target.value as RegistrationStatus)
+                      }
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    >
+                      <option value="BARU">Baru Masuk</option>
+                      <option value="DITERIMA">Diterima</option>
+                      <option value="CADANGAN">Cadangan</option>
+                      <option value="DITOLAK">Ditolak</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Catatan Admin / Pembina
+                    </label>
+                    <input
+                      type="text"
+                      value={modalNotes}
+                      onChange={(e) => setModalNotes(e.target.value)}
+                      placeholder="Catatan kelengkapan berkas atau penempatan kelas..."
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Format NID bawaan: urutan pendaftaran - bulan - tahun saat daftar pertama (mis.{' '}
+                  <span className="font-mono">031-12-2026</span>). Dapat diedit bila diperlukan sebelum atau sesudah siswa diterima.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={handleSaveModalStatus}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Simpan Status, NID &amp; Catatan</span>
+                  </button>
+
+                  {!selectedReg.linkedStudentId && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => handlePromoteClick(selectedReg)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Terima ke Daftar Siswa Aktif</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

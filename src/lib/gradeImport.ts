@@ -1,0 +1,1039 @@
+import * as XLSX from 'xlsx';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  Assessment,
+  AssessmentCategory,
+  GraduationStatus,
+  Student,
+} from '../types';
+import { getCompetencyShortLabel, isTniOrPolriProgram } from './categories';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+export interface ParsedImportRow {
+  rowKey: string;
+  sourceRowIndex: number;
+  rawName: string;
+  rawNis: string;
+  matchedStudentId: string;
+  matchConfidence: 'exact' | 'fuzzy' | 'unmatched';
+  include: boolean;
+  period: string;
+  periodLabel: string;
+  // Kesamaptaan
+  lari: number;
+  pullUpOrChinning: number;
+  pushUp: number;
+  sitUp: number;
+  shuttleRun: number;
+  bateraiA: number;
+  bateraiB: number;
+  // Competency (Kedinasan, CPNS, PPPK, BUMN)
+  twk: number;
+  tiu: number;
+  tkp: number;
+  skdTotal: number;
+  kebugaran: number;
+  kebugaranFromKesamaptaan: boolean;
+  wawancara: number;
+  statusKelulusan: GraduationStatus;
+  totalNilai: number;
+  teacherNotes: string;
+}
+
+export interface ParseImportResult {
+  rows: ParsedImportRow[];
+  sourceFormat: 'excel' | 'csv' | 'pdf';
+  warnings: string[];
+  detectedColumns: string[];
+}
+
+const INDONESIAN_MONTHS: { names: string[]; num: string; label: string }[] = [
+  { names: ['januari', 'jan', 'january'], num: '01', label: 'Januari' },
+  { names: ['februari', 'feb', 'pebruari', 'february'], num: '02', label: 'Februari' },
+  { names: ['maret', 'mar', 'march'], num: '03', label: 'Maret' },
+  { names: ['april', 'apr'], num: '04', label: 'April' },
+  { names: ['mei', 'may'], num: '05', label: 'Mei' },
+  { names: ['juni', 'jun', 'june'], num: '06', label: 'Juni' },
+  { names: ['juli', 'jul', 'july'], num: '07', label: 'Juli' },
+  { names: ['agustus', 'agu', 'ags', 'aug', 'august'], num: '08', label: 'Agustus' },
+  { names: ['september', 'sep', 'sept'], num: '09', label: 'September' },
+  { names: ['oktober', 'okt', 'oct', 'october'], num: '10', label: 'Oktober' },
+  { names: ['november', 'nov', 'nop', 'nopember'], num: '11', label: 'November' },
+  { names: ['desember', 'des', 'dec', 'december'], num: '12', label: 'Desember' },
+];
+
+export function parsePeriodInput(
+  raw: unknown,
+  fallbackPeriod: string,
+  fallbackLabel: string
+): { period: string; periodLabel: string } {
+  const str = String(raw ?? '').trim();
+  if (!str) return { period: fallbackPeriod, periodLabel: fallbackLabel };
+
+  // YYYY-MM or YYYY/MM
+  const ymMatch = str.match(/\b(20\d{2})[-/](0?[1-9]|1[0-2])\b/);
+  if (ymMatch) {
+    const year = ymMatch[1];
+    const monthNum = ymMatch[2].padStart(2, '0');
+    const monthObj = INDONESIAN_MONTHS.find((m) => m.num === monthNum);
+    return {
+      period: `${year}-${monthNum}`,
+      periodLabel: monthObj ? `${monthObj.label} ${year}` : `${year}-${monthNum}`,
+    };
+  }
+
+  // MM/YYYY or MM-YYYY
+  const myMatch = str.match(/\b(0?[1-9]|1[0-2])[-/](20\d{2})\b/);
+  if (myMatch) {
+    const monthNum = myMatch[1].padStart(2, '0');
+    const year = myMatch[2];
+    const monthObj = INDONESIAN_MONTHS.find((m) => m.num === monthNum);
+    return {
+      period: `${year}-${monthNum}`,
+      periodLabel: monthObj ? `${monthObj.label} ${year}` : `${year}-${monthNum}`,
+    };
+  }
+
+  // "Desember 2026" or "Des 2026"
+  const lower = str.toLowerCase();
+  const yearMatch = lower.match(/\b(20\d{2})\b/);
+  for (const m of INDONESIAN_MONTHS) {
+    if (m.names.some((n) => new RegExp(`\\b${n}\\b`, 'i').test(lower))) {
+      const year = yearMatch ? yearMatch[1] : fallbackPeriod.slice(0, 4) || '2026';
+      return {
+        period: `${year}-${m.num}`,
+        periodLabel: `${m.label} ${year}`,
+      };
+    }
+  }
+
+  return { period: fallbackPeriod, periodLabel: fallbackLabel };
+}
+
+function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeCompact(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function parseNumericCell(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  const str = String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, '');
+  if (!str || str === '-' || str === '--') return null;
+
+  // Handle Indonesian comma decimal (e.g. "82,875") vs thousand dot
+  let normalized = str;
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(str)) {
+    normalized = str.replace(/\./g, '').replace(',', '.');
+  } else if (str.includes(',') && !str.includes('.')) {
+    normalized = str.replace(',', '.');
+  } else {
+    normalized = str.replace(/,/g, '');
+  }
+
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
+
+function normalizeStatus(raw: unknown): GraduationStatus {
+  const s = String(raw ?? '')
+    .trim()
+    .toUpperCase();
+  if (!s) return 'P/L';
+  if (s === 'P/L' || s === 'PL' || s.includes('LULUS') && !s.includes('TIDAK')) {
+    return 'P/L';
+  }
+  if (s === 'TL' || s.includes('TIDAK')) return 'TL';
+  if (s === 'MS') return 'MS';
+  if (s.includes('PROSES')) return 'PROSES';
+  return 'P/L';
+}
+
+function matchStudent(
+  rawName: string,
+  rawNis: string,
+  students: Student[],
+  mode: AssessmentCategory,
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+): { studentId: string; matchConfidence: 'exact' | 'fuzzy' | 'unmatched' } {
+  const cleanNis = normalizeCompact(rawNis);
+  const cleanName = normalizeText(rawName);
+  const compactName = normalizeCompact(rawName);
+
+  const isTargetProgram = (s: Student) =>
+    mode === 'KESAMAPTAAN'
+      ? kesamaptaanScope === 'KEDINASAN'
+        ? !isTniOrPolriProgram(s.program)
+        : isTniOrPolriProgram(s.program)
+      : s.program === mode;
+
+  const scopedPool =
+    mode === 'KESAMAPTAAN' ? students.filter(isTargetProgram) : students;
+  const searchPool = scopedPool.length > 0 ? scopedPool : students;
+
+  // 1. Exact NID / NIS match
+  if (cleanNis.length >= 3) {
+    const byNis = searchPool.find(
+      (s) =>
+        normalizeCompact(s.nid || '') === cleanNis ||
+        normalizeCompact(s.nis) === cleanNis ||
+        normalizeCompact(s.id) === cleanNis
+    );
+    if (byNis) return { studentId: byNis.id, matchConfidence: 'exact' };
+  }
+
+  // 2. Exact normalized name match
+  if (cleanName) {
+    const exactMatches = searchPool.filter(
+      (s) =>
+        normalizeText(s.name) === cleanName ||
+        normalizeCompact(s.name) === compactName
+    );
+    if (exactMatches.length > 0) {
+      const preferred = exactMatches.find(isTargetProgram) || exactMatches[0];
+      return { studentId: preferred.id, matchConfidence: 'exact' };
+    }
+  }
+
+  // 3. Fuzzy token / substring match
+  if (cleanName.length >= 3) {
+    const inputTokens = cleanName.split(' ').filter((t) => t.length >= 2);
+    let bestScore = 0;
+    let bestStudent: Student | null = null;
+
+    for (const s of searchPool) {
+      const sNorm = normalizeText(s.name);
+      const sTokens = sNorm.split(' ').filter((t) => t.length >= 2);
+      let score = 0;
+
+      if (sNorm.includes(cleanName) || cleanName.includes(sNorm)) {
+        score += 0.8;
+      }
+      if (inputTokens.length > 0 && sTokens.length > 0) {
+        const overlap = inputTokens.filter((t) =>
+          sTokens.some((st) => st === t || (t.length >= 3 && st.startsWith(t)))
+        ).length;
+        score = Math.max(
+          score,
+          overlap / Math.max(inputTokens.length, sTokens.length)
+        );
+      }
+      if (score > 0 && isTargetProgram(s)) {
+        score += 0.05;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestStudent = s;
+      }
+    }
+
+    if (bestStudent && bestScore >= 0.45) {
+      return { studentId: bestStudent.id, matchConfidence: 'fuzzy' };
+    }
+  }
+
+  return { studentId: '', matchConfidence: 'unmatched' };
+}
+
+type ColumnKey =
+  | 'nis'
+  | 'name'
+  | 'period'
+  | 'lari'
+  | 'pullUp'
+  | 'pushUp'
+  | 'sitUp'
+  | 'shuttleRun'
+  | 'bateraiA'
+  | 'bateraiB'
+  | 'twk'
+  | 'tiu'
+  | 'tkp'
+  | 'skdTotal'
+  | 'kebugaran'
+  | 'wawancara'
+  | 'totalNilai'
+  | 'status'
+  | 'notes';
+
+function classifyHeaderCell(cell: string): ColumnKey | null {
+  const norm = normalizeText(cell);
+  if (!norm) return null;
+
+  if (
+    norm === 'nid' ||
+    norm.includes('nid') ||
+    norm.includes('nomor induk') ||
+    norm === 'nis' ||
+    norm.includes('nomor peserta') ||
+    norm.includes('no peserta') ||
+    norm === 'id siswa' ||
+    norm === 'student id'
+  ) {
+    return 'nis';
+  }
+  if (
+    norm === 'nama' ||
+    norm.includes('nama peserta') ||
+    norm.includes('nama siswa') ||
+    norm.includes('nama lengkap') ||
+    norm === 'peserta' ||
+    norm === 'siswa'
+  ) {
+    return 'name';
+  }
+  if (
+    norm === 'periode' ||
+    norm.includes('kode periode') ||
+    norm === 'bulan' ||
+    norm.includes('bulan tahun')
+  ) {
+    return 'period';
+  }
+  if (norm === 'lari' || norm.includes('lari 12') || norm.includes('samapta a')) {
+    return 'lari';
+  }
+  if (norm.includes('pull') || norm.includes('chinning')) {
+    return 'pullUp';
+  }
+  if (norm.includes('push')) {
+    return 'pushUp';
+  }
+  if (norm.includes('sit up') || norm === 'situp' || norm === 'sit') {
+    return 'sitUp';
+  }
+  if (norm.includes('shuttle')) {
+    return 'shuttleRun';
+  }
+  if (norm === 'baterai a' || norm === 'bat a') {
+    return 'bateraiA';
+  }
+  if (norm === 'baterai b' || norm === 'bat b') {
+    return 'bateraiB';
+  }
+  if (norm === 'twk' || norm.includes('wawasan kebangsaan')) {
+    return 'twk';
+  }
+  if (norm === 'tiu' || norm.includes('intelegensia')) {
+    return 'tiu';
+  }
+  if (norm === 'tkp' || norm.includes('karakteristik')) {
+    return 'tkp';
+  }
+  if (norm.includes('total skd') || norm === 'skd' || norm.includes('jumlah skd')) {
+    return 'skdTotal';
+  }
+  if (norm.includes('kebugaran') || norm === 'jasmani') {
+    return 'kebugaran';
+  }
+  if (norm.includes('wawancara') || norm.includes('interview')) {
+    return 'wawancara';
+  }
+  if (
+    norm === 'total' ||
+    norm.includes('total nilai') ||
+    norm.includes('nilai akhir') ||
+    norm.includes('nilai total') ||
+    norm === 'skor akhir'
+  ) {
+    return 'totalNilai';
+  }
+  if (
+    norm === 'status' ||
+    norm.includes('status kelulusan') ||
+    norm === 'ket' ||
+    norm === 'keterangan'
+  ) {
+    return 'status';
+  }
+  if (norm.includes('catatan') || norm.includes('evaluasi') || norm === 'notes') {
+    return 'notes';
+  }
+  return null;
+}
+
+function buildParsedRow(
+  idx: number,
+  rawValues: Partial<Record<ColumnKey, unknown>>,
+  mode: AssessmentCategory,
+  students: Student[],
+  assessments: Assessment[],
+  fallbackPeriod: string,
+  fallbackLabel: string,
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+): ParsedImportRow | null {
+  const rawName = String(rawValues.name ?? '').trim();
+  const rawNis = String(rawValues.nis ?? '').trim();
+
+  // Skip obvious summary/blank/header lines
+  if (!rawName && !rawNis) return null;
+  const lowerName = rawName.toLowerCase();
+  if (
+    lowerName === 'nama' ||
+    lowerName === 'nama peserta' ||
+    lowerName === 'rata-rata' ||
+    lowerName === 'jumlah' ||
+    lowerName.startsWith('total ')
+  ) {
+    return null;
+  }
+
+  const matched = matchStudent(rawName, rawNis, students, mode, kesamaptaanScope);
+  const { period, periodLabel } = parsePeriodInput(
+    rawValues.period,
+    fallbackPeriod,
+    fallbackLabel
+  );
+
+  // Kesamaptaan score for this student (prefer same period, fallback to latest)
+  const studentKesList = matched.studentId
+    ? [...assessments]
+        .filter(
+          (a) =>
+            a.studentId === matched.studentId && a.category === 'KESAMAPTAAN'
+        )
+        .sort((a, b) => b.period.localeCompare(a.period))
+    : [];
+  const latestKes =
+    studentKesList.find((k) => k.period === period) || studentKesList[0];
+
+  if (mode === 'KESAMAPTAAN') {
+    const lariParsed = parseNumericCell(rawValues.lari);
+    const batAParsed = parseNumericCell(rawValues.bateraiA);
+    const pullParsed = parseNumericCell(rawValues.pullUp);
+    const pushParsed = parseNumericCell(rawValues.pushUp);
+    const sitParsed = parseNumericCell(rawValues.sitUp);
+    const shuttleParsed = parseNumericCell(rawValues.shuttleRun);
+    const batBParsed = parseNumericCell(rawValues.bateraiB);
+    const totalParsed = parseNumericCell(rawValues.totalNilai);
+
+    // Require at least one score signal on the row
+    const hasAnyScore =
+      lariParsed !== null ||
+      batAParsed !== null ||
+      pullParsed !== null ||
+      pushParsed !== null ||
+      sitParsed !== null ||
+      shuttleParsed !== null ||
+      batBParsed !== null ||
+      totalParsed !== null;
+
+    if (!hasAnyScore && matched.matchConfidence === 'unmatched') return null;
+
+    const lari = lariParsed ?? batAParsed ?? 0;
+    const pullUpOrChinning = pullParsed ?? batBParsed ?? 0;
+    const pushUp = pushParsed ?? batBParsed ?? 0;
+    const sitUp = sitParsed ?? batBParsed ?? 0;
+    const shuttleRun = shuttleParsed ?? batBParsed ?? 0;
+    const bateraiA = batAParsed ?? lari;
+    const bateraiB =
+      batBParsed ??
+      Number(((pullUpOrChinning + pushUp + sitUp + shuttleRun) / 4).toFixed(2));
+    const totalNilai =
+      totalParsed !== null &&
+      lariParsed === null &&
+      pullParsed === null &&
+      pushParsed === null
+        ? totalParsed
+        : Number(((bateraiA + bateraiB) / 2).toFixed(3));
+
+    return {
+      rowKey: `imp-${idx}-${matched.studentId || idx}`,
+      sourceRowIndex: idx + 1,
+      rawName: rawName || rawNis,
+      rawNis,
+      matchedStudentId: matched.studentId,
+      matchConfidence: matched.matchConfidence,
+      include: Boolean(matched.studentId) && hasAnyScore,
+      period,
+      periodLabel,
+      lari,
+      pullUpOrChinning,
+      pushUp,
+      sitUp,
+      shuttleRun,
+      bateraiA,
+      bateraiB,
+      twk: 0,
+      tiu: 0,
+      tkp: 0,
+      skdTotal: 0,
+      kebugaran: 0,
+      kebugaranFromKesamaptaan: false,
+      wawancara: 0,
+      statusKelulusan: 'P/L',
+      totalNilai,
+      teacherNotes: String(rawValues.notes ?? '').trim().slice(0, 1500),
+    };
+  }
+
+  // Competency Mode: KEDINASAN / CPNS / PPPK / BUMN
+  const twkParsed = parseNumericCell(rawValues.twk);
+  const tiuParsed = parseNumericCell(rawValues.tiu);
+  const tkpParsed = parseNumericCell(rawValues.tkp);
+  const skdParsed = parseNumericCell(rawValues.skdTotal);
+  const kebParsed = parseNumericCell(rawValues.kebugaran);
+  const wawParsed = parseNumericCell(rawValues.wawancara);
+  const totalParsed = parseNumericCell(rawValues.totalNilai);
+
+  const hasAnyScore =
+    twkParsed !== null ||
+    tiuParsed !== null ||
+    tkpParsed !== null ||
+    skdParsed !== null ||
+    kebParsed !== null ||
+    wawParsed !== null ||
+    totalParsed !== null;
+
+  if (!hasAnyScore && matched.matchConfidence === 'unmatched') return null;
+
+  const twk = twkParsed ?? 0;
+  const tiu = tiuParsed ?? 0;
+  const tkp = tkpParsed ?? 0;
+  const skdTotal =
+    twkParsed !== null || tiuParsed !== null || tkpParsed !== null
+      ? twk + tiu + tkp
+      : skdParsed ?? 0;
+
+  const kebugaranFromKesamaptaan = kebParsed === null && Boolean(latestKes);
+  const kebugaran =
+    kebParsed !== null
+      ? kebParsed
+      : latestKes
+      ? Number(latestKes.totalNilai.toFixed(2))
+      : 0;
+  const wawancara = wawParsed ?? 0;
+
+  const computedTotal = Number(
+    (
+      0.6 * ((skdTotal * 100) / 550) +
+      (0.15 * kebugaran + 0.15 * wawancara)
+    ).toFixed(3)
+  );
+  const totalNilai =
+    skdTotal === 0 && kebugaran === 0 && wawancara === 0 && totalParsed !== null
+      ? totalParsed
+      : computedTotal;
+
+  return {
+    rowKey: `imp-${idx}-${matched.studentId || idx}`,
+    sourceRowIndex: idx + 1,
+    rawName: rawName || rawNis,
+    rawNis,
+    matchedStudentId: matched.studentId,
+    matchConfidence: matched.matchConfidence,
+    include: Boolean(matched.studentId) && hasAnyScore,
+    period,
+    periodLabel,
+    lari: 0,
+    pullUpOrChinning: 0,
+    pushUp: 0,
+    sitUp: 0,
+    shuttleRun: 0,
+    bateraiA: 0,
+    bateraiB: 0,
+    twk,
+    tiu,
+    tkp,
+    skdTotal,
+    kebugaran,
+    kebugaranFromKesamaptaan,
+    wawancara,
+    statusKelulusan: normalizeStatus(rawValues.status),
+    totalNilai,
+    teacherNotes: String(rawValues.notes ?? '').trim().slice(0, 1500),
+  };
+}
+
+function parseTabularGrid(
+  grid: unknown[][],
+  mode: AssessmentCategory,
+  students: Student[],
+  assessments: Assessment[],
+  fallbackPeriod: string,
+  fallbackLabel: string,
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+): { rows: ParsedImportRow[]; detectedColumns: string[]; warnings: string[] } {
+  const warnings: string[] = [];
+  if (grid.length === 0) {
+    return { rows: [], detectedColumns: [], warnings: ['File kosong atau tidak memiliki baris data.'] };
+  }
+
+  // Scan top 15 rows to locate header row
+  let headerRowIdx = -1;
+  let bestMatchCount = 0;
+  let bestColMap = new Map<number, ColumnKey>();
+
+  for (let r = 0; r < Math.min(15, grid.length); r++) {
+    const row = grid[r] || [];
+    const colMap = new Map<number, ColumnKey>();
+    row.forEach((cell, cIdx) => {
+      const key = classifyHeaderCell(String(cell ?? ''));
+      if (key && !Array.from(colMap.values()).includes(key)) {
+        colMap.set(cIdx, key);
+      }
+    });
+    if (colMap.size > bestMatchCount) {
+      bestMatchCount = colMap.size;
+      headerRowIdx = r;
+      bestColMap = colMap;
+    }
+  }
+
+  if (headerRowIdx === -1 || bestMatchCount < 2) {
+    return {
+      rows: [],
+      detectedColumns: [],
+      warnings: [
+        'Header kolom tidak dikenali otomatis. Gunakan template Excel atau pastikan ada kolom seperti "Nama Peserta", "Lari", "Push Up" / "TWK", "TIU", "TKP".',
+      ],
+    };
+  }
+
+  const detectedColumns = Array.from(bestColMap.values());
+  if (!bestColMap.size || (!detectedColumns.includes('name') && !detectedColumns.includes('nis'))) {
+    warnings.push('Kolom Nama Peserta atau NIS tidak ditemukan di header.');
+  }
+
+  const parsedRows: ParsedImportRow[] = [];
+  for (let r = headerRowIdx + 1; r < grid.length; r++) {
+    const row = grid[r];
+    if (!row || row.every((c) => String(c ?? '').trim() === '')) continue;
+
+    const rawValues: Partial<Record<ColumnKey, unknown>> = {};
+    bestColMap.forEach((colKey, colIdx) => {
+      rawValues[colKey] = row[colIdx];
+    });
+
+    const parsed = buildParsedRow(
+      r,
+      rawValues,
+      mode,
+      students,
+      assessments,
+      fallbackPeriod,
+      fallbackLabel,
+      kesamaptaanScope
+    );
+    if (parsed) parsedRows.push(parsed);
+  }
+
+  return { rows: parsedRows, detectedColumns, warnings };
+}
+
+interface PdfTextItem {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+}
+
+async function parsePdfFile(
+  buffer: ArrayBuffer,
+  mode: AssessmentCategory,
+  students: Student[],
+  assessments: Assessment[],
+  fallbackPeriod: string,
+  fallbackLabel: string,
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+): Promise<ParseImportResult> {
+  const warnings: string[] = [];
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+  const pdf = await loadingTask.promise;
+
+  const allLines: PdfTextItem[][] = [];
+  let totalChars = 0;
+
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const content = await page.getTextContent();
+
+    const items: PdfTextItem[] = [];
+    for (const raw of content.items) {
+      if (!('str' in raw)) continue;
+      const text = raw.str.trim();
+      if (!text) continue;
+      totalChars += text.length;
+      items.push({
+        text,
+        x: raw.transform[4],
+        y: raw.transform[5],
+        width: raw.width || text.length * 4,
+      });
+    }
+
+    // Group items on the same horizontal baseline (within 3.5px)
+    items.sort((a, b) => b.y - a.y || a.x - b.x);
+    const pageLines: PdfTextItem[][] = [];
+    for (const item of items) {
+      const existingLine = pageLines.find(
+        (line) => Math.abs(line[0].y - item.y) <= 3.5
+      );
+      if (existingLine) {
+        existingLine.push(item);
+      } else {
+        pageLines.push([item]);
+      }
+    }
+
+    pageLines.forEach((line) => line.sort((a, b) => a.x - b.x));
+    allLines.push(...pageLines);
+  }
+
+  if (totalChars < 20) {
+    return {
+      rows: [],
+      sourceFormat: 'pdf',
+      detectedColumns: [],
+      warnings: [
+        'PDF tidak memiliki teks yang dapat dibaca (kemungkinan hasil scan gambar). Silakan gunakan PDF hasil ekspor Excel/sistem atau unggah file Excel (.xlsx / .csv).',
+      ],
+    };
+  }
+
+  // Merge adjacent tokens on the same visual cell (gap <= 10px)
+  const mergedLines: PdfTextItem[][] = allLines.map((line) => {
+    const cells: PdfTextItem[] = [];
+    for (const item of line) {
+      const prev = cells[cells.length - 1];
+      if (prev && item.x - (prev.x + prev.width) <= 10) {
+        prev.text = `${prev.text} ${item.text}`.trim();
+        prev.width = item.x + item.width - prev.x;
+      } else {
+        cells.push({ ...item });
+      }
+    }
+    return cells;
+  });
+
+  // Check if this is a Bintang Cendekia single-student Rapot PDF
+  const fullTextLines = mergedLines.map((l) => l.map((c) => c.text).join(' '));
+  let rapotStudentName = '';
+  let rapotStudentNis = '';
+  for (const line of fullTextLines) {
+    const nameMatch = line.match(/Nama\s+Siswa\s*:\s*([^\n]+?)(?:\s{2,}|Cakupan|$)/i);
+    if (nameMatch && !rapotStudentName) {
+      rapotStudentName = nameMatch[1].replace(/Cakupan.*$/i, '').trim();
+    }
+    const nisMatch = line.match(
+      /(?:NID|NIS)\s*(?:\/\s*No(?:mor)?\.?\s*Peserta)?\s*:\s*([A-Za-z0-9\-_.]+)/i
+    );
+    if (nisMatch && !rapotStudentNis) {
+      rapotStudentNis = nisMatch[1].trim();
+    }
+  }
+
+  // Try coordinate-aligned table extraction
+  let headerIdx = -1;
+  let bestCols: { key: ColumnKey; xCenter: number; label: string }[] = [];
+
+  for (let i = 0; i < mergedLines.length; i++) {
+    const cells = mergedLines[i];
+    const matchedCols: { key: ColumnKey; xCenter: number; label: string }[] = [];
+    for (const c of cells) {
+      const key = classifyHeaderCell(c.text);
+      if (key && !matchedCols.some((mc) => mc.key === key)) {
+        matchedCols.push({
+          key,
+          xCenter: c.x + c.width / 2,
+          label: c.text,
+        });
+      }
+    }
+    if (matchedCols.length > bestCols.length) {
+      bestCols = matchedCols;
+      headerIdx = i;
+    }
+  }
+
+  const parsedRows: ParsedImportRow[] = [];
+  if (headerIdx !== -1 && bestCols.length >= 3) {
+    bestCols.sort((a, b) => a.xCenter - b.xCenter);
+
+    for (let r = headerIdx + 1; r < mergedLines.length; r++) {
+      const line = mergedLines[r];
+      const joined = line.map((c) => c.text).join(' ').trim();
+      if (!joined) continue;
+
+      // Stop if another section heading starts (e.g. "B. Grafik", "Catatan Evaluasi")
+      if (
+        /^(B\.|C\.|Catatan Evaluasi|Diterbitkan:|Dokumen Resmi)/i.test(joined)
+      ) {
+        if (parsedRows.length > 0) break;
+      }
+
+      // If we hit a repeated header on page 2+, skip it
+      const headerHitCount = line.filter((c) => classifyHeaderCell(c.text) !== null).length;
+      if (headerHitCount >= 3) continue;
+
+      const rawValues: Partial<Record<ColumnKey, unknown>> = {};
+      for (const cell of line) {
+        const cx = cell.x + cell.width / 2;
+        let nearest = bestCols[0];
+        let minDist = Math.abs(cx - nearest.xCenter);
+        for (let k = 1; k < bestCols.length; k++) {
+          const dist = Math.abs(cx - bestCols[k].xCenter);
+          if (dist < minDist) {
+            minDist = dist;
+            nearest = bestCols[k];
+          }
+        }
+        if (minDist <= 85) {
+          const existingVal = rawValues[nearest.key];
+          rawValues[nearest.key] = existingVal
+            ? `${String(existingVal)} ${cell.text}`
+            : cell.text;
+        }
+      }
+
+      if (!rawValues.name && !rawValues.nis && rapotStudentName) {
+        rawValues.name = rapotStudentName;
+        rawValues.nis = rapotStudentNis;
+      }
+
+      const parsed = buildParsedRow(
+        r,
+        rawValues,
+        mode,
+        students,
+        assessments,
+        fallbackPeriod,
+        fallbackLabel,
+        kesamaptaanScope
+      );
+      if (parsed) parsedRows.push(parsed);
+    }
+  }
+
+  if (parsedRows.length === 0) {
+    warnings.push(
+      'Tidak ditemukan tabel nilai yang sesuai di PDF ini. Pastikan PDF berisi tabel dengan kolom Nama/NIS dan nilai angka, atau gunakan template Excel.'
+    );
+  }
+
+  return {
+    rows: parsedRows,
+    sourceFormat: 'pdf',
+    detectedColumns: bestCols.map((c) => c.key),
+    warnings,
+  };
+}
+
+export async function parseGradeImportFile(
+  file: File,
+  mode: AssessmentCategory,
+  students: Student[],
+  assessments: Assessment[],
+  fallbackPeriod: string,
+  fallbackLabel: string,
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+): Promise<ParseImportResult> {
+  const lowerName = file.name.toLowerCase();
+  const buffer = await file.arrayBuffer();
+
+  if (lowerName.endsWith('.pdf')) {
+    return parsePdfFile(
+      buffer,
+      mode,
+      students,
+      assessments,
+      fallbackPeriod,
+      fallbackLabel,
+      kesamaptaanScope
+    );
+  }
+
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    return {
+      rows: [],
+      sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
+      detectedColumns: [],
+      warnings: ['Workbook Excel tidak memiliki sheet yang dapat dibaca.'],
+    };
+  }
+
+  const sheet = workbook.Sheets[firstSheetName];
+  const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: '',
+    blankrows: false,
+  });
+
+  const result = parseTabularGrid(
+    grid,
+    mode,
+    students,
+    assessments,
+    fallbackPeriod,
+    fallbackLabel,
+    kesamaptaanScope
+  );
+
+  return {
+    rows: result.rows,
+    sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
+    detectedColumns: result.detectedColumns,
+    warnings: result.warnings,
+  };
+}
+
+const COMPETENCY_TRACK_ORDER: Record<string, number> = {
+  KEDINASAN: 0,
+  CPNS: 1,
+  PPPK: 2,
+  BUMN: 3,
+};
+
+export function downloadImportTemplate(
+  mode: AssessmentCategory,
+  students: Student[],
+  defaultPeriodLabel: string,
+  includeAllStudents = true,
+  assessments: Assessment[] = [],
+  defaultPeriodCode = '',
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
+  competencyTrackFilter: 'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN' = 'ALL'
+): void {
+  const isTargetProgram = (s: Student) => {
+    if (mode === 'KESAMAPTAAN') {
+      return kesamaptaanScope === 'KEDINASAN'
+        ? !isTniOrPolriProgram(s.program)
+        : isTniOrPolriProgram(s.program);
+    }
+    return s.program === mode;
+  };
+
+  const matchingStudents = students.filter(isTargetProgram);
+  const otherStudents = students.filter((s) => !isTargetProgram(s));
+
+  let targetList: Student[];
+  if (mode === 'KESAMAPTAAN') {
+    if (kesamaptaanScope === 'KEDINASAN') {
+      // Strictly exclusive to Kedinasan, CPNS, PPPK, and BUMN (never TNI/POLRI)
+      const trackFiltered =
+        competencyTrackFilter === 'ALL'
+          ? matchingStudents
+          : matchingStudents.filter((s) => s.program === competencyTrackFilter);
+      targetList = trackFiltered.length > 0 ? trackFiltered : matchingStudents;
+    } else {
+      // Strictly exclusive to TNI & POLRI
+      targetList = matchingStudents;
+    }
+  } else {
+    targetList = includeAllStudents
+      ? [...matchingStudents, ...otherStudents]
+      : matchingStudents.length > 0
+      ? matchingStudents
+      : students;
+  }
+
+  // Sort cleanly: target category first (and Kedinasan -> CPNS -> PPPK -> BUMN order), then Putra/Putri, then alphabetical name
+  const sortedStudents = [...targetList].sort((a, b) => {
+    const aMatch = isTargetProgram(a) ? 0 : 1;
+    const bMatch = isTargetProgram(b) ? 0 : 1;
+    if (aMatch !== bMatch) return aMatch - bMatch;
+    if (mode === 'KESAMAPTAAN' && kesamaptaanScope === 'KEDINASAN') {
+      const aOrder = COMPETENCY_TRACK_ORDER[a.program] ?? 99;
+      const bOrder = COMPETENCY_TRACK_ORDER[b.program] ?? 99;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+    }
+    if (a.gender !== b.gender) return a.gender.localeCompare(b.gender);
+    return a.name.localeCompare(b.name);
+  });
+
+  const isKes = mode === 'KESAMAPTAAN';
+  const headers = isKes
+    ? [
+        'NIS',
+        'Nama Peserta',
+        'Program',
+        'Periode',
+        'Lari',
+        'Pull Up',
+        'Push Up',
+        'Sit Up',
+        'Shuttle Run',
+        'Catatan Pembina',
+      ]
+    : [
+        'NIS',
+        'Nama Peserta',
+        'Program',
+        'Periode',
+        'TWK',
+        'TIU',
+        'TKP',
+        'Kebugaran',
+        'Wawancara',
+        'Status',
+        'Catatan Pembina',
+      ];
+
+  const getAutoKebugaran = (studentId: string): number | '' => {
+    const list = assessments
+      .filter((a) => a.studentId === studentId && a.category === 'KESAMAPTAAN')
+      .sort((a, b) => b.period.localeCompare(a.period));
+    if (list.length === 0) return '';
+    const match =
+      (defaultPeriodCode
+        ? list.find((k) => k.period === defaultPeriodCode)
+        : undefined) || list[0];
+    return match ? Number(match.totalNilai.toFixed(2)) : '';
+  };
+
+  const rows = sortedStudents.map((s) =>
+    isKes
+      ? [s.nis, s.name, s.program, defaultPeriodLabel, '', '', '', '', '', '']
+      : [
+          s.nis,
+          s.name,
+          s.program,
+          defaultPeriodLabel,
+          '',
+          '',
+          '',
+          getAutoKebugaran(s.id),
+          '',
+          '',
+          '',
+        ]
+  );
+
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  ws['!cols'] = [
+    { wch: 24 }, // NIS
+    { wch: 30 }, // Nama Peserta
+    { wch: 14 }, // Program
+    { wch: 18 }, // Periode
+    ...headers.slice(4).map((h) => ({ wch: Math.max(h.length + 4, 14) })),
+  ];
+  const wb = XLSX.utils.book_new();
+  const sheetName = isKes
+    ? kesamaptaanScope === 'KEDINASAN'
+      ? 'Template_Samaptaan_Kedinasan'
+      : 'Template_Kesamaptaan'
+    : `Template_${getCompetencyShortLabel(mode)}`;
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  const labelSlug = isKes
+    ? kesamaptaanScope === 'KEDINASAN'
+      ? 'Samaptaan_Kebugaran_Kedinasan'
+      : 'Kesamaptaan_TNI_POLRI'
+    : getCompetencyShortLabel(mode);
+  const filename = `Template_Nilai_${labelSlug}_${defaultPeriodLabel.replace(/\s+/g, '_')}.xlsx`;
+  XLSX.writeFile(wb, filename);
+}

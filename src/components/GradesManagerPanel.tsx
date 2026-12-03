@@ -1,0 +1,1230 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Search,
+  Plus,
+  Edit3,
+  Eye,
+  FileImage,
+  FileSpreadsheet,
+  Wand2,
+  Layers,
+  BarChart2,
+} from 'lucide-react';
+import {
+  Assessment,
+  AssessmentCategory,
+  GenderType,
+  GraduationStatus,
+  Student,
+} from '../types';
+import {
+  getCompetencyShortLabel,
+  isTniOrPolriProgram,
+  resolveTniOrPolri,
+} from '../lib/categories';
+import { GradeImportPanel } from './GradeImportPanel';
+
+interface GradesManagerPanelProps {
+  mode: AssessmentCategory;
+  kesamaptaanScope?: 'TNI_POLRI' | 'KEDINASAN';
+  students: Student[];
+  assessments: Assessment[];
+  onOpenRapot: (studentId: string, section?: 'top' | 'grafik') => void;
+  onOpenKebugaranInput?: () => void;
+  onSaveAssessment: (
+    payload: Omit<
+      Assessment,
+      'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+    >
+  ) => Promise<void>;
+  onImportAssessmentsBatch: (
+    payloads: Omit<
+      Assessment,
+      'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+    >[]
+  ) => Promise<void>;
+  onSeedDemoBatch: (
+    category: AssessmentCategory,
+    scope?: 'TNI_POLRI' | 'KEDINASAN'
+  ) => Promise<void>;
+}
+
+export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
+  mode,
+  kesamaptaanScope = 'TNI_POLRI',
+  students,
+  assessments,
+  onOpenRapot,
+  onOpenKebugaranInput,
+  onSaveAssessment,
+  onImportAssessmentsBatch,
+  onSeedDemoBatch,
+}) => {
+  const isKesamaptaanMode = mode === 'KESAMAPTAAN';
+  const isKedinasanSamaptaan =
+    isKesamaptaanMode && kesamaptaanScope === 'KEDINASAN';
+  const modeLabel = isKesamaptaanMode
+    ? isKedinasanSamaptaan
+      ? 'Samaptaan Kebugaran Kedinasan'
+      : 'TNI & POLRI (Kesamaptaan)'
+    : getCompetencyShortLabel(mode);
+
+  const [search, setSearch] = useState('');
+  const [periodFilter, setPeriodFilter] = useState<string>('ALL');
+  const [genderFilter, setGenderFilter] = useState<'ALL' | GenderType>('ALL');
+  const [tniPolriFilter, setTniPolriFilter] = useState<'ALL' | 'TNI' | 'POLRI'>(
+    'ALL'
+  );
+  const [competencyTrackFilter, setCompetencyTrackFilter] = useState<
+    'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN'
+  >('ALL');
+  const [editing, setEditing] = useState<Assessment | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [showImportPanel, setShowImportPanel] = useState(false);
+  const [showRefImage, setShowRefImage] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [seedingBatch, setSeedingBatch] = useState(false);
+
+  const studentById = useMemo(() => {
+    const map = new Map<string, Student>();
+    students.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [students]);
+
+  const { primaryStudents, secondaryStudents } = useMemo(() => {
+    const primary: Student[] = [];
+    const secondary: Student[] = [];
+    const trackOrder: Record<string, number> = {
+      KEDINASAN: 0,
+      CPNS: 1,
+      PPPK: 2,
+      BUMN: 3,
+    };
+    students.forEach((s) => {
+      if (isKesamaptaanMode) {
+        const isPrimary = isKedinasanSamaptaan
+          ? !isTniOrPolriProgram(s.program)
+          : isTniOrPolriProgram(s.program);
+        if (isPrimary) primary.push(s);
+        // Never include TNI/POLRI inside Samaptaan Kebugaran Kedinasan (or vice versa)
+      } else if (s.program === mode) {
+        primary.push(s);
+      } else {
+        secondary.push(s);
+      }
+    });
+    if (isKedinasanSamaptaan) {
+      primary.sort((a, b) => {
+        const ao = trackOrder[a.program] ?? 99;
+        const bo = trackOrder[b.program] ?? 99;
+        if (ao !== bo) return ao - bo;
+        if (a.gender !== b.gender) return a.gender.localeCompare(b.gender);
+        return a.name.localeCompare(b.name);
+      });
+    }
+    return { primaryStudents: primary, secondaryStudents: secondary };
+  }, [students, isKesamaptaanMode, isKedinasanSamaptaan, mode]);
+
+  const defaultStudentId =
+    primaryStudents[0]?.id || secondaryStudents[0]?.id || '';
+
+  // Form state
+  const [formStudentId, setFormStudentId] = useState(defaultStudentId);
+  const [formPeriod, setFormPeriod] = useState('2026-12');
+  const [formPeriodLabel, setFormPeriodLabel] = useState('Desember 2026');
+  // Kesamaptaan fields
+  const [formLari, setFormLari] = useState(75);
+  const [formPullUp, setFormPullUp] = useState(92);
+  const [formPushUp, setFormPushUp] = useState(100);
+  const [formSitUp, setFormSitUp] = useState(96);
+  const [formShuttle, setFormShuttle] = useState(64);
+  // Kedinasan / CPNS / PPPK / BUMN fields
+  const [formTwk, setFormTwk] = useState(125);
+  const [formTiu, setFormTiu] = useState(145);
+  const [formTkp, setFormTkp] = useState(205);
+  const [formKebugaran, setFormKebugaran] = useState(84);
+  const [formKesamaptaanSourceId, setFormKesamaptaanSourceId] =
+    useState<string>('MANUAL');
+  const [formWawancara, setFormWawancara] = useState(81);
+  const [formStatus, setFormStatus] = useState<GraduationStatus>('P/L');
+  const [formNotes, setFormNotes] = useState('');
+
+  const modeAssessments = useMemo(() => {
+    return assessments.filter((a) => {
+      if (a.category !== mode) return false;
+      if (isKesamaptaanMode) {
+        const stu = studentById.get(a.studentId);
+        const isTniPolri = isTniOrPolriProgram(stu?.program);
+        return isKedinasanSamaptaan ? !isTniPolri : isTniPolri;
+      }
+      return true;
+    });
+  }, [assessments, mode, isKesamaptaanMode, isKedinasanSamaptaan, studentById]);
+
+  const getKesamaptaanForStudent = (studentId: string) =>
+    assessments
+      .filter((a) => a.studentId === studentId && a.category === 'KESAMAPTAAN')
+      .sort((a, b) => b.period.localeCompare(a.period));
+
+  const studentKesamaptaanList = useMemo(
+    () =>
+      assessments
+        .filter(
+          (a) => a.studentId === formStudentId && a.category === 'KESAMAPTAAN'
+        )
+        .sort((a, b) => b.period.localeCompare(a.period)),
+    [assessments, formStudentId]
+  );
+
+  const availablePeriods = useMemo(() => {
+    const map = new Map<string, string>();
+    modeAssessments.forEach((a) => map.set(a.period, a.periodLabel));
+    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [modeAssessments]);
+
+  const filtered = useMemo(() => {
+    return modeAssessments
+      .filter((a) => {
+        if (periodFilter !== 'ALL' && a.period !== periodFilter) return false;
+        if (genderFilter !== 'ALL' && a.gender !== genderFilter) return false;
+        if (isKesamaptaanMode) {
+          const stu = studentById.get(a.studentId);
+          if (isKedinasanSamaptaan) {
+            if (
+              competencyTrackFilter !== 'ALL' &&
+              stu?.program !== competencyTrackFilter
+            ) {
+              return false;
+            }
+          } else if (tniPolriFilter !== 'ALL') {
+            const resolved = resolveTniOrPolri(stu?.program);
+            if (resolved !== tniPolriFilter) return false;
+          }
+        }
+        if (
+          search.trim() &&
+          !a.studentName.toLowerCase().includes(search.toLowerCase())
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.period !== b.period) return b.period.localeCompare(a.period);
+        return a.ranking - b.ranking;
+      });
+  }, [
+    modeAssessments,
+    periodFilter,
+    genderFilter,
+    isKesamaptaanMode,
+    isKedinasanSamaptaan,
+    tniPolriFilter,
+    competencyTrackFilter,
+    studentById,
+    search,
+  ]);
+
+  const openEditModal = (row: Assessment) => {
+    const kesList = getKesamaptaanForStudent(row.studentId);
+    const matchingKes =
+      kesList.find((k) => k.period === row.period) || kesList[0];
+
+    setEditing(row);
+    setFormStudentId(row.studentId);
+    setFormPeriod(row.period);
+    setFormPeriodLabel(row.periodLabel);
+    setFormLari(row.lari ?? 70);
+    setFormPullUp(row.pullUpOrChinning ?? 85);
+    setFormPushUp(row.pushUp ?? 95);
+    setFormSitUp(row.sitUp ?? 90);
+    setFormShuttle(row.shuttleRun ?? 60);
+    setFormTwk(row.twk ?? 110);
+    setFormTiu(row.tiu ?? 130);
+    setFormTkp(row.tkp ?? 198);
+    if (!isKesamaptaanMode && matchingKes) {
+      setFormKesamaptaanSourceId(matchingKes.id);
+      setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
+    } else {
+      setFormKesamaptaanSourceId('MANUAL');
+      setFormKebugaran(row.kebugaran ?? 78);
+    }
+    setFormWawancara(row.wawancara ?? 76);
+    setFormStatus(row.statusKelulusan || 'P/L');
+    setFormNotes(row.teacherNotes || '');
+    setShowImportPanel(false);
+    setShowAddForm(true);
+  };
+
+  const openCreateModal = () => {
+    setEditing(null);
+    const stuId = defaultStudentId;
+    const kesList = getKesamaptaanForStudent(stuId);
+    const matchingPeriodKes =
+      kesList.find((k) => k.period === '2026-12') || kesList[0];
+
+    setFormStudentId(stuId);
+    setFormPeriod('2026-12');
+    setFormPeriodLabel('Desember 2026');
+    setFormLari(76);
+    setFormPullUp(90);
+    setFormPushUp(100);
+    setFormSitUp(96);
+    setFormShuttle(68);
+    setFormTwk(120);
+    setFormTiu(140);
+    setFormTkp(204);
+    if (!isKesamaptaanMode && matchingPeriodKes) {
+      setFormKesamaptaanSourceId(matchingPeriodKes.id);
+      setFormKebugaran(Number(matchingPeriodKes.totalNilai.toFixed(2)));
+    } else {
+      setFormKesamaptaanSourceId('MANUAL');
+      setFormKebugaran(80);
+    }
+    setFormWawancara(80);
+    setFormStatus('P/L');
+    setFormNotes(
+      isKesamaptaanMode
+        ? isKedinasanSamaptaan
+          ? 'Simulasi Samaptaan Kebugaran Kedinasan: daya tahan dan kebugaran siap seleksi lanjutan.'
+          : 'Simulasi input nilai demo Kesamaptaan: daya tahan dan kekuatan meningkat stabil.'
+        : `Simulasi input nilai demo ${modeLabel}: memenuhi passing grade dan siap seleksi tahap berikutnya.`
+    );
+    setShowImportPanel(false);
+    setShowAddForm(true);
+  };
+
+  const handleAutoFillDemo = () => {
+    const randInt = (min: number, max: number) =>
+      Math.floor(Math.random() * (max - min + 1)) + min;
+
+    if (isKesamaptaanMode) {
+      const lari = randInt(58, 86);
+      const pull = randInt(64, 100);
+      const push = randInt(78, 100);
+      const sit = randInt(80, 100);
+      const shuttle = randInt(48, 88);
+      setFormLari(lari);
+      setFormPullUp(pull);
+      setFormPushUp(push);
+      setFormSitUp(sit);
+      setFormShuttle(shuttle);
+      setFormNotes(
+        `Nilai demo otomatis Kesamaptaan: Lari ${lari}, Push Up ${push}, Shuttle Run ${shuttle}. Pertahankan ritme latihan!`
+      );
+    } else {
+      const twk = randInt(95, 135);
+      const tiu = randInt(115, 160);
+      const tkp = randInt(188, 215);
+      const latestKes = studentKesamaptaanList[0];
+      const keb = latestKes
+        ? Number(latestKes.totalNilai.toFixed(2))
+        : randInt(70, 92);
+      const waw = randInt(72, 90);
+      setFormTwk(twk);
+      setFormTiu(tiu);
+      setFormTkp(tkp);
+      setFormKesamaptaanSourceId(latestKes ? latestKes.id : 'MANUAL');
+      setFormKebugaran(keb);
+      setFormWawancara(waw);
+      setFormStatus(twk + tiu + tkp >= 390 && keb >= 65 ? 'P/L' : 'TL');
+      setFormNotes(
+        `Simulasi Try Out ${modeLabel}: Total SKD ${twk + tiu + tkp}, Kebugaran ${keb} (${
+          latestKes ? `Kesamaptaan ${latestKes.periodLabel}` : 'Manual'
+        }), Wawancara ${waw}.`
+      );
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const stu = students.find((s) => s.id === formStudentId);
+    if (!stu) return;
+    setSaving(true);
+    try {
+      const catSlug = isKesamaptaanMode ? '' : `-${mode.toLowerCase()}`;
+      const docId =
+        editing?.id ||
+        `ass-${formPeriod.replace(/[^a-zA-Z0-9]/g, '')}${catSlug}-${stu.id}`;
+
+      if (isKesamaptaanMode) {
+        const batA = formLari;
+        const batB = Number(
+          ((formPullUp + formPushUp + formSitUp + formShuttle) / 4).toFixed(2)
+        );
+        const total = Number(((batA + batB) / 2).toFixed(3));
+
+        await onSaveAssessment({
+          id: docId,
+          studentId: stu.id,
+          studentName: stu.name,
+          gender: stu.gender,
+          period: formPeriod,
+          periodLabel: formPeriodLabel,
+          category: 'KESAMAPTAAN',
+          ranking: editing?.ranking || 1,
+          lari: formLari,
+          pullUpOrChinning: formPullUp,
+          pushUp: formPushUp,
+          sitUp: formSitUp,
+          shuttleRun: formShuttle,
+          bateraiA: batA,
+          bateraiB: batB,
+          totalNilai: total,
+          teacherNotes: formNotes,
+          published: true,
+        });
+      } else {
+        const skdTotal = formTwk + formTiu + formTkp;
+        const finalScore = Number(
+          (
+            0.6 * ((skdTotal * 100) / 550) +
+            (0.15 * formKebugaran + 0.15 * formWawancara)
+          ).toFixed(3)
+        );
+
+        await onSaveAssessment({
+          id: docId,
+          studentId: stu.id,
+          studentName: stu.name,
+          gender: stu.gender,
+          period: formPeriod,
+          periodLabel: formPeriodLabel,
+          category: mode,
+          ranking: editing?.ranking || 1,
+          twk: formTwk,
+          tiu: formTiu,
+          tkp: formTkp,
+          skdTotal,
+          kesehatan: 'MS',
+          psikotes: 'MS',
+          kebugaran: formKebugaran,
+          wawancara: formWawancara,
+          prestasi: 0,
+          finalScore,
+          totalNilai: finalScore,
+          statusKelulusan: formStatus,
+          teacherNotes: formNotes,
+          published: true,
+        });
+      }
+      setShowAddForm(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRunBatchDemo = async () => {
+    setSeedingBatch(true);
+    try {
+      await onSeedDemoBatch(mode, kesamaptaanScope);
+      setPeriodFilter('2026-12');
+    } finally {
+      setSeedingBatch(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header + Action */}
+      <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            {isKesamaptaanMode
+              ? isKedinasanSamaptaan
+                ? 'Input Samaptaan Kebugaran Kedinasan'
+                : 'Input Nilai Kesamaptaan (TNI & POLRI)'
+              : `Input Nilai Seleksi ${modeLabel}`}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+            {isKesamaptaanMode
+              ? isKedinasanSamaptaan
+                ? 'Nilai Samaptaan Jasmani (Lari, Pull Up, Push Up, Sit Up, Shuttle Run) khusus peserta Kedinasan, CPNS, PPPK & BUMN (terpisah dari TNI & POLRI). Nilai total otomatis masuk ke kolom Kebugaran & Template Excel di Input Kedinasan, CPNS, PPPK & BUMN.'
+                : 'Kategori TNI dan POLRI menggunakan penilaian Tes Kesamaptaan Jasmani (Baterai A & Baterai B).'
+              : `Struktur penilaian ${modeLabel} meliputi SKD/Kompetensi (TWK, TIU, TKP), Kebugaran (otomatis dari Samaptaan Kebugaran), dan Wawancara. Rincian hanya terlihat oleh Admin & Pelatih.`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {mode === 'KEDINASAN' && (
+            <button
+              type="button"
+              onClick={() => setShowRefImage(!showRefImage)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <FileImage className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+              <span>
+                {showRefImage
+                  ? 'Tutup Arsip Kedinasan'
+                  : 'Arsip Seleksi Kedinasan'}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddForm(false);
+              setShowImportPanel((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            <span>Impor Excel / PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRunBatchDemo}
+            disabled={seedingBatch}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+          >
+            <Layers className="w-4 h-4" />
+            <span>
+              {seedingBatch
+                ? 'Membuat Batch Demo...'
+                : `Simulasi Batch ${
+                    isKesamaptaanMode
+                      ? isKedinasanSamaptaan
+                        ? 'Kebugaran Kedinasan'
+                        : 'TNI/POLRI'
+                      : modeLabel
+                  } Des 2026`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>
+              Input Nilai{' '}
+              {isKesamaptaanMode
+                ? isKedinasanSamaptaan
+                  ? 'Samaptaan'
+                  : 'Kesamaptaan'
+                : modeLabel}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Reference Image Viewer (Kedinasan) */}
+      {showRefImage && mode === 'KEDINASAN' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3">
+            Lampiran Resmi: Hasil Seleksi Kompetensi Lanjutan Sekolah Kedinasan
+            TA 2026
+          </p>
+          <img
+            src="/assets/aistudio/IMG-20261127-WA0012_f15fb16d.jpg"
+            alt="Hasil Seleksi Kompetensi Lanjutan Kedinasan Tahun Anggaran 2026"
+            referrerPolicy="no-referrer"
+            className="w-full max-h-[420px] object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+          />
+        </div>
+      )}
+
+      {/* Filter Toolbar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={`Cari nama peserta ${modeLabel}...`}
+            className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+          />
+        </div>
+
+        <select
+          value={periodFilter}
+          onChange={(e) => setPeriodFilter(e.target.value)}
+          className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+        >
+          <option value="ALL">Semua Periode</option>
+          {availablePeriods.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+
+        {isKesamaptaanMode && !isKedinasanSamaptaan && (
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
+            {(['ALL', 'TNI', 'POLRI'] as const).map((prog) => (
+              <button
+                key={prog}
+                type="button"
+                onClick={() => setTniPolriFilter(prog)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  tniPolriFilter === prog
+                    ? 'bg-white dark:bg-slate-700 text-[#0F4C81] dark:text-sky-300 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {prog === 'ALL' ? 'TNI & POLRI' : prog}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {isKedinasanSamaptaan && (
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0 overflow-x-auto">
+            {(['ALL', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] as const).map(
+              (prog) => (
+                <button
+                  key={prog}
+                  type="button"
+                  onClick={() => setCompetencyTrackFilter(prog)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    competencyTrackFilter === prog
+                      ? 'bg-white dark:bg-slate-700 text-[#0F4C81] dark:text-sky-300 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {prog === 'ALL'
+                    ? 'Semua Jalur'
+                    : prog === 'KEDINASAN'
+                    ? 'Kedinasan'
+                    : prog}
+                </button>
+              )
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
+          {(['ALL', 'PUTRA', 'PUTRI'] as const).map((g) => (
+            <button
+              key={g}
+              type="button"
+              onClick={() => setGenderFilter(g)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                genderFilter === g
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              {g === 'ALL' ? 'Semua' : g}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Batch Excel / PDF Import Panel */}
+      {showImportPanel && (
+        <GradeImportPanel
+          mode={mode}
+          kesamaptaanScope={kesamaptaanScope}
+          students={students}
+          assessments={assessments}
+          onImportBatch={onImportAssessmentsBatch}
+          onClose={() => setShowImportPanel(false)}
+        />
+      )}
+
+      {/* Add/Edit Input Form */}
+      {showAddForm && (
+        <form
+          onSubmit={handleSubmit}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                {editing
+                  ? `Edit Nilai ${modeLabel}: ${editing.studentName}`
+                  : `Input Nilai ${modeLabel}`}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {isKesamaptaanMode
+                  ? isKedinasanSamaptaan
+                    ? 'Formulir Samaptaan Kebugaran Jasmani khusus Kedinasan, CPNS, PPPK & BUMN (otomatis terhubung ke kolom Kebugaran)'
+                    : 'Formulir khusus Tes Kesamaptaan Jasmani (TNI & POLRI)'
+                  : `Formulir khusus Seleksi ${modeLabel} (SKD, Kebugaran Kesamaptaan & Wawancara)`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAutoFillDemo}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sky-50 dark:bg-sky-950/60 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>Acak Nilai Demo Otomatis</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 px-2"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="sm:col-span-2 lg:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Peserta Didik
+              </label>
+              <select
+                value={formStudentId}
+                onChange={(e) => {
+                  const sid = e.target.value;
+                  setFormStudentId(sid);
+                  const kesList = getKesamaptaanForStudent(sid);
+                  const matchingKes =
+                    kesList.find((k) => k.period === formPeriod) || kesList[0];
+                  if (!isKesamaptaanMode && matchingKes) {
+                    setFormKesamaptaanSourceId(matchingKes.id);
+                    setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
+                  } else {
+                    setFormKesamaptaanSourceId('MANUAL');
+                  }
+                }}
+                disabled={Boolean(editing)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              >
+                {primaryStudents.length > 0 && (
+                  <optgroup
+                    label={
+                      isKedinasanSamaptaan
+                        ? 'Peserta Kedinasan, CPNS, PPPK & BUMN'
+                        : `Peserta ${modeLabel}`
+                    }
+                  >
+                    {primaryStudents.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.program} · {s.gender})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {secondaryStudents.length > 0 && (
+                  <optgroup label="Peserta Program Lainnya">
+                    {secondaryStudents.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.program} · {s.gender})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Kode Periode (YYYY-MM)
+              </label>
+              <input
+                type="text"
+                value={formPeriod}
+                onChange={(e) => {
+                  const nextP = e.target.value;
+                  setFormPeriod(nextP);
+                  if (!editing && !isKesamaptaanMode) {
+                    const matched =
+                      studentKesamaptaanList.find((k) => k.period === nextP) ||
+                      studentKesamaptaanList[0];
+                    if (matched) {
+                      setFormKesamaptaanSourceId(matched.id);
+                      setFormKebugaran(Number(matched.totalNilai.toFixed(2)));
+                    }
+                  }
+                }}
+                disabled={Boolean(editing)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg font-mono"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Label Periode
+              </label>
+              <input
+                type="text"
+                value={formPeriodLabel}
+                onChange={(e) => setFormPeriodLabel(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                required
+              />
+            </div>
+          </div>
+
+          {isKesamaptaanMode ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Lari (Baterai A)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={formLari}
+                  onChange={(e) => setFormLari(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Pull Up / Chinning
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={formPullUp}
+                  onChange={(e) => setFormPullUp(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Push Up
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={formPushUp}
+                  onChange={(e) => setFormPushUp(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Sit Up
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={formSitUp}
+                  onChange={(e) => setFormSitUp(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Shuttle Run
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={formShuttle}
+                  onChange={(e) => setFormShuttle(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Kebugaran Source Banner (Admin & Pelatih Only) */}
+              <div className="p-4 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/80 rounded-xl space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[#0F4C81] dark:text-sky-300">
+                      Nilai Kebugaran {modeLabel} Diambil dari Samaptaan
+                      Kebugaran
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Rincian SKD/Kompetensi, Kebugaran, dan Wawancara hanya
+                      terlihat oleh Admin &amp; Pelatih. Murid dan Orang Tua
+                      hanya melihat Hasil Akhir.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                    <select
+                      value={formKesamaptaanSourceId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFormKesamaptaanSourceId(val);
+                        if (val !== 'MANUAL') {
+                          const matched = studentKesamaptaanList.find(
+                            (k) => k.id === val
+                          );
+                          if (matched) {
+                            setFormKebugaran(
+                              Number(matched.totalNilai.toFixed(2))
+                            );
+                          }
+                        }
+                      }}
+                      className="sm:w-72 px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-slate-800 dark:text-slate-100 rounded-lg"
+                    >
+                      {studentKesamaptaanList.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          Samaptaan {k.periodLabel} · Nilai:{' '}
+                          {k.totalNilai.toFixed(2)}
+                        </option>
+                      ))}
+                      <option value="MANUAL">
+                        {studentKesamaptaanList.length === 0
+                          ? 'Belum ada data Samaptaan (Input Manual)'
+                          : 'Input Manual / Override Kebugaran'}
+                      </option>
+                    </select>
+                    {onOpenKebugaranInput && (
+                      <button
+                        type="button"
+                        onClick={onOpenKebugaranInput}
+                        className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-100/70 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
+                      >
+                        Input Samaptaan
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3 pt-2 border-t border-sky-200/70 dark:border-sky-800/60 text-xs">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Total SKD (TWK+TIU+TKP)
+                    </span>
+                    <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                      {formTwk + formTiu + formTkp}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Kebugaran (Kesamaptaan)
+                    </span>
+                    <p className="font-mono tabular-nums font-semibold text-[#0F4C81] dark:text-sky-300 mt-0.5">
+                      {formKebugaran.toFixed(2)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Estimasi Hasil Akhir
+                    </span>
+                    <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
+                      {(
+                        0.6 * (((formTwk + formTiu + formTkp) * 100) / 550) +
+                        (0.15 * formKebugaran + 0.15 * formWawancara)
+                      ).toFixed(3)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    TWK
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={150}
+                    value={formTwk}
+                    onChange={(e) => setFormTwk(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    TIU
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={175}
+                    value={formTiu}
+                    onChange={(e) => setFormTiu(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    TKP
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={225}
+                    value={formTkp}
+                    onChange={(e) => setFormTkp(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Kebugaran (Kesamaptaan)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formKebugaran}
+                    readOnly={formKesamaptaanSourceId !== 'MANUAL'}
+                    onChange={(e) => setFormKebugaran(Number(e.target.value))}
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
+                      formKesamaptaanSourceId !== 'MANUAL'
+                        ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 font-semibold'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Wawancara
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formWawancara}
+                    onChange={(e) => setFormWawancara(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={formStatus}
+                    onChange={(e) =>
+                      setFormStatus(e.target.value as GraduationStatus)
+                    }
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  >
+                    <option value="P/L">P/L (Lulus)</option>
+                    <option value="TL">TL</option>
+                    <option value="MS">MS</option>
+                    <option value="PROSES">PROSES</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              Catatan Pembina
+            </label>
+            <input
+              type="text"
+              value={formNotes}
+              onChange={(e) => setFormNotes(e.target.value)}
+              placeholder="Saran latihan atau catatan evaluasi..."
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+            >
+              {saving ? 'Menyimpan...' : 'Simpan Nilai ke Rapot'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* High-Density Data Grids (Putra & Putri Terpisah) */}
+      <div className="space-y-5">
+        {(['PUTRA', 'PUTRI'] as const)
+          .filter((g) => genderFilter === 'ALL' || genderFilter === g)
+          .map((g) => {
+            const genderRows = filtered.filter((item) => item.gender === g);
+            const isPutra = g === 'PUTRA';
+            return (
+              <div
+                key={g}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+              >
+                <div
+                  className={`px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 ${
+                    isPutra
+                      ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                      : 'bg-teal-50/70 dark:bg-teal-950/30'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 text-xs font-bold rounded text-white ${
+                        isPutra ? 'bg-[#0F4C81]' : 'bg-teal-700'
+                      }`}
+                    >
+                      {g}
+                    </span>
+                    <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100">
+                      Daftar Nilai {modeLabel} — {isPutra ? 'Putra' : 'Putri'}
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {genderRows.length} data
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto custom-scrollbar">
+                  <table className="w-full text-left border-collapse min-w-[920px]">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        <th className="py-3 px-4">Rank</th>
+                        <th className="py-3 px-4">Nama Peserta</th>
+                        <th className="py-3 px-3">
+                          {isKesamaptaanMode ? 'Program' : 'Kategori'}
+                        </th>
+                        <th className="py-3 px-3">Periode</th>
+                        {isKesamaptaanMode ? (
+                          <>
+                            <th className="py-3 px-3 text-right">Baterai A</th>
+                            <th className="py-3 px-3 text-right">Baterai B</th>
+                          </>
+                        ) : (
+                          <>
+                            <th className="py-3 px-3 text-right">Total SKD</th>
+                            <th className="py-3 px-3 text-right">Kebugaran</th>
+                            <th className="py-3 px-3 text-right">Wawancara</th>
+                          </>
+                        )}
+                        <th className="py-3 px-3 text-right">
+                          {isKesamaptaanMode ? 'Total Nilai' : 'Nilai Akhir'}
+                        </th>
+                        {!isKesamaptaanMode && <th className="py-3 px-3">Status</th>}
+                        <th className="py-3 px-4 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
+                      {genderRows.map((item) => {
+                        const stu = studentById.get(item.studentId);
+                        const resolvedProg = isKesamaptaanMode
+                          ? resolveTniOrPolri(stu?.program) ||
+                            stu?.program ||
+                            (isKedinasanSamaptaan ? 'KEDINASAN' : 'TNI/POLRI')
+                          : modeLabel;
+                        return (
+                          <tr
+                            key={item.id}
+                            className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
+                          >
+                            <td className="py-3 px-4 font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                              #{item.ranking}
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="font-medium text-slate-900 dark:text-slate-100">
+                                {item.studentName}
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                {item.gender}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 text-xs font-medium text-[#0F4C81] dark:text-sky-400">
+                              {resolvedProg}
+                            </td>
+                            <td className="py-3 px-3 text-xs text-slate-600 dark:text-slate-400">
+                              {item.periodLabel}
+                            </td>
+                            {isKesamaptaanMode ? (
+                              <>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.bateraiA ?? '-'}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.bateraiB ?? '-'}
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.skdTotal ?? '-'}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.kebugaran?.toFixed(2) ?? '-'}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.wawancara?.toFixed(2) ?? '-'}
+                                </td>
+                              </>
+                            )}
+                            <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
+                              {item.totalNilai.toFixed(3).replace(/\.?0+$/, '')}
+                            </td>
+                            {!isKesamaptaanMode && (
+                              <td className="py-3 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                {item.statusKelulusan || '-'}
+                              </td>
+                            )}
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenRapot(item.studentId, 'grafik')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 rounded-md transition-colors whitespace-nowrap"
+                                  title="Lihat Grafik Perkembangan"
+                                >
+                                  <BarChart2 className="w-3.5 h-3.5" />
+                                  <span>Lihat Grafik</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenRapot(item.studentId, 'top')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap"
+                                  title="Buka Rapot & PDF"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Rapot</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(item)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-md transition-colors whitespace-nowrap"
+                                  title="Edit Nilai"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Edit</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {genderRows.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={isKesamaptaanMode ? 8 : 10}
+                            className="py-10 text-center text-sm text-slate-500 dark:text-slate-400"
+                          >
+                            Belum ada data nilai {modeLabel} ({g}) yang cocok
+                            dengan filter pencarian. Klik &ldquo;Input Nilai{' '}
+                            {isKesamaptaanMode
+                              ? isKedinasanSamaptaan
+                                ? 'Samaptaan'
+                                : 'Kesamaptaan'
+                              : modeLabel}
+                            &rdquo; untuk menambahkan data baru.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+      </div>
+    </div>
+  );
+};

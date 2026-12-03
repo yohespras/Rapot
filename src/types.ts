@@ -1,0 +1,324 @@
+export type UserRole = 'admin' | 'pengajar' | 'murid' | 'orang_tua';
+
+export type AccountStatus = 'active' | 'pending' | 'disabled';
+
+export interface StudentPortalOverride {
+  studentId: string;
+  studentUsername?: string;
+  studentPassword?: string;
+  parentUsername?: string;
+  parentPassword?: string;
+  studentEnabled?: boolean;
+  parentEnabled?: boolean;
+  updatedAt?: string;
+}
+
+export interface UserAccount {
+  uid: string;
+  displayName: string;
+  role: UserRole;
+  linkedStudentIds: string[];
+  status: AccountStatus;
+  claimedInviteCode?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserPrivateInfo {
+  uid: string;
+  email: string;
+  phone?: string;
+  encryptedKeyFingerprint?: string;
+  updatedAt?: unknown;
+}
+
+export type GenderType = 'PUTRA' | 'PUTRI';
+export type ProgramType =
+  | 'TNI'
+  | 'POLRI'
+  | 'KEDINASAN'
+  | 'CPNS'
+  | 'PPPK'
+  | 'BUMN'
+  | 'TNI/POLRI';
+export type AssessmentCategory =
+  | 'KESAMAPTAAN'
+  | 'KEDINASAN'
+  | 'CPNS'
+  | 'PPPK'
+  | 'BUMN';
+export type GraduationStatus = 'P/L' | 'TL' | 'MS' | 'PROSES';
+
+export interface Student {
+  id: string;
+  name: string;
+  nis: string;
+  nid?: string;
+  registrationOrder?: number;
+  registeredAtIso?: string;
+  gender: GenderType;
+  program: ProgramType;
+  batch: string;
+  authorizedUids: string[];
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StudentSensitivePii {
+  parentName: string;
+  parentPhone: string;
+  address: string;
+  targetAcademy: string;
+}
+
+export interface Assessment {
+  id: string;
+  studentId: string;
+  studentName: string;
+  gender: GenderType;
+  period: string; // e.g., '2026-09', '2026-10', '2026-11', '2026-SKD'
+  periodLabel: string; // e.g., 'September 2026'
+  category: AssessmentCategory;
+  ranking: number;
+  // Kesamaptaan fields
+  lari?: number;
+  pullUpOrChinning?: number;
+  pushUp?: number;
+  sitUp?: number;
+  shuttleRun?: number;
+  bateraiA?: number;
+  bateraiB?: number;
+  totalNilai: number;
+  // Kedinasan SKD & Lanjutan fields
+  twk?: number;
+  tiu?: number;
+  tkp?: number;
+  skdTotal?: number;
+  kesehatan?: string;
+  psikotes?: string;
+  kebugaran?: number;
+  wawancara?: number;
+  prestasi?: number;
+  finalScore?: number;
+  statusKelulusan?: GraduationStatus;
+  teacherNotes?: string;
+  published: boolean;
+  authorizedUids: string[];
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RoleInvite {
+  code: string;
+  role: Exclude<UserRole, 'admin'>;
+  linkedStudentIds: string[];
+  label: string;
+  used: boolean;
+  usedByUid?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SyncConfig {
+  id: string;
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  sheetName: string;
+  autoSyncEnabled: boolean;
+  lastSyncedAt?: string;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export interface WorkspaceSpreadsheet {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+}
+
+export interface WorkspaceCalendarEvent {
+  id: string;
+  summary: string;
+  description?: string;
+  location?: string;
+  start: { dateTime?: string; date?: string };
+  end: { dateTime?: string; date?: string };
+  htmlLink?: string;
+}
+
+export interface ConfirmDialogState {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone?: 'primary' | 'danger';
+  details?: string[];
+  onConfirm: () => Promise<void> | void;
+}
+
+export interface BimbelHighlightStat {
+  label: string;
+  value: string;
+}
+
+export interface BimbelProfileConfig {
+  name: string;
+  tagline: string;
+  description: string;
+  nomorIzin: string;
+  skKemenkumham: string;
+  address: string;
+  latitude?: number;
+  longitude?: number;
+  locationNotes?: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  operatingHours: string;
+  heroImageUrl: string;
+  programs: string[];
+  highlights: BimbelHighlightStat[];
+}
+
+export type TrainingGalleryCategory =
+  | 'Fisik & Samapta'
+  | 'Kelas Akademik SKD'
+  | 'Psikotes & Wawancara'
+  | 'Simulasi CAT';
+
+export interface TrainingGalleryItem {
+  id: string;
+  title: string;
+  category: TrainingGalleryCategory;
+  description: string;
+  dateLabel: string;
+  imageUrl: string;
+}
+
+export interface AlumniGalleryItem {
+  id: string;
+  name: string;
+  program: string;
+  acceptedAt: string;
+  graduationYear: string;
+  quote: string;
+  imageUrl: string;
+}
+
+export type RegistrationFieldInputType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'date'
+  | 'select'
+  | 'photo'
+  | 'education_table'
+  | 'string_list';
+
+export type RegistrationFieldSection =
+  | 'identitas'
+  | 'keluarga'
+  | 'pendidikan'
+  | 'dokumen'
+  | 'tambahan';
+
+export interface RegistrationFieldConfig {
+  key: string;
+  label: string;
+  type: RegistrationFieldInputType;
+  section: RegistrationFieldSection;
+  enabled: boolean;
+  required: boolean;
+  isCustom: boolean;
+  options?: string[];
+  placeholder?: string;
+  helperText?: string;
+}
+
+export interface TrainingScheduleItem {
+  id: string;
+  dayLabel: string;
+  timeRange: string;
+  title: string;
+  category: TrainingGalleryCategory;
+  location: string;
+  coachOrNotes: string;
+}
+
+export interface BimbelBranch {
+  id: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  locationNotes?: string;
+  phone?: string;
+  whatsapp?: string;
+  operatingHours?: string;
+}
+
+export interface SiteConfigData {
+  id: 'public';
+  profile: BimbelProfileConfig;
+  trainingGallery: TrainingGalleryItem[];
+  alumniGallery: AlumniGalleryItem[];
+  trainingSchedule: TrainingScheduleItem[];
+  branches: BimbelBranch[];
+  formFields: RegistrationFieldConfig[];
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export type RegistrationStatus = 'BARU' | 'DITERIMA' | 'CADANGAN' | 'DITOLAK';
+export type SchoolStatusType = 'LULUS' | 'MASIH_SEKOLAH' | '';
+
+export interface EducationHistoryRecord {
+  sd: string;
+  sdYear: string;
+  smp: string;
+  smpYear: string;
+  sma: string;
+  smaYear: string;
+  pt: string;
+  ptYear: string;
+}
+
+export interface StudentRegistration {
+  id: string;
+  nid?: string;
+  registrationOrder?: number;
+  registeredAtIso?: string;
+  program: Exclude<ProgramType, 'TNI/POLRI'>;
+  gender: GenderType;
+  fullName: string;
+  birthPlaceDate: string;
+  ethnicity: string;
+  religion: string;
+  address: string;
+  phone: string;
+  parentPhone: string;
+  email: string;
+  fatherName: string;
+  fatherJob: string;
+  motherName: string;
+  motherJob: string;
+  siblingNames: string;
+  schoolStatus: SchoolStatusType;
+  schoolDetail: string;
+  educationHistory: EducationHistoryRecord;
+  courses: string[];
+  achievements: string[];
+  photoDataUrl: string;
+  customFields: Record<string, string>;
+  status: RegistrationStatus;
+  adminNotes?: string;
+  linkedStudentId?: string;
+  authorizedUids: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

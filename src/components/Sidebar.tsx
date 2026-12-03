@@ -1,0 +1,354 @@
+import React from 'react';
+import {
+  LayoutDashboard,
+  FileSpreadsheet,
+  FileBarChart2,
+  CalendarDays,
+  Shield,
+  LogOut,
+  Activity,
+  GraduationCap,
+  Landmark,
+  ClipboardCheck,
+  Building2,
+  HeartPulse,
+  FolderDown,
+  UserPlus,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import { BintangCendekiaLogo } from './BintangCendekiaLogo';
+import { UserRole } from '../types';
+
+export type NavTab =
+  | 'overview'
+  | 'rapot'
+  | 'rekap-download'
+  | 'registrations'
+  | 'input-kesamaptaan'
+  | 'input-kebugaran-kedinasan'
+  | 'input-kedinasan'
+  | 'input-cpns'
+  | 'input-pppk'
+  | 'input-bumn'
+  | 'sheets'
+  | 'calendar'
+  | 'settings-bimbel'
+  | 'access';
+
+export function isInputNavTab(tab: NavTab): boolean {
+  return (
+    tab === 'input-kesamaptaan' ||
+    tab === 'input-kebugaran-kedinasan' ||
+    tab === 'input-kedinasan' ||
+    tab === 'input-cpns' ||
+    tab === 'input-pppk' ||
+    tab === 'input-bumn'
+  );
+}
+
+interface SidebarProps {
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+  actualRole: UserRole;
+  activeRoleView: UserRole;
+  onSwitchRoleView?: (role: UserRole) => void;
+  displayName: string;
+  email: string;
+  onLogout: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  collapsed?: boolean;
+}
+
+const ROLE_LABEL: Record<UserRole, string> = {
+  admin: 'Administrator',
+  pengajar: 'Pengajar / Pembina',
+  murid: 'Murid / Siswa',
+  orang_tua: 'Orang Tua / Wali',
+};
+
+interface NavItemConfig {
+  id: NavTab;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+  roles: UserRole[];
+  group: 'main' | 'input' | 'system';
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  onSelectTab,
+  actualRole,
+  activeRoleView,
+  onSwitchRoleView,
+  displayName,
+  email,
+  onLogout,
+  mobileOpen,
+  onCloseMobile,
+  collapsed = false,
+}) => {
+  const navItems: NavItemConfig[] = [
+    {
+      id: 'overview',
+      label: 'Ringkasan Dashboard',
+      icon: LayoutDashboard,
+      roles: ['admin', 'pengajar', 'murid', 'orang_tua'],
+      group: 'main',
+    },
+    {
+      id: 'rapot',
+      label: 'Rapot & Grafik PDF',
+      icon: FileBarChart2,
+      roles: ['admin', 'pengajar', 'murid', 'orang_tua'],
+      group: 'main',
+    },
+    {
+      id: 'rekap-download',
+      label: 'Unduh Rekapan Nilai',
+      icon: FolderDown,
+      roles: ['admin', 'pengajar'],
+      group: 'main',
+    },
+    {
+      id: 'registrations',
+      label: 'Pendaftaran Siswa',
+      icon: UserPlus,
+      roles: ['admin', 'pengajar'],
+      group: 'main',
+    },
+    {
+      id: 'input-kesamaptaan',
+      label: 'TNI & POLRI (Kesamaptaan)',
+      icon: Activity,
+      roles: ['admin', 'pengajar'],
+      group: 'input',
+    },
+    {
+      id: 'input-kebugaran-kedinasan',
+      label: 'Samaptaan Kebugaran Kedinasan',
+      icon: HeartPulse,
+      roles: ['admin', 'pengajar'],
+      group: 'input',
+    },
+    {
+      id: 'input-kedinasan',
+      label: 'Input Kedinasan',
+      icon: GraduationCap,
+      roles: ['admin', 'pengajar'],
+      group: 'input',
+    },
+    {
+      id: 'input-cpns',
+      label: 'Input CPNS',
+      icon: Landmark,
+      roles: ['admin', 'pengajar'],
+      group: 'input',
+    },
+    {
+      id: 'input-pppk',
+      label: 'Input PPPK',
+      icon: ClipboardCheck,
+      roles: ['admin', 'pengajar'],
+      group: 'input',
+    },
+    {
+      id: 'input-bumn',
+      label: 'Input BUMN',
+      icon: Building2,
+      roles: ['admin', 'pengajar'],
+      group: 'input',
+    },
+    {
+      id: 'sheets',
+      label: 'Sinkronisasi Sheets & Drive',
+      icon: FileSpreadsheet,
+      roles: ['admin', 'pengajar'],
+      group: 'system',
+    },
+    {
+      id: 'calendar',
+      label: 'Jadwal & Kalender',
+      icon: CalendarDays,
+      roles: ['admin', 'pengajar', 'murid', 'orang_tua'],
+      group: 'system',
+    },
+    {
+      id: 'settings-bimbel',
+      label: 'Pengaturan Profil & Galeri',
+      icon: SlidersHorizontal,
+      roles: ['admin'],
+      group: 'system',
+    },
+    {
+      id: 'access',
+      label: 'Hak Akses & Enkripsi',
+      icon: Shield,
+      roles: ['admin'],
+      group: 'system',
+    },
+  ];
+
+  const visibleMain = navItems.filter(
+    (item) => item.group === 'main' && item.roles.includes(activeRoleView)
+  );
+  const visibleInput = navItems.filter(
+    (item) => item.group === 'input' && item.roles.includes(activeRoleView)
+  );
+  const visibleSystem = navItems.filter(
+    (item) => item.group === 'system' && item.roles.includes(activeRoleView)
+  );
+
+  const renderNavButton = (item: NavItemConfig) => {
+    const Icon = item.icon;
+    const isActive = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          onSelectTab(item.id);
+          onCloseMobile();
+        }}
+        className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left whitespace-nowrap ${
+          isActive
+            ? 'bg-[#0F4C81] text-white'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+        }`}
+      >
+        <Icon className="w-4 h-4 shrink-0" />
+        <span className="truncate">{item.label}</span>
+      </button>
+    );
+  };
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 w-[264px] transition-colors">
+      {/* Brand Lockup */}
+      <div className="px-5 py-3.5 sm:py-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <BintangCendekiaLogo size="sm" />
+          <div className="min-w-0">
+            <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+              Bintang Cendikia
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              Portal Rapot Digital
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          className="lg:hidden p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+          aria-label="Tutup menu"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Scrollable Sidebar Navigation */}
+      <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-3 space-y-0.5">
+        <p className="px-3 pb-1.5 text-xs font-medium text-slate-400 dark:text-slate-500">
+          Menu {ROLE_LABEL[activeRoleView]}
+        </p>
+        {visibleMain.map(renderNavButton)}
+
+        {visibleInput.length > 0 && (
+          <div className="pt-3 mt-2.5 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
+            <p className="px-3 pb-1 text-xs font-medium text-slate-400 dark:text-slate-500">
+              Menu Input Nilai
+            </p>
+            {visibleInput.map(renderNavButton)}
+          </div>
+        )}
+
+        {visibleSystem.length > 0 && (
+          <div className="pt-3 mt-2.5 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
+            <p className="px-3 pb-1 text-xs font-medium text-slate-400 dark:text-slate-500">
+              Integrasi &amp; Sistem
+            </p>
+            {visibleSystem.map(renderNavButton)}
+          </div>
+        )}
+
+        {/* Admin-only Role Dashboard Preview Switcher */}
+        {actualRole === 'admin' && onSwitchRoleView && (
+          <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 px-2">
+            <p className="px-1 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+              Simulasi Tampilan Peran
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['admin', 'pengajar', 'murid', 'orang_tua'] as UserRole[]).map(
+                (roleOption) => (
+                  <button
+                    key={roleOption}
+                    type="button"
+                    onClick={() => onSwitchRoleView(roleOption)}
+                    className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                      activeRoleView === roleOption
+                        ? 'bg-sky-50 dark:bg-sky-950/60 border-[#0F4C81] dark:border-sky-500 text-[#0F4C81] dark:text-sky-300'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {roleOption === 'orang_tua'
+                      ? 'Orang Tua'
+                      : roleOption.charAt(0).toUpperCase() + roleOption.slice(1)}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
+      </nav>
+
+      {/* Account Footer */}
+      <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 shrink-0 bg-slate-50/70 dark:bg-slate-900/80">
+        <div className="mb-2.5 sm:mb-3 min-w-0">
+          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+            {displayName}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            {email}
+          </p>
+          <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400 mt-0.5">
+            {ROLE_LABEL[activeRoleView]}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>Keluar Sesi</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <aside
+        className={
+          collapsed
+            ? 'hidden'
+            : 'hidden lg:block shrink-0 h-dvh sticky top-0'
+        }
+      >
+        {sidebarContent}
+      </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/70"
+            onClick={onCloseMobile}
+          />
+          <aside className="relative z-10 h-full">{sidebarContent}</aside>
+        </div>
+      )}
+    </>
+  );
+};

@@ -1,0 +1,275 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Explicit admin allowlist document keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "createdAt": { "type": "string", "description": "Server timestamp" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Role-based account profile without PII (PII isolated to private subcollection).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "pengajar", "murid", "orang_tua"] },
+        "linkedStudentIds": { "type": "array", "description": "Max 10 linked student IDs" },
+        "status": { "type": "string", "enum": ["active", "pending", "disabled"] },
+        "claimedInviteCode": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "displayName", "role", "linkedStudentIds", "status", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII subcollection for user email, phone, and encryption metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "encryptedKeyFingerprint": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Core Bintang Cendekia student record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "nid": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "registrationOrder": { "type": "number" },
+        "registeredAtIso": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "enum": ["PUTRA", "PUTRI"] },
+        "program": { "type": "string", "enum": ["TNI", "POLRI", "KEDINASAN", "CPNS", "PPPK", "BUMN", "TNI/POLRI"] },
+        "batch": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorizedUids": { "type": "array", "description": "UIDs authorized to read/list this student (max 50)" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "nis", "gender", "program", "batch", "authorizedUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StudentPrivatePii": {
+      "title": "StudentPrivatePii",
+      "description": "AES-256-GCM encrypted student & parent contact payload.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "encryptedPayload": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "iv": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentId", "encryptedPayload", "iv", "updatedBy", "updatedAt"]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Periodic Kesamaptaan Jasmani (TNI/POLRI) or Seleksi Kompetensi (Kedinasan, CPNS, PPPK, BUMN) report card record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["PUTRA", "PUTRI"] },
+        "period": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "periodLabel": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "category": { "type": "string", "enum": ["KESAMAPTAAN", "KEDINASAN", "CPNS", "PPPK", "BUMN"] },
+        "ranking": { "type": "number" },
+        "lari": { "type": "number" },
+        "pullUpOrChinning": { "type": "number" },
+        "pushUp": { "type": "number" },
+        "sitUp": { "type": "number" },
+        "shuttleRun": { "type": "number" },
+        "bateraiA": { "type": "number" },
+        "bateraiB": { "type": "number" },
+        "totalNilai": { "type": "number" },
+        "twk": { "type": "number" },
+        "tiu": { "type": "number" },
+        "tkp": { "type": "number" },
+        "skdTotal": { "type": "number" },
+        "kesehatan": { "type": "string", "maxLength": 20 },
+        "psikotes": { "type": "string", "maxLength": 20 },
+        "kebugaran": { "type": "number" },
+        "wawancara": { "type": "number" },
+        "prestasi": { "type": "number" },
+        "finalScore": { "type": "number" },
+        "statusKelulusan": { "type": "string", "enum": ["P/L", "TL", "MS", "PROSES"] },
+        "teacherNotes": { "type": "string", "maxLength": 1500 },
+        "published": { "type": "boolean" },
+        "authorizedUids": { "type": "array", "description": "UIDs authorized to read/list this report (max 50)" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "studentId", "studentName", "gender", "period", "periodLabel", "category", "ranking", "totalNilai", "published", "authorizedUids", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "RoleInvite": {
+      "title": "RoleInvite",
+      "description": "Admin-generated encrypted role claim code for Pengajar, Murid, or Orang Tua.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["pengajar", "murid", "orang_tua"] },
+        "linkedStudentIds": { "type": "array" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "used": { "type": "boolean" },
+        "usedByUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["code", "role", "linkedStudentIds", "label", "used", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SyncConfig": {
+      "title": "SyncConfig",
+      "description": "Google Sheets real-time sync configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "spreadsheetId": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "spreadsheetTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "sheetName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "autoSyncEnabled": { "type": "boolean" },
+        "lastSyncedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "spreadsheetId", "spreadsheetTitle", "sheetName", "autoSyncEnabled", "updatedBy", "updatedAt"]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Public Bimbel profile (with address and GPS coordinates), training schedule, multi-branch locations, training gallery, alumni gallery, and registration form configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profile": {
+          "type": "object",
+          "description": "Profile info including name, tagline, description, permits, address, optional latitude (-90..90), longitude (-180..180), locationNotes (max 300), contacts, heroImageUrl, programs, highlights."
+        },
+        "trainingGallery": { "type": "array" },
+        "alumniGallery": { "type": "array" },
+        "trainingSchedule": { "type": "array", "description": "Weekly training schedule items (max 30)." },
+        "branches": { "type": "array", "description": "Bimbel branches with addresses and GPS coordinates (max 20)." },
+        "formFields": { "type": "array" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "profile", "trainingGallery", "alumniGallery", "formFields", "updatedBy", "updatedAt"]
+    },
+    "StudentRegistration": {
+      "title": "StudentRegistration",
+      "description": "Pre-login student biodata registration submission with 4x6 red-background photo and dynamic custom fields.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nid": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "registrationOrder": { "type": "number" },
+        "registeredAtIso": { "type": "string", "maxLength": 40 },
+        "program": { "type": "string", "enum": ["TNI", "POLRI", "KEDINASAN", "CPNS", "PPPK", "BUMN"] },
+        "gender": { "type": "string", "enum": ["PUTRA", "PUTRI"] },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "birthPlaceDate": { "type": "string", "maxLength": 120 },
+        "ethnicity": { "type": "string", "maxLength": 60 },
+        "religion": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 400 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "parentPhone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "fatherName": { "type": "string", "maxLength": 120 },
+        "fatherJob": { "type": "string", "maxLength": 100 },
+        "motherName": { "type": "string", "maxLength": 120 },
+        "motherJob": { "type": "string", "maxLength": 100 },
+        "siblingNames": { "type": "string", "maxLength": 400 },
+        "schoolStatus": { "type": "string", "enum": ["LULUS", "MASIH_SEKOLAH", ""] },
+        "schoolDetail": { "type": "string", "maxLength": 160 },
+        "educationHistory": { "type": "object" },
+        "courses": { "type": "array" },
+        "achievements": { "type": "array" },
+        "photoDataUrl": { "type": "string", "maxLength": 350000 },
+        "customFields": { "type": "object" },
+        "status": { "type": "string", "enum": ["BARU", "DITERIMA", "CADANGAN", "DITOLAK"] },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "linkedStudentId": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": [
+        "id", "program", "gender", "fullName", "birthPlaceDate", "ethnicity", "religion",
+        "address", "phone", "parentPhone", "email", "fatherName", "fatherJob",
+        "motherName", "motherJob", "siblingNames", "schoolStatus", "schoolDetail",
+        "educationHistory", "courses", "achievements", "photoDataUrl", "customFields",
+        "status", "authorizedUids", "createdAt", "updatedAt"
+      ]
+    }
+    "RegistrationCounter": {
+      "title": "RegistrationCounter",
+      "description": "Non-PII global registration counter for auto-generating student NID.",
+      "type": "object",
+      "properties": {
+        "totalCount": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["totalCount", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Explicit admin allowlist documents."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User role assignment and linked student IDs."
+    },
+    "/users/{uid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII subcollection for user email and phone."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Bintang Cendekia student profiles."
+    },
+    "/students/{studentId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/StudentPrivatePii" },
+      "description": "AES-256-GCM encrypted student and parent contact data."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Periodic monthly physical and competency report records."
+    },
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/RoleInvite" },
+      "description": "Role claim invitation codes created by Admin."
+    },
+    "/syncConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/SyncConfig" },
+      "description": "Google Sheets sync configurations."
+    },
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Public Bimbel profile, galleries, and registration form configuration."
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/StudentRegistration" },
+      "description": "Pre-login student biodata registrations (PII dropbox)."
+    },
+    "/registrationCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/RegistrationCounter" },
+      "description": "Non-PII sequential registration counter for automatic NID generation."
+    }
+  }
+}
