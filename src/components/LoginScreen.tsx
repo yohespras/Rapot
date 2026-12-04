@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Lock,
   ShieldCheck,
@@ -11,78 +11,33 @@ import {
   User,
   ArrowLeft,
   UserPlus,
-  Search,
-  Users,
-  Check,
   UserX,
+  Clock,
+  Sparkles,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
-import { StudentPortalOverride, UserAccount, UserRole } from '../types';
-import { SEED_STUDENTS } from '../data/seedData';
+import { TempAuthStatus, UserAccount } from '../types';
+import { fetchTempAuthStatus } from '../lib/tempAuthApi';
 import {
-  buildUnifiedStudentCredentials,
-  UnifiedStudentCredential,
+  generateCryptoTempPassword,
+  sanitizeUsernameInput,
 } from '../lib/studentCredentials';
-
-export interface DemoAccountPreset {
-  username: string;
-  password: string;
-  role: UserRole;
-  displayName: string;
-  email: string;
-  linkedStudentIds: string[];
-  roleLabel: string;
-}
-
-export const DEMO_ACCOUNTS: DemoAccountPreset[] = [
-  {
-    username: 'admin',
-    password: 'demo123',
-    role: 'admin',
-    displayName: 'Admin Bintang Cendekia',
-    email: 'admin.demo@bintangcendekia.id',
-    linkedStudentIds: [],
-    roleLabel: 'Admin',
-  },
-  {
-    username: 'pengajar',
-    password: 'demo123',
-    role: 'pengajar',
-    displayName: 'Pembina Jasmani & SKD',
-    email: 'pengajar.demo@bintangcendekia.id',
-    linkedStudentIds: [],
-    roleLabel: 'Pengajar',
-  },
-  {
-    username: 'murid',
-    password: 'demo123',
-    role: 'murid',
-    displayName: 'Sadewa M. A.',
-    email: 'sadewa.demo@bintangcendekia.id',
-    linkedStudentIds: ['stu-sadewa-ma'],
-    roleLabel: 'Murid',
-  },
-  {
-    username: 'orangtua',
-    password: 'demo123',
-    role: 'orang_tua',
-    displayName: 'Bpk. Hendra Amaga (Wali)',
-    email: 'wali.sadewa@bintangcendekia.id',
-    linkedStudentIds: ['stu-sadewa-ma'],
-    roleLabel: 'Orang Tua',
-  },
-];
-
-type QuickRoleMode = 'admin' | 'pengajar' | 'murid_ortu';
 
 interface LoginScreenProps {
   onGoogleLogin: () => Promise<void>;
-  onDemoLogin: (username: string, password: string) => Promise<void>;
+  onTempLogin: (username: string, password: string) => Promise<void>;
+  onTempBootstrap: (params: {
+    username: string;
+    password: string;
+    displayName: string;
+    durationHours: number | null;
+  }) => Promise<void>;
   isLoading: boolean;
   errorMessage: string | null;
   pendingAccount?: UserAccount | null;
   userEmail?: string | null;
-  portalOverrides?: Record<string, StudentPortalOverride>;
   onClaimInviteCode?: (code: string) => Promise<void>;
   onLogout?: () => Promise<void>;
   onBackToPublic?: () => void;
@@ -93,12 +48,12 @@ interface LoginScreenProps {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onGoogleLogin,
-  onDemoLogin,
+  onTempLogin,
+  onTempBootstrap,
   isLoading,
   errorMessage,
   pendingAccount,
   userEmail,
-  portalOverrides = {},
   onClaimInviteCode,
   onLogout,
   onBackToPublic,
@@ -106,93 +61,100 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   isDark,
   onToggleTheme,
 }) => {
-  const unifiedStudentCreds = useMemo(
-    () => buildUnifiedStudentCredentials(SEED_STUDENTS, portalOverrides),
-    [portalOverrides]
-  );
+  const [authStatus, setAuthStatus] = useState<TempAuthStatus | null>(null);
+  const [showBootstrapForm, setShowBootstrapForm] = useState(false);
 
-  const [quickMode, setQuickMode] = useState<QuickRoleMode>('admin');
-  const [studentSearch, setStudentSearch] = useState('');
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(
-    unifiedStudentCreds[0]?.studentId || ''
-  );
-  const [selectedPairRole, setSelectedPairRole] = useState<'murid' | 'orang_tua'>(
-    'murid'
-  );
-
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('demo123');
+  // Standard temporary login form state (starts blank, never hardcoded)
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  // First-run Team IT temporary credential claim form state
+  const [bootDisplayName, setBootDisplayName] = useState('Team IT Utama');
+  const [bootUsername, setBootUsername] = useState('teamit');
+  const [bootPassword, setBootPassword] = useState('');
+  const [showBootPassword, setShowBootPassword] = useState(false);
+  const [bootDurationHours, setBootDurationHours] = useState<number>(24 * 7);
+  const [copiedBoot, setCopiedBoot] = useState(false);
+
+  // Invite claim state (Google Sign-In pending account)
   const [inviteCode, setInviteCode] = useState('');
   const [claiming, setClaiming] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  const filteredStudentCreds = useMemo(() => {
-    const q = studentSearch.trim().toLowerCase();
-    if (!q) return unifiedStudentCreds;
-    return unifiedStudentCreds.filter(
-      (c) =>
-        c.studentName.toLowerCase().includes(q) ||
-        c.nid.toLowerCase().includes(q) ||
-        c.program.toLowerCase().includes(q) ||
-        c.studentUsername.toLowerCase().includes(q) ||
-        c.parentUsername.toLowerCase().includes(q)
-    );
-  }, [unifiedStudentCreds, studentSearch]);
+  useEffect(() => {
+    let active = true;
+    fetchTempAuthStatus()
+      .then((status) => {
+        if (!active) return;
+        setAuthStatus(status);
+        setShowBootstrapForm(status.bootstrapRequired);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthStatus({ bootstrapRequired: false, envConfigured: false });
+        setShowBootstrapForm(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const activeStudentCred = useMemo(
-    () =>
-      unifiedStudentCreds.find((c) => c.studentId === selectedStudentId) ||
-      unifiedStudentCreds[0] ||
-      null,
-    [unifiedStudentCreds, selectedStudentId]
-  );
-
-  const applyStudentPair = (
-    cred: UnifiedStudentCredential,
-    role: 'murid' | 'orang_tua'
-  ) => {
-    setSelectedStudentId(cred.studentId);
-    setSelectedPairRole(role);
-    if (role === 'murid') {
-      setUsername(cred.studentUsername);
-      setPassword(cred.studentPassword);
-    } else {
-      setUsername(cred.parentUsername);
-      setPassword(cred.parentPassword);
-    }
-    setLocalError(null);
-  };
-
-  const handleSelectQuickMode = (mode: QuickRoleMode) => {
-    setQuickMode(mode);
-    setLocalError(null);
-    if (mode === 'admin') {
-      setUsername('admin');
-      setPassword('demo123');
-    } else if (mode === 'pengajar') {
-      setUsername('pengajar');
-      setPassword('demo123');
-    } else if (activeStudentCred) {
-      applyStudentPair(activeStudentCred, selectedPairRole);
-    }
-  };
-
-  const handleDemoSubmit = async (e: React.FormEvent) => {
+  const handleTempLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
-    if (!username.trim() || !password.trim()) {
-      setLocalError('Masukkan username dan password.');
+    const cleanUser = sanitizeUsernameInput(username);
+    if (!cleanUser || !password.trim()) {
+      setLocalError('Masukkan username dan password sementara.');
       return;
     }
+    setSubmitting(true);
     try {
-      await onDemoLogin(username.trim(), password);
+      await onTempLogin(cleanUser, password.trim());
     } catch (err) {
       setLocalError(
-        err instanceof Error ? err.message : 'Username atau password demo salah.'
+        err instanceof Error
+          ? err.message
+          : 'Username atau password sementara salah.'
       );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    const cleanUser = sanitizeUsernameInput(bootUsername);
+    const cleanPass = bootPassword.trim();
+    if (cleanUser.length < 3) {
+      setLocalError(
+        'Username minimal 3 karakter (huruf kecil, angka, titik, -, _).'
+      );
+      return;
+    }
+    if (cleanPass.length < 6) {
+      setLocalError('Password sementara minimal 6 karakter.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onTempBootstrap({
+        username: cleanUser,
+        password: cleanPass,
+        displayName: bootDisplayName.trim() || 'Team IT Utama',
+        durationHours: bootDurationHours === 0 ? null : bootDurationHours,
+      });
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membuat akun sementara pertama.'
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -214,7 +176,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
+  const handleGenerateBootPass = () => {
+    const generated = generateCryptoTempPassword(10);
+    setBootPassword(generated);
+    setShowBootPassword(true);
+    setCopiedBoot(false);
+  };
+
+  const handleCopyBootCreds = async () => {
+    const text = `Akun Sementara Team IT\nUsername: ${sanitizeUsernameInput(
+      bootUsername
+    )}\nPassword: ${bootPassword.trim()}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedBoot(true);
+      setTimeout(() => setCopiedBoot(false), 1800);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
   const activeError = localError || errorMessage;
+  const busy = isLoading || submitting;
 
   return (
     <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex flex-col justify-center items-center px-3 sm:px-4 py-3 sm:py-6 transition-colors">
@@ -271,11 +254,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             Portal Evaluasi Kesamaptaan Jasmani &amp; Seleksi Kedinasan
           </p>
           <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <span>Team IT</span>
+            <span aria-hidden="true">·</span>
             <span>Admin</span>
             <span aria-hidden="true">·</span>
             <span>Pengajar</span>
             <span aria-hidden="true">·</span>
-            <span>Murid &amp; Orang Tua</span>
+            <span>Bendahara</span>
+            <span aria-hidden="true">·</span>
+            <span>Murid &amp; Ortu</span>
           </div>
         </div>
 
@@ -288,8 +275,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
               <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 Akun <strong>{userEmail || pendingAccount.displayName}</strong>{' '}
-                saat ini dinonaktifkan oleh Admin Bintang Cendekia. Hubungi
-                Admin untuk mengaktifkan kembali akses dasbor.
+                saat ini dinonaktifkan oleh Team IT Bintang Cendekia. Hubungi
+                Team IT untuk mengaktifkan kembali akses dasbor.
               </p>
             </div>
             {onLogout && (
@@ -311,7 +298,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
               <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 Akun <strong>{userEmail}</strong> telah terautentikasi. Masukkan
-                Kode Undangan Peran dari Admin Bintang Cendekia untuk membuka
+                Kode Undangan Peran dari Team IT Bintang Cendekia untuk membuka
                 dasbor Pengajar, Murid, atau Orang Tua.
               </p>
             </div>
@@ -322,7 +309,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   htmlFor="invite-code"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  Kode Aktivasi Peran (dari Admin)
+                  Kode Aktivasi Peran (dari Team IT)
                 </label>
                 <input
                   id="invite-code"
@@ -364,292 +351,303 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             )}
           </div>
         ) : (
-          <div className="space-y-3.5">
+          <div className="space-y-4">
             {activeError && (
               <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                 {activeError}
               </div>
             )}
 
-            {/* Simple 3-Option Demo Role Switcher (Murid & Ortu Unified) */}
-            <div>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                Pilih Akun Demo (Klik untuk isi otomatis)
-              </p>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'admin', label: 'Admin' },
-                    { id: 'pengajar', label: 'Pengajar' },
-                    { id: 'murid_ortu', label: 'Murid & Ortu' },
-                  ] as const
-                ).map((item) => {
-                  const selected = quickMode === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSelectQuickMode(item.id)}
-                      className={`px-2.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                        selected
-                          ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Unified Student & Parent Picker: Click Nama Murid -> Show Murid + Ortu Username & Password */}
-            {quickMode === 'murid_ortu' && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
-                    <span>Tekan Nama Murid untuk Lihat Akun</span>
-                  </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {filteredStudentCreds.length} siswa
-                  </span>
+            {authStatus?.bootstrapRequired && showBootstrapForm ? (
+              <form
+                onSubmit={handleBootstrapSubmit}
+                className="space-y-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3.5 sm:p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Buat Akun Sementara Pertama (Team IT)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Akun demo telah dihapus. Tetapkan username &amp; password
+                      sementara pengelola pertama untuk mengakses sistem dan
+                      menerbitkan akun staf/murid.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <div>
+                  <label
+                    htmlFor="boot-display-name"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Nama Pengelola
+                  </label>
                   <input
+                    id="boot-display-name"
                     type="text"
-                    value={studentSearch}
-                    onChange={(e) => setStudentSearch(e.target.value)}
-                    placeholder="Cari nama murid atau NID..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    value={bootDisplayName}
+                    onChange={(e) => setBootDisplayName(e.target.value)}
+                    placeholder="Team IT Utama"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    required
                   />
                 </div>
 
-                <div className="max-h-32 overflow-y-auto custom-scrollbar space-y-1 pr-0.5">
-                  {filteredStudentCreds.length === 0 ? (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-3">
-                      Nama murid tidak ditemukan.
-                    </p>
-                  ) : (
-                    filteredStudentCreds.map((cred) => {
-                      const isPicked = cred.studentId === activeStudentCred?.studentId;
-                      const bothOff = !cred.studentEnabled && !cred.parentEnabled;
-                      return (
-                        <button
-                          key={cred.studentId}
-                          type="button"
-                          onClick={() => applyStudentPair(cred, selectedPairRole)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
-                            isPicked
-                              ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="text-xs font-semibold truncate flex items-center gap-1.5">
-                            <span className="truncate">{cred.studentName}</span>
-                            {bothOff && (
-                              <span className="px-1 py-0.5 text-[9px] font-bold rounded bg-rose-600 text-white shrink-0">
-                                Nonaktif
-                              </span>
-                            )}
-                          </span>
-                          <span
-                            className={`text-[10px] font-mono shrink-0 ${
-                              isPicked
-                                ? 'text-sky-100'
-                                : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {cred.program} · {cred.nid}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="boot-username"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Username Sementara
+                    </label>
+                    <input
+                      id="boot-username"
+                      type="text"
+                      value={bootUsername}
+                      onChange={(e) =>
+                        setBootUsername(sanitizeUsernameInput(e.target.value))
+                      }
+                      placeholder="teamit"
+                      autoComplete="username"
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="boot-duration"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Masa Berlaku
+                    </label>
+                    <select
+                      id="boot-duration"
+                      value={bootDurationHours}
+                      onChange={(e) =>
+                        setBootDurationHours(Number(e.target.value))
+                      }
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    >
+                      <option value={24}>24 Jam</option>
+                      <option value={72}>3 Hari</option>
+                      <option value={24 * 7}>7 Hari</option>
+                      <option value={24 * 30}>30 Hari</option>
+                      <option value={0}>Tanpa Batas</option>
+                    </select>
+                  </div>
                 </div>
 
-                {activeStudentCred && (
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="boot-password"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Password Sementara (Min. 6 karakter)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleGenerateBootPass}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Acak Kuat</span>
+                      </button>
+                      {bootPassword.trim().length >= 6 && (
+                        <button
+                          type="button"
+                          onClick={handleCopyBootCreds}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                        >
+                          {copiedBoot ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>Disalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Salin</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="relative flex items-center">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="boot-password"
+                      type={showBootPassword ? 'text' : 'password'}
+                      value={bootPassword}
+                      onChange={(e) => setBootPassword(e.target.value)}
+                      placeholder="Buat password sementara..."
+                      autoComplete="new-password"
+                      className="w-full pl-9 pr-24 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      required
+                    />
                     <button
                       type="button"
-                      onClick={() => applyStudentPair(activeStudentCred, 'murid')}
-                      className={`p-2.5 rounded-lg border text-left transition-colors ${
-                        !activeStudentCred.studentEnabled
-                          ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 opacity-80'
-                          : selectedPairRole === 'murid' &&
-                            username === activeStudentCred.studentUsername
-                          ? 'bg-sky-50 dark:bg-sky-950/60 border-[#0F4C81] dark:border-sky-500'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-[#0F4C81]'
-                      }`}
+                      onClick={() => setShowBootPassword((p) => !p)}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 rounded-md"
                     >
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className="text-[11px] font-bold text-[#0F4C81] dark:text-sky-400 uppercase tracking-wide">
-                          Akun Murid
-                        </span>
-                        {!activeStudentCred.studentEnabled ? (
-                          <span className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
-                            Nonaktif
-                          </span>
-                        ) : (
-                          selectedPairRole === 'murid' &&
-                          username === activeStudentCred.studentUsername && (
-                            <Check className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
-                          )
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-                        User:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeStudentCred.studentUsername}
-                        </strong>
-                      </p>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-                        Pass:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeStudentCred.studentPassword}
-                        </strong>
-                      </p>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => applyStudentPair(activeStudentCred, 'orang_tua')}
-                      className={`p-2.5 rounded-lg border text-left transition-colors ${
-                        !activeStudentCred.parentEnabled
-                          ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 opacity-80'
-                          : selectedPairRole === 'orang_tua' &&
-                            username === activeStudentCred.parentUsername
-                          ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-700 dark:border-teal-500'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-teal-700'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className="text-[11px] font-bold text-teal-700 dark:text-teal-400 uppercase tracking-wide">
-                          Akun Orang Tua
-                        </span>
-                        {!activeStudentCred.parentEnabled ? (
-                          <span className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
-                            Nonaktif
-                          </span>
-                        ) : (
-                          selectedPairRole === 'orang_tua' &&
-                          username === activeStudentCred.parentUsername && (
-                            <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                          )
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-                        User:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeStudentCred.parentUsername}
-                        </strong>
-                      </p>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-                        Pass:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeStudentCred.parentPassword}
-                        </strong>
-                      </p>
+                      {showBootPassword ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5" />
+                          <span>Tutup</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Lihat</span>
+                        </>
+                      )}
                     </button>
                   </div>
-                )}
-              </div>
-            )}
-
-            {/* Username & Password Form */}
-            <form onSubmit={handleDemoSubmit} className="space-y-3">
-              <div>
-                <label
-                  htmlFor="login-username"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Username
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="login-username"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="admin / pengajar / username murid atau ortu"
-                    autoComplete="username"
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
-                    required
-                  />
                 </div>
-              </div>
 
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
                 >
-                  Password
-                </label>
-                <div className="relative flex items-center">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="login-password"
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan kata sandi"
-                    autoComplete="current-password"
-                    className="w-full pl-10 pr-28 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
-                    required
-                  />
+                  <span>
+                    {submitting
+                      ? 'Menyimpan & Masuk...'
+                      : 'Aktifkan & Masuk Team IT'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBootstrapForm(false);
+                    setLocalError(null);
+                  }}
+                  className="w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 pt-1"
+                >
+                  Sudah punya akun sementara? Masuk di sini
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleTempLoginSubmit} className="space-y-3">
+                <div className="flex items-start justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5">
+                  <div className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Masuk menggunakan <strong>Username &amp; Password Sementara</strong>{' '}
+                      yang diterbitkan oleh Team IT (berlaku untuk Team IT, Admin,
+                      Pengajar, Bendahara, Murid, &amp; Orang Tua).
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="login-username"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Username Sementara
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-username"
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Masukkan username dari Team IT"
+                      autoComplete="username"
+                      className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="login-password"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Password Sementara
+                  </label>
+                  <div className="relative flex items-center">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Masukkan password sementara"
+                      autoComplete="current-password"
+                      className="w-full pl-10 pr-28 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-pressed={showPassword}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-600 rounded-md transition-colors whitespace-nowrap shrink-0"
+                      aria-label={
+                        showPassword
+                          ? 'Sembunyikan password'
+                          : 'Tampilkan password'
+                      }
+                    >
+                      {showPassword ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5" />
+                          <span>Sembunyikan</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Tampilkan</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
+                >
+                  <span>
+                    {submitting
+                      ? 'Memverifikasi Akun...'
+                      : 'Masuk Akun Sementara'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                {authStatus?.bootstrapRequired && (
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-pressed={showPassword}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-600 rounded-md transition-colors whitespace-nowrap shrink-0"
-                    aria-label={
-                      showPassword
-                        ? 'Sembunyikan password'
-                        : 'Tampilkan password'
-                    }
+                    onClick={() => {
+                      setShowBootstrapForm(true);
+                      setLocalError(null);
+                    }}
+                    className="w-full text-center text-xs font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
                   >
-                    {showPassword ? (
-                      <>
-                        <EyeOff className="w-3.5 h-3.5" />
-                        <span>Sembunyikan</span>
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Tampilkan</span>
-                      </>
-                    )}
+                    Belum ada Team IT sementara? Buat akun pertama di sini
                   </button>
-                </div>
-                {quickMode !== 'murid_ortu' && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-                    Password demo Admin/Pengajar:{' '}
-                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
-                      demo123
-                    </span>
-                  </p>
                 )}
-              </div>
-
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
-              >
-                <span>Masuk dengan Akun Demo</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
+              </form>
+            )}
 
             {/* Divider */}
             <div className="relative flex items-center py-0.5">
               <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
               <span className="shrink mx-3 text-xs text-slate-400 whitespace-nowrap">
-                atau sinkronisasi penuh Workspace
+                atau masuk dengan Akun Google
               </span>
               <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
             </div>
@@ -658,7 +656,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <button
               type="button"
               onClick={onGoogleLogin}
-              disabled={isLoading}
+              disabled={busy}
               className="gsi-material-button"
             >
               <div className="gsi-material-button-state"></div>
@@ -697,7 +695,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <span>Enkripsi AES-256-GCM &amp; Verifikasi SHA-256 Aktif</span>
+              <span>Verifikasi Server Scrypt &amp; Enkripsi AES-256-GCM Aktif</span>
             </div>
           </div>
         )}

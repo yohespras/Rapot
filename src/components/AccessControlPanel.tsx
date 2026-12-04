@@ -1,54 +1,98 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   KeyRound,
   ShieldCheck,
   Copy,
   Check,
   Lock,
-  Users,
   Search,
   Pencil,
-  RotateCcw,
   UserX,
   UserCheck,
   Save,
   X,
+  Clock,
+  Sparkles,
+  Trash2,
+  RefreshCw,
+  UserPlus,
 } from 'lucide-react';
 import {
+  FinanceAccessLevel,
   RoleInvite,
   Student,
-  StudentPortalOverride,
   StudentSensitivePii,
+  TemporaryAccount,
   UserAccount,
   UserRole,
 } from '../types';
 import { getStudentNid } from '../lib/nid';
 import {
-  buildUnifiedStudentCredentials,
+  generateCryptoTempPassword,
   sanitizeUsernameInput,
+  suggestStudentPairUsernames,
 } from '../lib/studentCredentials';
+import {
+  FINANCE_ACCESS_LABELS,
+  getDefaultFinanceAccessForRole,
+} from '../lib/financeAccess';
 
 interface AccessControlPanelProps {
   currentUserUid?: string;
   users: UserAccount[];
   invites: RoleInvite[];
+  tempAccounts: TemporaryAccount[];
   students: Student[];
   piiMap: Record<string, StudentSensitivePii>;
-  portalOverrides: Record<string, StudentPortalOverride>;
-  onSavePortalOverride: (
-    studentId: string,
-    override: StudentPortalOverride
-  ) => Promise<void> | void;
-  onResetPortalOverride: (studentId: string) => Promise<void> | void;
+  onCreateTempAccount: (payload: {
+    username: string;
+    password: string;
+    displayName: string;
+    role: UserRole;
+    financeAccess: FinanceAccessLevel;
+    linkedStudentIds: string[];
+    durationHours: number | null;
+  }) => Promise<TemporaryAccount>;
+  onCreateTempStudentPair: (payload: {
+    studentId: string;
+    studentName: string;
+    studentUsername: string;
+    studentPassword: string;
+    parentUsername: string;
+    parentPassword: string;
+    financeAccess: FinanceAccessLevel;
+    durationHours: number | null;
+  }) => Promise<{
+    studentAccount: TemporaryAccount;
+    parentAccount: TemporaryAccount;
+  }>;
+  onUpdateTempAccount: (
+    id: string,
+    patch: {
+      displayName?: string;
+      role?: UserRole;
+      financeAccess?: FinanceAccessLevel;
+      linkedStudentIds?: string[];
+      status?: 'active' | 'disabled';
+      durationHours?: number | null;
+      password?: string;
+    }
+  ) => Promise<TemporaryAccount>;
+  onDeleteTempAccount: (id: string) => Promise<void>;
   onCreateInvite: (
-    role: Exclude<UserRole, 'admin'>,
+    role: Exclude<UserRole, 'team_it'>,
     label: string,
-    linkedStudentIds: string[]
+    linkedStudentIds: string[],
+    financeAccess?: FinanceAccessLevel
   ) => Promise<RoleInvite>;
   onUpdateUserRole: (
     uid: string,
     role: UserRole,
     linkedStudentIds: string[]
+  ) => Promise<void>;
+  onUpdateUserFinanceAccess: (
+    uid: string,
+    financeAccess: FinanceAccessLevel
   ) => Promise<void>;
   onUpdateUserDisplayName: (uid: string, displayName: string) => Promise<void>;
   onToggleUserStatus: (
@@ -56,216 +100,430 @@ interface AccessControlPanelProps {
     nextStatus: 'active' | 'disabled'
   ) => Promise<void>;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
+  readOnly?: boolean;
 }
 
-type InviteTargetRole = 'murid_ortu' | Exclude<UserRole, 'admin'>;
+type TempTargetRole = 'murid_ortu' | UserRole;
+type InviteTargetRole = 'murid_ortu' | Exclude<UserRole, 'team_it'>;
 
-const RESERVED_USERNAMES = new Set(['admin', 'pengajar', 'murid', 'orangtua']);
+interface IssuedCredentialBanner {
+  title: string;
+  expiresLabel: string;
+  entries: Array<{
+    roleLabel: string;
+    username: string;
+    password: string;
+  }>;
+}
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  team_it: 'Team IT (Kontrol Penuh)',
+  admin: 'Admin (Lihat + Absen)',
+  bendahara: 'Bendahara (Biaya)',
+  pengajar: 'Pengajar',
+  murid: 'Murid',
+  orang_tua: 'Orang Tua',
+};
+
+function formatDurationLabel(durationHours: number | null): string {
+  if (!durationHours || durationHours <= 0) return 'Tanpa Batas';
+  if (durationHours === 24) return '24 Jam';
+  if (durationHours === 72) return '3 Hari';
+  if (durationHours === 24 * 7) return '7 Hari';
+  if (durationHours === 24 * 30) return '30 Hari';
+  return `${durationHours} Jam`;
+}
+
+function formatExpiryBadge(expiresAt: string | null): {
+  label: string;
+  expired: boolean;
+} {
+  if (!expiresAt) return { label: 'Tanpa Batas', expired: false };
+  const ms = Date.parse(expiresAt);
+  if (!Number.isFinite(ms)) return { label: 'Tanpa Batas', expired: false };
+  const diff = ms - Date.now();
+  if (diff <= 0) {
+    return { label: 'Kedaluwarsa', expired: true };
+  }
+  const hours = Math.ceil(diff / (60 * 60 * 1000));
+  if (hours < 24) return { label: `Sisa ${hours} jam`, expired: false };
+  const days = Math.ceil(hours / 24);
+  return { label: `Sisa ${days} hari`, expired: false };
+}
 
 export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   currentUserUid,
   users,
   invites,
+  tempAccounts,
   students,
   piiMap,
-  portalOverrides,
-  onSavePortalOverride,
-  onResetPortalOverride,
+  onCreateTempAccount,
+  onCreateTempStudentPair,
+  onUpdateTempAccount,
+  onDeleteTempAccount,
   onCreateInvite,
   onUpdateUserRole,
+  onUpdateUserFinanceAccess,
   onUpdateUserDisplayName,
   onToggleUserStatus,
   onStatusToast,
+  readOnly = false,
 }) => {
+  // --- 1. Temporary Account Creator State ---
+  const firstStudent = students[0] || null;
+  const initialPair = firstStudent
+    ? suggestStudentPairUsernames(firstStudent, 0)
+    : { studentUsername: 'siswa.001', parentUsername: 'ortu.siswa.001' };
+
+  const [tempRole, setTempRole] = useState<TempTargetRole>('murid_ortu');
+  const [tempStudentId, setTempStudentId] = useState(firstStudent?.id || '');
+  const [tempDisplayName, setTempDisplayName] = useState('');
+  const [tempUsername, setTempUsername] = useState('');
+  const [tempPassword, setTempPassword] = useState(() =>
+    generateCryptoTempPassword(8)
+  );
+  const [tempStudentUser, setTempStudentUser] = useState(
+    initialPair.studentUsername
+  );
+  const [tempStudentPass, setTempStudentPass] = useState(() =>
+    generateCryptoTempPassword(8)
+  );
+  const [tempParentUser, setTempParentUser] = useState(
+    initialPair.parentUsername
+  );
+  const [tempParentPass, setTempParentPass] = useState(() =>
+    generateCryptoTempPassword(8)
+  );
+  const [tempFinanceAccess, setTempFinanceAccess] =
+    useState<FinanceAccessLevel>('view');
+  const [tempDurationHours, setTempDurationHours] = useState<number>(24 * 7);
+  const [creatingTemp, setCreatingTemp] = useState(false);
+  const [issuedBanner, setIssuedBanner] =
+    useState<IssuedCredentialBanner | null>(null);
+
+  // --- 2. Temporary Accounts List Filter & Edit State ---
+  const [tempSearch, setTempSearch] = useState('');
+  const [busyTempId, setBusyTempId] = useState<string | null>(null);
+  const [resetPassTarget, setResetPassTarget] = useState<TemporaryAccount | null>(
+    null
+  );
+  const [resetPassValue, setResetPassValue] = useState('');
+  const [editingTempId, setEditingTempId] = useState<string | null>(null);
+  const [editTempDisplayName, setEditTempDisplayName] = useState('');
+
+  // --- 3. Google Invites & Users State ---
   const [inviteRole, setInviteRole] = useState<InviteTargetRole>('murid_ortu');
+  const [inviteFinanceAccess, setInviteFinanceAccess] =
+    useState<FinanceAccessLevel>('view');
   const [inviteLabel, setInviteLabel] = useState('');
   const [inviteStudentId, setInviteStudentId] = useState(students[0]?.id || '');
-  const [creating, setCreating] = useState(false);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
 
-  const [credSearch, setCredSearch] = useState('');
-  const [selectedCredStudentId, setSelectedCredStudentId] = useState(
-    students[0]?.id || ''
-  );
-
-  // Inline credential edit state
-  const [editingCred, setEditingCred] = useState(false);
-  const [editStudentUser, setEditStudentUser] = useState('');
-  const [editStudentPass, setEditStudentPass] = useState('');
-  const [editParentUser, setEditParentUser] = useState('');
-  const [editParentPass, setEditParentPass] = useState('');
-  const [savingCred, setSavingCred] = useState(false);
-
-  // User account table inline name edit & busy status toggle
   const [editingUserUid, setEditingUserUid] = useState<string | null>(null);
   const [editUserDisplayName, setEditUserDisplayName] = useState('');
   const [busyUserUid, setBusyUserUid] = useState<string | null>(null);
 
-  const unifiedCredentials = useMemo(
-    () => buildUnifiedStudentCredentials(students, portalOverrides),
-    [students, portalOverrides]
+  const studentNameMap = useMemo(
+    () => new Map(students.map((s) => [s.id, s.name])),
+    [students]
   );
 
-  const filteredCredentials = useMemo(() => {
-    const q = credSearch.trim().toLowerCase();
-    if (!q) return unifiedCredentials;
-    return unifiedCredentials.filter(
-      (c) =>
-        c.studentName.toLowerCase().includes(q) ||
-        c.nid.toLowerCase().includes(q) ||
-        c.studentUsername.toLowerCase().includes(q) ||
-        c.parentUsername.toLowerCase().includes(q)
-    );
-  }, [unifiedCredentials, credSearch]);
+  const filteredTempAccounts = useMemo(() => {
+    const q = tempSearch.trim().toLowerCase();
+    if (!q) return tempAccounts;
+    return tempAccounts.filter((acc) => {
+      const stuName =
+        acc.linkedStudentIds[0] && studentNameMap.get(acc.linkedStudentIds[0]);
+      return (
+        acc.username.toLowerCase().includes(q) ||
+        acc.displayName.toLowerCase().includes(q) ||
+        ROLE_LABELS[acc.role].toLowerCase().includes(q) ||
+        (stuName ? stuName.toLowerCase().includes(q) : false)
+      );
+    });
+  }, [tempAccounts, tempSearch, studentNameMap]);
 
-  const activeCred = useMemo(
-    () =>
-      unifiedCredentials.find((c) => c.studentId === selectedCredStudentId) ||
-      unifiedCredentials[0] ||
-      null,
-    [unifiedCredentials, selectedCredStudentId]
-  );
-
-  useEffect(() => {
-    setEditingCred(false);
-  }, [selectedCredStudentId]);
-
-  const openEditCredential = () => {
-    if (!activeCred) return;
-    setEditStudentUser(activeCred.studentUsername);
-    setEditStudentPass(activeCred.studentPassword);
-    setEditParentUser(activeCred.parentUsername);
-    setEditParentPass(activeCred.parentPassword);
-    setEditingCred(true);
+  const handleSelectTempStudent = (studentId: string) => {
+    setTempStudentId(studentId);
+    const idx = students.findIndex((s) => s.id === studentId);
+    const stu = idx >= 0 ? students[idx] : null;
+    if (stu) {
+      const pair = suggestStudentPairUsernames(stu, idx);
+      setTempStudentUser(pair.studentUsername);
+      setTempParentUser(pair.parentUsername);
+      if (tempRole === 'murid') {
+        setTempUsername(pair.studentUsername);
+        setTempDisplayName(stu.name);
+      } else if (tempRole === 'orang_tua') {
+        setTempUsername(pair.parentUsername);
+        setTempDisplayName(`Wali ${stu.name}`);
+      }
+    }
   };
 
-  const handleSaveCredentialEdit = async (e: React.FormEvent) => {
+  const handleTempRoleChange = (nextRole: TempTargetRole) => {
+    setTempRole(nextRole);
+    if (nextRole === 'team_it' || nextRole === 'bendahara') {
+      setTempFinanceAccess('manage');
+    } else if (nextRole === 'pengajar') {
+      setTempFinanceAccess('none');
+    } else {
+      setTempFinanceAccess('view');
+    }
+
+    const idx = students.findIndex((s) => s.id === tempStudentId);
+    const stu = idx >= 0 ? students[idx] : students[0];
+    if (stu) {
+      const pair = suggestStudentPairUsernames(stu, Math.max(0, idx));
+      if (nextRole === 'murid') {
+        setTempUsername(pair.studentUsername);
+        setTempDisplayName(stu.name);
+      } else if (nextRole === 'orang_tua') {
+        setTempUsername(pair.parentUsername);
+        setTempDisplayName(`Wali ${stu.name}`);
+      } else if (nextRole !== 'murid_ortu') {
+        setTempDisplayName('');
+        setTempUsername('');
+      }
+    }
+  };
+
+  const handleCreateTempSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCred) return;
+    if (readOnly) return;
 
-    const cleanStudentUser = sanitizeUsernameInput(editStudentUser);
-    const cleanParentUser = sanitizeUsernameInput(editParentUser);
-    const cleanStudentPass = editStudentPass.trim();
-    const cleanParentPass = editParentPass.trim();
-
-    if (cleanStudentUser.length < 3 || cleanParentUser.length < 3) {
-      onStatusToast(
-        'Username minimal 3 karakter (hanya huruf, angka, titik, garis bawah, atau tanda hubung).',
-        'error'
-      );
-      return;
-    }
-    if (cleanStudentUser === cleanParentUser) {
-      onStatusToast(
-        'Username Murid dan Username Orang Tua harus berbeda.',
-        'error'
-      );
-      return;
-    }
-    if (
-      RESERVED_USERNAMES.has(cleanStudentUser) ||
-      RESERVED_USERNAMES.has(cleanParentUser)
-    ) {
-      onStatusToast(
-        'Username tersebut sudah dipakai akun sistem (admin/pengajar/murid/orangtua).',
-        'error'
-      );
-      return;
-    }
-    if (cleanStudentPass.length < 4 || cleanParentPass.length < 4) {
-      onStatusToast('Password minimal 4 karakter.', 'error');
-      return;
-    }
-
-    const collision = unifiedCredentials.find(
-      (c) =>
-        c.studentId !== activeCred.studentId &&
-        (c.studentUsername.toLowerCase() === cleanStudentUser ||
-          c.parentUsername.toLowerCase() === cleanStudentUser ||
-          c.studentUsername.toLowerCase() === cleanParentUser ||
-          c.parentUsername.toLowerCase() === cleanParentUser)
-    );
-    if (collision) {
-      onStatusToast(
-        `Username bentrok dengan akun ${collision.studentName}. Gunakan username lain.`,
-        'error'
-      );
-      return;
-    }
-
-    setSavingCred(true);
+    const duration = tempDurationHours === 0 ? null : tempDurationHours;
+    setCreatingTemp(true);
     try {
-      const existingOv = portalOverrides[activeCred.studentId];
-      await onSavePortalOverride(activeCred.studentId, {
-        studentId: activeCred.studentId,
-        studentUsername: cleanStudentUser,
-        studentPassword: cleanStudentPass,
-        parentUsername: cleanParentUser,
-        parentPassword: cleanParentPass,
-        studentEnabled: existingOv?.studentEnabled ?? activeCred.studentEnabled,
-        parentEnabled: existingOv?.parentEnabled ?? activeCred.parentEnabled,
-        updatedAt: new Date().toISOString(),
-      });
-      setEditingCred(false);
+      if (tempRole === 'murid_ortu') {
+        const stu = students.find((s) => s.id === tempStudentId);
+        if (!stu) {
+          onStatusToast('Pilih siswa terlebih dahulu.', 'error');
+          return;
+        }
+        const sUser = sanitizeUsernameInput(tempStudentUser);
+        const pUser = sanitizeUsernameInput(tempParentUser);
+        const sPass = tempStudentPass.trim();
+        const pPass = tempParentPass.trim();
+
+        const res = await onCreateTempStudentPair({
+          studentId: stu.id,
+          studentName: stu.name,
+          studentUsername: sUser,
+          studentPassword: sPass,
+          parentUsername: pUser,
+          parentPassword: pPass,
+          financeAccess: tempFinanceAccess === 'none' ? 'none' : 'view',
+          durationHours: duration,
+        });
+
+        setIssuedBanner({
+          title: `Paket Akun Sementara Murid & Orang Tua (${stu.name})`,
+          expiresLabel: formatDurationLabel(duration),
+          entries: [
+            {
+              roleLabel: 'Akun Murid',
+              username: res.studentAccount.username,
+              password: sPass,
+            },
+            {
+              roleLabel: 'Akun Orang Tua',
+              username: res.parentAccount.username,
+              password: pPass,
+            },
+          ],
+        });
+        setTempStudentPass(generateCryptoTempPassword(8));
+        setTempParentPass(generateCryptoTempPassword(8));
+      } else {
+        const cleanUser = sanitizeUsernameInput(tempUsername);
+        const cleanPass = tempPassword.trim();
+        const linked =
+          tempRole === 'murid' || tempRole === 'orang_tua'
+            ? tempStudentId
+              ? [tempStudentId]
+              : []
+            : [];
+        const resolvedName =
+          tempDisplayName.trim() ||
+          (linked[0]
+            ? `${tempRole === 'orang_tua' ? 'Wali ' : ''}${
+                studentNameMap.get(linked[0]) || cleanUser
+              }`
+            : cleanUser);
+
+        const created = await onCreateTempAccount({
+          username: cleanUser,
+          password: cleanPass,
+          displayName: resolvedName,
+          role: tempRole,
+          financeAccess:
+            tempRole === 'team_it'
+              ? 'manage'
+              : tempRole === 'admin'
+              ? 'view'
+              : tempFinanceAccess,
+          linkedStudentIds: linked,
+          durationHours: duration,
+        });
+
+        setIssuedBanner({
+          title: `Akun Sementara ${ROLE_LABELS[created.role]} (${created.displayName})`,
+          expiresLabel: formatDurationLabel(duration),
+          entries: [
+            {
+              roleLabel: ROLE_LABELS[created.role],
+              username: created.username,
+              password: cleanPass,
+            },
+          ],
+        });
+        setTempUsername('');
+        setTempDisplayName('');
+        setTempPassword(generateCryptoTempPassword(8));
+      }
+    } catch (err) {
       onStatusToast(
-        `Username & password untuk ${activeCred.studentName} berhasil diperbarui.`,
-        'success'
+        err instanceof Error
+          ? err.message
+          : 'Gagal membuat username & password sementara.',
+        'error'
       );
     } finally {
-      setSavingCred(false);
+      setCreatingTemp(false);
     }
   };
 
-  const handleTogglePortalRoleEnabled = async (
-    target: 'murid' | 'orang_tua' | 'both',
-    nextEnabled: boolean
-  ) => {
-    if (!activeCred) return;
-    const existingOv = portalOverrides[activeCred.studentId];
-    const nextOverride: StudentPortalOverride = {
-      studentId: activeCred.studentId,
-      studentUsername: existingOv?.studentUsername,
-      studentPassword: existingOv?.studentPassword,
-      parentUsername: existingOv?.parentUsername,
-      parentPassword: existingOv?.parentPassword,
-      studentEnabled:
-        target === 'murid' || target === 'both'
-          ? nextEnabled
-          : activeCred.studentEnabled,
-      parentEnabled:
-        target === 'orang_tua' || target === 'both'
-          ? nextEnabled
-          : activeCred.parentEnabled,
-      updatedAt: new Date().toISOString(),
-    };
-    await onSavePortalOverride(activeCred.studentId, nextOverride);
-    const label =
-      target === 'both'
-        ? 'Akun Murid & Orang Tua'
-        : target === 'murid'
-        ? 'Akun Murid'
-        : 'Akun Orang Tua';
-    onStatusToast(
-      `${label} (${activeCred.studentName}) ${
-        nextEnabled ? 'diaktifkan' : 'dinonaktifkan'
-      }.`,
-      'success'
-    );
+  const openResetPasswordModal = (acc: TemporaryAccount) => {
+    setResetPassTarget(acc);
+    setResetPassValue(generateCryptoTempPassword(8));
   };
 
-  const handleResetCredential = async () => {
-    if (!activeCred) return;
-    await onResetPortalOverride(activeCred.studentId);
-    setEditingCred(false);
-    onStatusToast(
-      `Username & password ${activeCred.studentName} dikembalikan ke pengaturan awal.`,
-      'success'
-    );
-  };
-
-  const handleGenerate = async (e: React.FormEvent) => {
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCreating(true);
+    if (!resetPassTarget) return;
+    const cleanPass = resetPassValue.trim();
+    if (cleanPass.length < 6) {
+      onStatusToast('Password sementara minimal 6 karakter.', 'error');
+      return;
+    }
+    setBusyTempId(resetPassTarget.id);
+    try {
+      const updated = await onUpdateTempAccount(resetPassTarget.id, {
+        password: cleanPass,
+        status: 'active',
+      });
+      setIssuedBanner({
+        title: `Password Baru Diterbitkan (${updated.displayName})`,
+        expiresLabel: formatExpiryBadge(updated.expiresAt).label,
+        entries: [
+          {
+            roleLabel: ROLE_LABELS[updated.role],
+            username: updated.username,
+            password: cleanPass,
+          },
+        ],
+      });
+      setResetPassTarget(null);
+      setResetPassValue('');
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui password.',
+        'error'
+      );
+    } finally {
+      setBusyTempId(null);
+    }
+  };
+
+  const handleExtendTempAccount = async (
+    acc: TemporaryAccount,
+    hours: number | null
+  ) => {
+    setBusyTempId(acc.id);
+    try {
+      await onUpdateTempAccount(acc.id, {
+        durationHours: hours,
+        status: 'active',
+      });
+      onStatusToast(
+        `Masa berlaku akun ${acc.username} diperbarui (${formatDurationLabel(
+          hours
+        )}).`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperpanjang akun.',
+        'error'
+      );
+    } finally {
+      setBusyTempId(null);
+    }
+  };
+
+  const handleToggleTempStatus = async (acc: TemporaryAccount) => {
+    const nextStatus = acc.status === 'disabled' ? 'active' : 'disabled';
+    setBusyTempId(acc.id);
+    try {
+      await onUpdateTempAccount(acc.id, { status: nextStatus });
+      onStatusToast(
+        `Akun sementara ${acc.username} ${
+          nextStatus === 'active' ? 'diaktifkan' : 'dinonaktifkan'
+        }.`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal mengubah status akun.',
+        'error'
+      );
+    } finally {
+      setBusyTempId(null);
+    }
+  };
+
+  const handleDeleteTemp = async (acc: TemporaryAccount) => {
+    setBusyTempId(acc.id);
+    try {
+      await onDeleteTempAccount(acc.id);
+      onStatusToast(`Akun sementara ${acc.username} dihapus.`, 'success');
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal menghapus akun sementara.',
+        'error'
+      );
+    } finally {
+      setBusyTempId(null);
+    }
+  };
+
+  const handleSaveTempName = async (acc: TemporaryAccount) => {
+    const clean = editTempDisplayName.trim();
+    if (!clean) {
+      onStatusToast('Nama akun tidak boleh kosong.', 'error');
+      return;
+    }
+    setBusyTempId(acc.id);
+    try {
+      await onUpdateTempAccount(acc.id, { displayName: clean.slice(0, 120) });
+      setEditingTempId(null);
+      onStatusToast('Nama akun sementara diperbarui.', 'success');
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui nama.',
+        'error'
+      );
+    } finally {
+      setBusyTempId(null);
+    }
+  };
+
+  const handleGenerateInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingInvite(true);
     try {
       const targetStudent = students.find((s) => s.id === inviteStudentId);
       const baseLabel =
@@ -277,12 +535,14 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         const muridInvite = await onCreateInvite(
           'murid',
           `Murid · ${baseLabel}`,
-          linked
+          linked,
+          inviteFinanceAccess
         );
         const ortuInvite = await onCreateInvite(
           'orang_tua',
           `Orang Tua · ${baseLabel}`,
-          linked
+          linked,
+          inviteFinanceAccess
         );
         setInviteLabel('');
         onStatusToast(
@@ -291,8 +551,19 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         );
       } else {
         const linked =
-          inviteRole === 'pengajar' ? [] : inviteStudentId ? [inviteStudentId] : [];
-        const created = await onCreateInvite(inviteRole, baseLabel, linked);
+          inviteRole === 'pengajar' ||
+          inviteRole === 'bendahara' ||
+          inviteRole === 'admin'
+            ? []
+            : inviteStudentId
+            ? [inviteStudentId]
+            : [];
+        const created = await onCreateInvite(
+          inviteRole,
+          baseLabel,
+          linked,
+          inviteFinanceAccess
+        );
         setInviteLabel('');
         onStatusToast(
           `Kode undangan ${created.code} berhasil dibuat.`,
@@ -305,7 +576,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         'error'
       );
     } finally {
-      setCreating(false);
+      setCreatingInvite(false);
     }
   };
 
@@ -347,433 +618,183 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedCode(text);
-      setTimeout(() => setCopiedCode(null), 1500);
+      setCopiedText(text);
+      setTimeout(() => setCopiedText(null), 1600);
     } catch {
       // Clipboard fallback ignored
     }
+  };
+
+  const formatBannerCopyText = (banner: IssuedCredentialBanner): string => {
+    const lines = [
+      `Rapot Bintang Cendikia - ${banner.title}`,
+      `Masa Berlaku: ${banner.expiresLabel}`,
+      ...banner.entries.map(
+        (e) => `${e.roleLabel} -> Username: ${e.username} | Password: ${e.password}`
+      ),
+    ];
+    return lines.join('\n');
   };
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-          Hak Akses Peran, Kode Undangan &amp; Enkripsi Data
+          Akun Sementara, Hak Akses Peran &amp; Biaya
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-          Kelola akses Admin, Pengajar, Murid, dan Orang Tua (1 paket per siswa),
-          edit username/password, serta aktif atau nonaktifkan pengguna.
+          Terbitkan username &amp; password sementara dengan masa berlaku terkontrol
+          untuk Team IT, Admin (Lihat + Absen), Bendahara, Pengajar, Murid, dan
+          Orang Tua, serta kelola kode aktivasi akun Google.
         </p>
       </div>
 
-      {/* Unified Student & Parent Credentials Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Users className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-              <span>Akun Murid &amp; Orang Tua Otomatis (1 Paket per Siswa)</span>
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Klik nama murid untuk melihat, mengedit username/password, atau
-              menonaktifkan akses murid dan orang tuanya.
-            </p>
-          </div>
-          <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={credSearch}
-              onChange={(e) => setCredSearch(e.target.value)}
-              placeholder="Cari nama murid / NID..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-            />
-          </div>
+      {readOnly && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          Mode Lihat Saja (Admin): Anda dapat melihat daftar akun sementara,
+          peran, dan kode undangan. Penerbitan username/password sementara,
+          reset password, pengubahan peran, serta penonaktifan akun hanya dapat
+          dikontrol oleh Team IT.
         </div>
+      )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-5 max-h-72 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
-            {filteredCredentials.map((cred) => {
-              const selected = cred.studentId === activeCred?.studentId;
-              const bothDisabled = !cred.studentEnabled && !cred.parentEnabled;
-              const partialDisabled =
-                !bothDisabled && (!cred.studentEnabled || !cred.parentEnabled);
-              return (
-                <button
-                  key={cred.studentId}
-                  type="button"
-                  onClick={() => setSelectedCredStudentId(cred.studentId)}
-                  className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
-                    selected
-                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <div className="min-w-0 flex items-center gap-2">
-                    <span className="text-xs font-semibold truncate">
-                      {cred.studentName}
-                    </span>
-                    {bothDisabled && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-rose-600 text-white shrink-0">
-                        Nonaktif
-                      </span>
-                    )}
-                    {partialDisabled && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500 text-white shrink-0">
-                        Sebagian
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className={`text-[11px] font-mono shrink-0 ${
-                      selected
-                        ? 'text-sky-100'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {cred.program} · {cred.nid}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="lg:col-span-7">
-            {activeCred ? (
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-3">
-                  <div>
-                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {activeCred.studentName}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      NID {activeCred.nid} · Wali:{' '}
-                      {piiMap[activeCred.studentId]?.parentName || '-'}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {!editingCred && (
-                      <button
-                        type="button"
-                        onClick={openEditCredential}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68]"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit Username &amp; Password</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleTogglePortalRoleEnabled(
-                          'both',
-                          !(activeCred.studentEnabled && activeCred.parentEnabled)
-                        )
-                      }
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors ${
-                        activeCred.studentEnabled || activeCred.parentEnabled
-                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100'
-                          : 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 hover:bg-teal-100'
-                      }`}
-                    >
-                      {activeCred.studentEnabled || activeCred.parentEnabled ? (
-                        <>
-                          <UserX className="w-3.5 h-3.5" />
-                          <span>Nonaktifkan Keduanya</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Aktifkan Keduanya</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyText(
-                          `Akun Rapot Bintang Cendekia - ${activeCred.studentName}\nMurid -> Username: ${activeCred.studentUsername} | Password: ${activeCred.studentPassword}\nOrang Tua -> Username: ${activeCred.parentUsername} | Password: ${activeCred.parentPassword}`
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700"
-                    >
-                      {copiedCode?.includes(activeCred.studentUsername) ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                          <span>Disalin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Salin</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {editingCred ? (
-                  <form
-                    onSubmit={handleSaveCredentialEdit}
-                    className="space-y-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5"
-                  >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-2">
-                        <p className="text-[11px] font-bold uppercase tracking-wide text-[#0F4C81] dark:text-sky-400">
-                          Akun Murid
-                        </p>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            Username Murid
-                          </label>
-                          <input
-                            type="text"
-                            value={editStudentUser}
-                            onChange={(e) => setEditStudentUser(e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            Password Murid
-                          </label>
-                          <input
-                            type="text"
-                            value={editStudentPass}
-                            onChange={(e) => setEditStudentPass(e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                            required
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-2">
-                        <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
-                          Akun Orang Tua
-                        </p>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            Username Orang Tua
-                          </label>
-                          <input
-                            type="text"
-                            value={editParentUser}
-                            onChange={(e) => setEditParentUser(e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            Password Orang Tua
-                          </label>
-                          <input
-                            type="text"
-                            value={editParentPass}
-                            onChange={(e) => setEditParentPass(e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                            required
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <button
-                        type="button"
-                        onClick={() => void handleResetCredential()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-md hover:bg-slate-200 dark:hover:bg-slate-700"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset Default</span>
-                      </button>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditingCred(false)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Batal</span>
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={savingCred}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] disabled:opacity-60"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          <span>{savingCred ? 'Menyimpan...' : 'Simpan'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div
-                      className={`p-3 rounded-lg border ${
-                        activeCred.studentEnabled
-                          ? 'bg-white dark:bg-slate-900 border-sky-200 dark:border-sky-800'
-                          : 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800 opacity-85'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <p className="text-[11px] font-bold uppercase tracking-wide text-[#0F4C81] dark:text-sky-400">
-                          Login Murid
-                        </p>
-                        <span
-                          className={`text-[10px] font-semibold ${
-                            activeCred.studentEnabled
-                              ? 'text-teal-700 dark:text-teal-400'
-                              : 'text-rose-700 dark:text-rose-400'
-                          }`}
-                        >
-                          {activeCred.studentEnabled ? 'Aktif' : 'Dinonaktifkan'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 font-mono">
-                        User:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeCred.studentUsername}
-                        </strong>
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 font-mono mt-0.5">
-                        Pass:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeCred.studentPassword}
-                        </strong>
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleTogglePortalRoleEnabled(
-                            'murid',
-                            !activeCred.studentEnabled
-                          )
-                        }
-                        className={`mt-2.5 w-full py-1 px-2 text-[11px] font-semibold rounded border transition-colors ${
-                          activeCred.studentEnabled
-                            ? 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50'
-                            : 'bg-teal-600 border-teal-600 text-white hover:bg-teal-700'
-                        }`}
-                      >
-                        {activeCred.studentEnabled
-                          ? 'Nonaktifkan Murid'
-                          : 'Aktifkan Murid'}
-                      </button>
-                    </div>
-
-                    <div
-                      className={`p-3 rounded-lg border ${
-                        activeCred.parentEnabled
-                          ? 'bg-white dark:bg-slate-900 border-teal-200 dark:border-teal-800'
-                          : 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800 opacity-85'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
-                          Login Orang Tua
-                        </p>
-                        <span
-                          className={`text-[10px] font-semibold ${
-                            activeCred.parentEnabled
-                              ? 'text-teal-700 dark:text-teal-400'
-                              : 'text-rose-700 dark:text-rose-400'
-                          }`}
-                        >
-                          {activeCred.parentEnabled ? 'Aktif' : 'Dinonaktifkan'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 font-mono">
-                        User:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeCred.parentUsername}
-                        </strong>
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 font-mono mt-0.5">
-                        Pass:{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          {activeCred.parentPassword}
-                        </strong>
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleTogglePortalRoleEnabled(
-                            'orang_tua',
-                            !activeCred.parentEnabled
-                          )
-                        }
-                        className={`mt-2.5 w-full py-1 px-2 text-[11px] font-semibold rounded border transition-colors ${
-                          activeCred.parentEnabled
-                            ? 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50'
-                            : 'bg-teal-600 border-teal-600 text-white hover:bg-teal-700'
-                        }`}
-                      >
-                        {activeCred.parentEnabled
-                          ? 'Nonaktifkan Ortu'
-                          : 'Aktifkan Ortu'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Belum ada data siswa.
+      {/* One-time credential reveal banner */}
+      {issuedBanner && (
+        <div className="bg-teal-50 dark:bg-teal-950/40 border border-teal-300 dark:border-teal-800 rounded-xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="text-sm font-bold text-teal-900 dark:text-teal-200">
+                {issuedBanner.title}
               </p>
-            )}
+              <p className="text-xs text-teal-800 dark:text-teal-300 mt-0.5">
+                Simpan atau salin sekarang — password dienkripsi satu arah
+                (Scrypt) di server dan tidak ditampilkan ulang. Masa berlaku:{' '}
+                <strong>{issuedBanner.expiresLabel}</strong>.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void copyText(formatBannerCopyText(issuedBanner))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800 transition-colors"
+              >
+                {copiedText === formatBannerCopyText(issuedBanner) ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Disalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Salin Semua</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssuedBanner(null)}
+                className="p-1.5 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900 rounded-lg"
+                aria-label="Tutup ringkasan kredensial"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {issuedBanner.entries.map((item) => (
+              <div
+                key={item.username}
+                className="bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 rounded-lg p-3"
+              >
+                <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
+                  {item.roleLabel}
+                </p>
+                <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-1">
+                  Username: <strong>{item.username}</strong>
+                </p>
+                <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-0.5">
+                  Password: <strong>{item.password}</strong>
+                </p>
+              </div>
+            ))}
           </div>
         </div>
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Generate Role Invite */}
+      {/* Create & Manage Temporary Accounts */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Form: Buat Username & Password Sementara */}
         <form
-          onSubmit={handleGenerate}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 h-fit"
+          onSubmit={handleCreateTempSubmit}
+          className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4"
         >
           <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold text-base">
-            <KeyRound className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-            <h2>Buat Kode Undangan Google</h2>
+            <UserPlus className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <h2>Buat Username &amp; Password Sementara</h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Pilih paket <strong>Murid &amp; Orang Tua</strong> untuk menerbitkan
-            kode aktivasi akun Google siswa dan wali sekaligus dalam satu
-            langkah.
+            Gunakan paket <strong>Murid &amp; Orang Tua</strong> untuk menerbitkan
+            akun sementara siswa dan wali dalam 1 langkah, atau pilih peran staf
+            (Team IT, Admin, Pengajar, Bendahara).
           </p>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Peran Pengguna
-            </label>
-            <select
-              value={inviteRole}
-              onChange={(e) =>
-                setInviteRole(e.target.value as InviteTargetRole)
-              }
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-            >
-              <option value="murid_ortu">
-                Murid &amp; Orang Tua (Sekaligus 1 Paket)
-              </option>
-              <option value="murid">Murid Saja</option>
-              <option value="orang_tua">Orang Tua Saja</option>
-              <option value="pengajar">Pengajar / Pembina</option>
-            </select>
-          </div>
-
-          {inviteRole !== 'pengajar' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Tautkan ke Siswa
+                Peran Akun Sementara
               </label>
               <select
-                value={inviteStudentId}
-                onChange={(e) => setInviteStudentId(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                value={tempRole}
+                disabled={readOnly}
+                onChange={(e) =>
+                  handleTempRoleChange(e.target.value as TempTargetRole)
+                }
+                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+              >
+                <option value="murid_ortu">
+                  Murid &amp; Ortu (1 Paket)
+                </option>
+                <option value="murid">Murid Saja</option>
+                <option value="orang_tua">Orang Tua Saja</option>
+                <option value="pengajar">Pengajar / Pembina</option>
+                <option value="admin">Admin (Lihat + Absen)</option>
+                <option value="bendahara">Bendahara (Biaya)</option>
+                <option value="team_it">Team IT (Kontrol Penuh)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Masa Berlaku
+              </label>
+              <select
+                value={tempDurationHours}
+                disabled={readOnly}
+                onChange={(e) => setTempDurationHours(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+              >
+                <option value={24}>24 Jam</option>
+                <option value={72}>3 Hari</option>
+                <option value={24 * 7}>7 Hari</option>
+                <option value={24 * 30}>30 Hari</option>
+                <option value={0}>Tanpa Batas</option>
+              </select>
+            </div>
+          </div>
+
+          {(tempRole === 'murid_ortu' ||
+            tempRole === 'murid' ||
+            tempRole === 'orang_tua') && (
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Tautkan ke Peserta Didik
+              </label>
+              <select
+                value={tempStudentId}
+                disabled={readOnly}
+                onChange={(e) => handleSelectTempStudent(e.target.value)}
+                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
               >
                 {students.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -784,6 +805,577 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             </div>
           )}
 
+          {tempRole === 'murid_ortu' ? (
+            <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3.5">
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-[#0F4C81] dark:text-sky-400">
+                  Akun Murid
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={tempStudentUser}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      setTempStudentUser(sanitizeUsernameInput(e.target.value))
+                    }
+                    placeholder="Username murid"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                    required
+                  />
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      value={tempStudentPass}
+                      disabled={readOnly}
+                      onChange={(e) => setTempStudentPass(e.target.value)}
+                      placeholder="Password murid"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                      required
+                    />
+                    <button
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() =>
+                        setTempStudentPass(generateCryptoTempPassword(8))
+                      }
+                      className="px-2 py-1 text-xs bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-[#0F4C81] dark:text-sky-400 hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0"
+                      title="Acak password murid"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
+                  Akun Orang Tua
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={tempParentUser}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      setTempParentUser(sanitizeUsernameInput(e.target.value))
+                    }
+                    placeholder="Username ortu"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                    required
+                  />
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      value={tempParentPass}
+                      disabled={readOnly}
+                      onChange={(e) => setTempParentPass(e.target.value)}
+                      placeholder="Password ortu"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                      required
+                    />
+                    <button
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() =>
+                        setTempParentPass(generateCryptoTempPassword(8))
+                      }
+                      className="px-2 py-1 text-xs bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-teal-700 dark:text-teal-400 hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0"
+                      title="Acak password orang tua"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Nama Tampilan
+                </label>
+                <input
+                  type="text"
+                  value={tempDisplayName}
+                  disabled={readOnly}
+                  onChange={(e) => setTempDisplayName(e.target.value)}
+                  placeholder="Contoh: Pembina Jasmani 1"
+                  className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Username Sementara (min. 3 karakter)
+                </label>
+                <input
+                  type="text"
+                  value={tempUsername}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    setTempUsername(sanitizeUsernameInput(e.target.value))
+                  }
+                  placeholder="Contoh: pembina.budi"
+                  className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                  required
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Password Sementara (min. 6 karakter)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() =>
+                      setTempPassword(generateCryptoTempPassword(8))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Acak Password</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={tempPassword}
+                  disabled={readOnly}
+                  onChange={(e) => setTempPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                  required
+                />
+              </div>
+            </div>
+          )}
+
+          {tempRole !== 'team_it' && tempRole !== 'admin' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Hak Akses Biaya / Pembayaran
+              </label>
+              <select
+                value={
+                  tempRole === 'murid_ortu' ||
+                  tempRole === 'murid' ||
+                  tempRole === 'orang_tua'
+                    ? tempFinanceAccess === 'none'
+                      ? 'none'
+                      : 'view'
+                    : tempFinanceAccess
+                }
+                disabled={readOnly}
+                onChange={(e) =>
+                  setTempFinanceAccess(e.target.value as FinanceAccessLevel)
+                }
+                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+              >
+                <option value="none">{FINANCE_ACCESS_LABELS.none}</option>
+                <option value="view">{FINANCE_ACCESS_LABELS.view}</option>
+                {tempRole !== 'murid_ortu' &&
+                  tempRole !== 'murid' &&
+                  tempRole !== 'orang_tua' && (
+                    <option value="manage">{FINANCE_ACCESS_LABELS.manage}</option>
+                  )}
+              </select>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={readOnly || creatingTemp}
+            className="w-full py-2.5 px-4 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
+          >
+            {creatingTemp
+              ? 'Menerbitkan...'
+              : tempRole === 'murid_ortu'
+              ? 'Terbitkan Paket Akun Murid & Ortu'
+              : 'Terbitkan Akun Sementara'}
+          </button>
+        </form>
+
+        {/* List: Daftar Akun Sementara */}
+        <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                <span>Daftar Akun Username &amp; Password Sementara</span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Reset password, perpanjang masa berlaku, nonaktifkan, atau hapus
+                akun sementara aktif.
+              </p>
+            </div>
+
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={tempSearch}
+                onChange={(e) => setTempSearch(e.target.value)}
+                placeholder="Cari username / nama..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          {resetPassTarget && !readOnly && (
+            <form
+              onSubmit={handleConfirmResetPassword}
+              className="p-3.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300">
+                  Reset Password untuk @{resetPassTarget.username} (
+                  {resetPassTarget.displayName})
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setResetPassTarget(null)}
+                  className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={resetPassValue}
+                  onChange={(e) => setResetPassValue(e.target.value)}
+                  placeholder="Password sementara baru (min. 6 karakter)"
+                  className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setResetPassValue(generateCryptoTempPassword(8))
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
+                  <span>Acak</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyTempId === resetPassTarget.id}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Simpan Password Baru</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="space-y-2.5 max-h-[520px] overflow-y-auto custom-scrollbar pr-1">
+            {filteredTempAccounts.map((acc) => {
+              const expiry = formatExpiryBadge(acc.expiresAt);
+              const isSelf = acc.id === currentUserUid;
+              const isBusy = busyTempId === acc.id;
+              const isDisabled = acc.status === 'disabled';
+              const linkedStuName = acc.linkedStudentIds[0]
+                ? studentNameMap.get(acc.linkedStudentIds[0])
+                : null;
+
+              return (
+                <div
+                  key={acc.id}
+                  className={`p-3.5 rounded-xl border transition-colors ${
+                    isDisabled || expiry.expired
+                      ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900'
+                      : 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      {editingTempId === acc.id && !readOnly ? (
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <input
+                            type="text"
+                            value={editTempDisplayName}
+                            onChange={(e) =>
+                              setEditTempDisplayName(e.target.value)
+                            }
+                            className="px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-[#0F4C81] rounded text-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSaveTempName(acc)}
+                            className="p-1 bg-[#0F4C81] text-white rounded"
+                          >
+                            <Save className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTempId(null)}
+                            className="p-1 text-slate-500"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {acc.displayName}
+                          </span>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTempId(acc.id);
+                                setEditTempDisplayName(acc.displayName);
+                              }}
+                              className="p-0.5 text-slate-400 hover:text-[#0F4C81] dark:hover:text-sky-400"
+                              title="Edit nama"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs">
+                        <span className="font-mono font-bold text-[#0F4C81] dark:text-sky-400">
+                          @{acc.username}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {ROLE_LABELS[acc.role]}
+                        </span>
+                        {linkedStuName && (
+                          <>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600 dark:text-slate-400">
+                              Siswa: {linkedStuName}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-md border ${
+                          isDisabled
+                            ? 'bg-rose-100 dark:bg-rose-950 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                            : expiry.expired
+                            ? 'bg-amber-100 dark:bg-amber-950 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                            : 'bg-teal-50 dark:bg-teal-950/60 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                        }`}
+                      >
+                        {isDisabled
+                          ? 'Dinonaktifkan'
+                          : expiry.expired
+                          ? 'Kedaluwarsa'
+                          : `Aktif · ${expiry.label}`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>Biaya:</span>
+                      <select
+                        value={acc.financeAccess}
+                        disabled={
+                          readOnly ||
+                          isBusy ||
+                          acc.role === 'team_it' ||
+                          acc.role === 'admin'
+                        }
+                        onChange={(e) =>
+                          void onUpdateTempAccount(acc.id, {
+                            financeAccess: e.target.value as FinanceAccessLevel,
+                          }).then(() =>
+                            onStatusToast(
+                              `Akses biaya @${acc.username} diperbarui.`,
+                              'success'
+                            )
+                          )
+                        }
+                        className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 disabled:opacity-60"
+                      >
+                        <option value="none">Tidak Ada</option>
+                        <option value="view">Lihat Saja</option>
+                        {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
+                          <option value="manage">Kelola</option>
+                        )}
+                      </select>
+                    </div>
+
+                    {!readOnly && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => openResetPasswordModal(acc)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <KeyRound className="w-3 h-3 text-[#0F4C81] dark:text-sky-400" />
+                          <span>Reset Password</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void handleExtendTempAccount(acc, 24 * 7)
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          title="Perpanjang masa aktif +7 hari dari sekarang"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>+7 Hari</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy || (isSelf && !isDisabled)}
+                          onClick={() => void handleToggleTempStatus(acc)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border disabled:opacity-40 ${
+                            isDisabled
+                              ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {isDisabled ? (
+                            <>
+                              <UserCheck className="w-3 h-3" />
+                              <span>Aktifkan</span>
+                            </>
+                          ) : (
+                            <>
+                              <UserX className="w-3 h-3" />
+                              <span>Nonaktifkan</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy || isSelf}
+                          onClick={() => void handleDeleteTemp(acc)}
+                          className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-30"
+                          title={
+                            isSelf
+                              ? 'Akun aktif Anda tidak dapat dihapus'
+                              : 'Hapus akun sementara'
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {filteredTempAccounts.length === 0 && (
+              <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                Belum ada akun sementara tersimpan. Buat username &amp; password
+                sementara di formulir sebelah kiri.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Google Workspace Invites + Google Users Table */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <form
+          onSubmit={handleGenerateInvite}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 h-fit"
+        >
+          <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold text-base">
+            <KeyRound className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <h2>Buat Kode Undangan Google</h2>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Untuk pengguna yang login menggunakan tombol{' '}
+            <strong>Sign in with Google</strong>, terbitkan kode aktivasi peran
+            di sini.
+          </p>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              Peran Pengguna
+            </label>
+            <select
+              value={inviteRole}
+              disabled={readOnly}
+              onChange={(e) => {
+                const nextRole = e.target.value as InviteTargetRole;
+                setInviteRole(nextRole);
+                if (nextRole === 'bendahara') {
+                  setInviteFinanceAccess('manage');
+                } else if (nextRole === 'pengajar') {
+                  setInviteFinanceAccess('none');
+                } else {
+                  setInviteFinanceAccess('view');
+                }
+              }}
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+            >
+              <option value="murid_ortu">
+                Murid &amp; Orang Tua (Sekaligus 1 Paket)
+              </option>
+              <option value="murid">Murid Saja</option>
+              <option value="orang_tua">Orang Tua Saja</option>
+              <option value="pengajar">Pengajar / Pembina</option>
+              <option value="admin">Admin (Lihat Saja + Buka Absen)</option>
+              <option value="bendahara">
+                Bendahara / Admin Biaya (Khusus Keuangan)
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              Hak Akses Biaya (Mandiri)
+            </label>
+            <select
+              value={inviteFinanceAccess}
+              disabled={readOnly}
+              onChange={(e) =>
+                setInviteFinanceAccess(e.target.value as FinanceAccessLevel)
+              }
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+            >
+              <option value="none">{FINANCE_ACCESS_LABELS.none}</option>
+              <option value="view">{FINANCE_ACCESS_LABELS.view}</option>
+              <option value="manage">{FINANCE_ACCESS_LABELS.manage}</option>
+            </select>
+          </div>
+
+          {inviteRole !== 'pengajar' &&
+            inviteRole !== 'bendahara' &&
+            inviteRole !== 'admin' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Tautkan ke Siswa
+                </label>
+                <select
+                  value={inviteStudentId}
+                  disabled={readOnly}
+                  onChange={(e) => setInviteStudentId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                >
+                  {students.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} (NID: {getStudentNid(s)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
               Keterangan Penerima (Opsional)
@@ -791,18 +1383,19 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             <input
               type="text"
               value={inviteLabel}
+              disabled={readOnly}
               onChange={(e) => setInviteLabel(e.target.value)}
               placeholder="Contoh: Keluarga Sadewa M. A."
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
             />
           </div>
 
           <button
             type="submit"
-            disabled={creating}
+            disabled={readOnly || creatingInvite}
             className="w-full py-2.5 px-4 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
           >
-            {creating
+            {creatingInvite
               ? 'Membuat Kode...'
               : inviteRole === 'murid_ortu'
               ? 'Terbitkan Kode Murid & Ortu'
@@ -810,21 +1403,20 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           </button>
         </form>
 
-        {/* Active Invites + Users List */}
         <div className="xl:col-span-2 min-w-0 space-y-6">
-          {/* Users Role Table with Edit Name + Activate/Deactivate User */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-4 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-              <span>Daftar Akun, Penetapan Peran &amp; Status User</span>
+              <span>Daftar Akun Google, Peran &amp; Status</span>
             </h2>
 
             <div className="overflow-x-auto custom-scrollbar">
-              <table className="w-full text-left border-collapse min-w-[640px]">
+              <table className="w-full text-left border-collapse min-w-[780px]">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
                     <th className="py-2.5 pr-3">Nama Pengguna</th>
                     <th className="py-2.5 px-3">Peran</th>
+                    <th className="py-2.5 px-3">Hak Akses Biaya</th>
                     <th className="py-2.5 px-3">Siswa Tertaut</th>
                     <th className="py-2.5 px-3">Status</th>
                     <th className="py-2.5 pl-3 text-right">Aksi</th>
@@ -836,6 +1428,11 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                     const isDisabled = u.status === 'disabled';
                     const isEditingName = editingUserUid === u.uid;
                     const isBusy = busyUserUid === u.uid;
+                    const effectiveFinance: FinanceAccessLevel =
+                      u.role === 'team_it'
+                        ? 'manage'
+                        : u.financeAccess ??
+                          getDefaultFinanceAccessForRole(u.role);
 
                     return (
                       <tr
@@ -843,7 +1440,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         className={isDisabled ? 'opacity-70' : undefined}
                       >
                         <td className="py-3 pr-3">
-                          {isEditingName ? (
+                          {isEditingName && !readOnly ? (
                             <div className="flex items-center gap-1.5">
                               <input
                                 type="text"
@@ -879,17 +1476,19 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                               <p className="font-medium text-slate-900 dark:text-slate-100">
                                 {u.displayName}
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingUserUid(u.uid);
-                                  setEditUserDisplayName(u.displayName);
-                                }}
-                                className="p-1 text-slate-400 hover:text-[#0F4C81] dark:hover:text-sky-400 rounded"
-                                title="Edit nama pengguna"
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingUserUid(u.uid);
+                                    setEditUserDisplayName(u.displayName);
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-[#0F4C81] dark:hover:text-sky-400 rounded"
+                                  title="Edit nama pengguna"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           )}
                           <p className="text-xs font-mono text-slate-400 dark:text-slate-500">
@@ -899,7 +1498,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         <td className="py-3 px-3">
                           <select
                             value={u.role}
-                            disabled={isBusy}
+                            disabled={readOnly || isBusy}
                             onChange={(e) =>
                               void onUpdateUserRole(
                                 u.uid,
@@ -907,9 +1506,11 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                                 u.linkedStudentIds
                               )
                             }
-                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md"
+                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md disabled:opacity-60"
                           >
-                            <option value="admin">Admin</option>
+                            <option value="team_it">Team IT (Kontrol Penuh)</option>
+                            <option value="admin">Admin (Lihat + Absen)</option>
+                            <option value="bendahara">Bendahara (Biaya)</option>
                             <option value="pengajar">Pengajar</option>
                             <option value="murid">Murid</option>
                             <option value="orang_tua">Orang Tua</option>
@@ -917,8 +1518,25 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         </td>
                         <td className="py-3 px-3">
                           <select
+                            value={effectiveFinance}
+                            disabled={readOnly || u.role === 'team_it' || isBusy}
+                            onChange={(e) =>
+                              void onUpdateUserFinanceAccess(
+                                u.uid,
+                                e.target.value as FinanceAccessLevel
+                              )
+                            }
+                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md disabled:opacity-60"
+                          >
+                            <option value="none">Tidak Ada</option>
+                            <option value="view">Lihat Saja</option>
+                            <option value="manage">Kelola Biaya</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-3">
+                          <select
                             value={u.linkedStudentIds[0] || ''}
-                            disabled={isBusy}
+                            disabled={readOnly || isBusy}
                             onChange={(e) =>
                               void onUpdateUserRole(
                                 u.uid,
@@ -926,7 +1544,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                                 e.target.value ? [e.target.value] : []
                               )
                             }
-                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md max-w-[180px]"
+                            className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md max-w-[180px] disabled:opacity-60"
                           >
                             <option value="">-- Tidak ada / Semua --</option>
                             {students.map((s) => (
@@ -956,10 +1574,12 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         <td className="py-3 pl-3 text-right">
                           <button
                             type="button"
-                            disabled={isSelf || isBusy}
+                            disabled={readOnly || isSelf || isBusy}
                             onClick={() => void handleToggleAccountStatus(u)}
                             title={
-                              isSelf
+                              readOnly
+                                ? 'Khusus Team IT'
+                                : isSelf
                                 ? 'Akun yang sedang dipakai tidak dapat dinonaktifkan'
                                 : isDisabled
                                 ? 'Aktifkan kembali akun ini'
@@ -987,15 +1607,26 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                       </tr>
                     );
                   })}
+                  {users.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="py-6 text-center text-xs text-slate-500 dark:text-slate-400"
+                      >
+                        Belum ada akun Google yang terhubung. Gunakan form Akun
+                        Sementara di atas atau masuk melalui tombol Sign in with
+                        Google.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
           </div>
 
-          {/* Invites List */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-3">
-              Kode Undangan Terbit
+              Kode Undangan Google Terbit
             </h2>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-64 overflow-y-auto custom-scrollbar">
               {invites.map((inv) => (
@@ -1009,7 +1640,9 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         {inv.code}
                       </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400">
-                        · {inv.role} · {inv.label}
+                        · {inv.role}
+                        {inv.financeAccess ? ` · Biaya: ${inv.financeAccess}` : ''} ·{' '}
+                        {inv.label}
                       </span>
                     </div>
                     <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
@@ -1021,7 +1654,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                     onClick={() => void copyText(inv.code)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700"
                   >
-                    {copiedCode === inv.code ? (
+                    {copiedText === inv.code ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
                         <span>Disalin</span>
@@ -1037,24 +1670,23 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               ))}
               {invites.length === 0 && (
                 <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                  Belum ada kode undangan yang diterbitkan.
+                  Belum ada kode undangan Google yang diterbitkan.
                 </p>
               )}
             </div>
           </div>
 
-          {/* AES-256-GCM Encrypted PII Summary */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
             <div className="flex items-center gap-2 mb-3">
               <Lock className="w-4 h-4 text-teal-700 dark:text-teal-400" />
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Status Enkripsi AES-256-GCM Data Pribadi Siswa
+                Status Keamanan Kredensial &amp; Enkripsi Data Siswa
               </h2>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 mb-4 leading-relaxed">
-              Seluruh informasi kontak orang tua dan target akademi siswa
-              dienkripsi menggunakan Web Crypto AES-256-GCM sebelum disimpan ke
-              subkoleksi terisolasi di Firestore.
+              Password akun sementara di-hash menggunakan Scrypt + salt acak di
+              server dan token sesi disimpan hanya di memori aktif. Data pribadi
+              siswa di Firestore dienkripsi dengan AES-256-GCM.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {students.slice(0, 6).map((s) => {

@@ -125,7 +125,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
   isDark,
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
-  const canEditNotes = roleView === 'admin' || roleView === 'pengajar';
+  const canEditNotes = roleView === 'team_it' || roleView === 'pengajar';
 
   const accessibleStudents = useMemo(() => {
     if (!isLearnerSide) return students;
@@ -690,7 +690,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-400 font-medium mb-1">
               <Lock className="w-3.5 h-3.5" />
-              <span>Daftar Lihat Saja (Edit NID khusus Admin / Pengajar)</span>
+              <span>Daftar Lihat Saja (Edit NID khusus Team IT / Pengajar)</span>
             </div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
               Tabel Rapot &amp; Grafik Semua Peserta

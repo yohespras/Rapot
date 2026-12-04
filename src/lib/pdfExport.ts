@@ -4,6 +4,7 @@ import {
   Assessment,
   RegistrationFieldConfig,
   Student,
+  StudentPayment,
   StudentRegistration,
   UserRole,
 } from '../types';
@@ -12,6 +13,7 @@ import {
   isCompetencyCategory,
 } from './categories';
 import { sha256Hex } from './crypto';
+import { formatRupiah } from './financeAccess';
 
 export type ReportExportScope = 'monthly' | 'all';
 
@@ -1357,6 +1359,275 @@ export async function generateRegistrationBiodataPdf(
     .slice(0, 40);
   const safeNid = (reg.nid || reg.id || 'NID').replace(/[^a-zA-Z0-9-_]+/g, '');
   const fileName = `Biodata_${safeName || 'Siswa'}_${safeNid}.pdf`;
+  doc.save(fileName);
+  return { fileName, digest };
+}
+
+const PAYMENT_CAT_LABELS: Record<StudentPayment['category'], string> = {
+  PENDAFTARAN: 'Biaya Pendaftaran',
+  PAKET_BIMBEL: 'Paket Bimbingan Belajar',
+  SPP_BULANAN: 'Iuran / SPP Bulanan',
+  SERAGAM_PERLENGKAPAN: 'Seragam & Perlengkapan',
+  TRYOUT_SELEKSI: 'Tryout & Simulasi Seleksi',
+  LAINNYA: 'Administrasi Lainnya',
+};
+
+const PAYMENT_METHOD_LABELS: Record<StudentPayment['paymentMethod'], string> = {
+  TRANSFER_BANK: 'Transfer Bank',
+  TUNAI: 'Tunai (Sekretariat)',
+  QRIS: 'QRIS',
+  VA: 'Virtual Account',
+};
+
+const PAYMENT_STATUS_LABELS: Record<StudentPayment['status'], string> = {
+  LUNAS: 'LUNAS',
+  CICILAN: 'CICILAN / SEBAGIAN',
+  BELUM_BAYAR: 'BELUM BAYAR',
+};
+
+export async function generatePaymentReceiptPdf(
+  payment: StudentPayment
+): Promise<{ fileName: string; digest: string }> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const { headerLogoPng, watermarkPng } = await renderBrandAssetsForPdf();
+
+  const ctx: StudentPdfBuildContext = {
+    doc,
+    pageWidth,
+    pageHeight,
+    headerLogoPng,
+    watermarkPng,
+    watermarkedPages: new Set<number>(),
+  };
+  const ensurePageWatermark = (pageNumber: number) =>
+    ensurePageWatermarkOnDoc(ctx, pageNumber);
+
+  ensurePageWatermark(1);
+
+  const signaturePayload = `PAYMENT|${payment.id}|${payment.invoiceNo}|${payment.studentId}|${payment.totalAmount}|${payment.paidAmount}|${payment.status}`;
+  const fullHash = await sha256Hex(signaturePayload);
+  const digest = fullHash.slice(0, 16).toUpperCase();
+
+  // Header Banner
+  doc.setFillColor(15, 76, 129);
+  doc.rect(0, 0, pageWidth, 34, 'F');
+
+  doc.setFillColor(255, 255, 255);
+  doc.circle(23, 17, 10, 'F');
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.7);
+  doc.circle(23, 17, 9.4, 'S');
+  if (headerLogoPng) {
+    doc.addImage(headerLogoPng, 'PNG', 14.5, 8.5, 17, 17);
+  } else {
+    doc.setFillColor(14, 165, 233);
+    doc.rect(19, 13, 8, 8, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('BC', 23, 18.2, { align: 'center' });
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14.5);
+  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 37, 13.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.2);
+  doc.text(
+    'Administrasi Keuangan & Pembayaran Peserta Didik  |  Telp. 0822 3470 8236',
+    37,
+    19.8
+  );
+  doc.setFontSize(8.5);
+  doc.text(
+    'KWITANSI RESMI PEMBAYARAN & BUKTI TAGIHAN ADMINISTRASI',
+    37,
+    26.2
+  );
+
+  // Invoice Summary Card + Status Badge
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(14, 41, pageWidth - 28, 30, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 76, 129);
+  doc.text(`No. Invoice: ${payment.invoiceNo}`, 19, 49);
+
+  doc.setFontSize(13);
+  doc.setTextColor(15, 23, 42);
+  doc.text(payment.studentName.toUpperCase(), 19, 56.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `NID: ${payment.nid || '-'}  ·  Program: ${payment.program}  ·  Periode: ${payment.period || '-'}`,
+    19,
+    63.5
+  );
+
+  const badgeColors: Record<StudentPayment['status'], [number, number, number]> = {
+    LUNAS: [15, 118, 110],
+    CICILAN: [180, 83, 9],
+    BELUM_BAYAR: [190, 18, 60],
+  };
+  const badgeColor = badgeColors[payment.status];
+  doc.setFillColor(badgeColor[0], badgeColor[1], badgeColor[2]);
+  doc.roundedRect(pageWidth - 62, 46, 43, 10, 1.5, 1.5, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text(PAYMENT_STATUS_LABELS[payment.status], pageWidth - 40.5, 52.3, {
+    align: 'center',
+  });
+
+  // Billing Detail Table
+  let currentY = 79;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text('A. RINCIAN TAGIHAN & STATUS PEMBAYARAN', 14, currentY);
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    margin: { left: 14, right: 14 },
+    theme: 'grid',
+    styles: {
+      fontSize: 9,
+      cellPadding: 2.8,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
+    },
+    columnStyles: {
+      0: {
+        cellWidth: 58,
+        fontStyle: 'bold',
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+      },
+      1: { cellWidth: 'auto' },
+    },
+    body: [
+      ['Kategori Biaya', PAYMENT_CAT_LABELS[payment.category] || payment.category],
+      ['Nama Tagihan / Program', payment.title],
+      ['Total Tagihan', formatRupiah(payment.totalAmount)],
+      ['Sudah Dibayar', formatRupiah(payment.paidAmount)],
+      ['Sisa Tagihan', formatRupiah(payment.remainingAmount)],
+      [
+        'Metode Pembayaran Terakhir',
+        PAYMENT_METHOD_LABELS[payment.paymentMethod] || payment.paymentMethod,
+      ],
+      ['Batas Jatuh Tempo', payment.dueDate || '-'],
+      ['Tanggal Bayar Terakhir', payment.paidDate || '-'],
+      ['Catatan Administrasi', payment.paymentNotes || '-'],
+    ],
+    didDrawPage: (data) => ensurePageWatermark(data.pageNumber),
+  });
+
+  currentY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+      ?.finalY || currentY + 60) + 9;
+
+  // Installment History Table
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text('B. RIWAYAT ANGSURAN / TRANSAKSI TERCATAT', 14, currentY);
+
+  const logRows =
+    payment.installmentLogs && payment.installmentLogs.length > 0
+      ? payment.installmentLogs.map((entry, idx) => [String(idx + 1), entry])
+      : [['-', 'Belum ada transaksi pembayaran yang tercatat.']];
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    margin: { left: 14, right: 14 },
+    theme: 'grid',
+    headStyles: {
+      fillColor: [15, 76, 129],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8.8,
+    },
+    styles: {
+      fontSize: 8.6,
+      cellPadding: 2.5,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
+    },
+    columnStyles: {
+      0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+      1: { cellWidth: 'auto' },
+    },
+    head: [['No', 'Rincian Pembayaran (Tanggal | Nominal | Metode | Keterangan)']],
+    body: logRows,
+    didDrawPage: (data) => ensurePageWatermark(data.pageNumber),
+  });
+
+  currentY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+      ?.finalY || currentY + 35) + 12;
+
+  if (currentY > pageHeight - 42) {
+    doc.addPage();
+    ensurePageWatermark(doc.getNumberOfPages());
+    currentY = 24;
+  }
+
+  const printedDate = new Date().toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Siswa / Orang Tua Wali,', 22, currentY);
+  doc.text(`Dicetak pada ${printedDate}`, pageWidth - 22, currentY - 4.5, {
+    align: 'right',
+  });
+  doc.text('Bendahara / Administrasi Bintang Cendekia,', pageWidth - 22, currentY, {
+    align: 'right',
+  });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text(payment.studentName, 22, currentY + 18);
+  doc.text('Bagian Keuangan Resmi', pageWidth - 22, currentY + 18, {
+    align: 'right',
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Kwitansi Resmi Bimbel Bintang Cendekia · Verifikasi SHA-256 (${digest})`,
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} / ${totalPages}`, pageWidth - 14, pageHeight - 10, {
+      align: 'right',
+    });
+  }
+
+  const safeInvoice = payment.invoiceNo.replace(/[^a-zA-Z0-9-_]+/g, '_');
+  const safeName = payment.studentName
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .slice(0, 32);
+  const fileName = `Kwitansi_${safeInvoice}_${safeName}.pdf`;
   doc.save(fileName);
   return { fileName, digest };
 }

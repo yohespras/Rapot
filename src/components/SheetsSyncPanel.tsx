@@ -40,6 +40,7 @@ interface SheetsSyncPanelProps {
   onPullRowsFromSheet: (rows: string[][]) => Promise<number>;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
+  readOnly?: boolean;
 }
 
 export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
@@ -50,6 +51,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   onPullRowsFromSheet,
   onRequestConfirm,
   onStatusToast,
+  readOnly = false,
 }) => {
   const [spreadsheets, setSpreadsheets] = useState<WorkspaceSpreadsheet[]>([]);
   const [driveFiles, setDriveFiles] = useState<WorkspaceSpreadsheet[]>([]);
@@ -325,7 +327,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
 
   // Real-time auto-polling sync when autoSync & active sheet are configured
   useEffect(() => {
-    if (!autoSync || !selectedId || !selectedTab || needsReauth) return;
+    if (readOnly || !autoSync || !selectedId || !selectedTab || needsReauth) return;
     const timer = setInterval(async () => {
       try {
         const token = await getAccessToken();
@@ -339,7 +341,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
       }
     }, 30000);
     return () => clearInterval(timer);
-  }, [autoSync, selectedId, selectedTab, needsReauth]);
+  }, [readOnly, autoSync, selectedId, selectedTab, needsReauth]);
 
   return (
     <div className="space-y-6">
@@ -365,17 +367,25 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
             />
             <span>Muat Ulang Drive</span>
           </button>
-          <button
-            type="button"
-            onClick={handleCreateMasterSheet}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>Buat Master Sheet Baru</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={handleCreateMasterSheet}
+              disabled={syncing}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>Buat Master Sheet Baru</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {readOnly && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          Mode Lihat Saja (Admin): Anda dapat melihat konfigurasi tautan spreadsheet dan daftar arsip Drive. Pembuatan sheet, tarik data, dan kirim nilai hanya dilakukan oleh Team IT atau Pengajar.
+        </div>
+      )}
 
       {needsReauth && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -412,8 +422,9 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
               <input
                 type="checkbox"
                 checked={autoSync}
+                disabled={readOnly}
                 onChange={(e) => setAutoSync(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-[#0F4C81] focus:ring-[#0F4C81]"
+                className="rounded border-slate-300 dark:border-slate-600 text-[#0F4C81] focus:ring-[#0F4C81] disabled:opacity-50"
               />
               <span>Auto-Sync 30 Detik</span>
             </label>
@@ -426,13 +437,14 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
               </label>
               <select
                 value={selectedId}
+                disabled={readOnly}
                 onChange={(e) => {
                   const found = spreadsheets.find((s) => s.id === e.target.value);
                   if (found) {
                     void handleSelectSpreadsheet(found.id, found.name);
                   }
                 }}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
                 <option value="">-- Pilih Spreadsheet --</option>
                 {spreadsheets.map((s) => (
@@ -449,8 +461,9 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
               </label>
               <select
                 value={selectedTab}
+                disabled={readOnly}
                 onChange={(e) => setSelectedTab(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
                 {sheetTabs.length === 0 && selectedTab && (
                   <option value={selectedTab}>{selectedTab}</option>
@@ -467,26 +480,28 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={handlePullFromSheets}
-              disabled={syncing || !selectedId}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <DownloadCloud className="w-4 h-4" />
-              <span>Tarik Data dari Sheets</span>
-            </button>
-            <button
-              type="button"
-              onClick={handlePushToSheets}
-              disabled={syncing || !selectedId}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <UploadCloud className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-              <span>Kirim Nilai ke Sheets</span>
-            </button>
-          </div>
+          {!readOnly && (
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={handlePullFromSheets}
+                disabled={syncing || !selectedId}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <DownloadCloud className="w-4 h-4" />
+                <span>Tarik Data dari Sheets</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePushToSheets}
+                disabled={syncing || !selectedId}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <UploadCloud className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                <span>Kirim Nilai ke Sheets</span>
+              </button>
+            </div>
+          )}
 
           {syncConfig?.lastSyncedAt && (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">

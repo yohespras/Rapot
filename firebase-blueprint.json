@@ -18,7 +18,8 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "role": { "type": "string", "enum": ["admin", "pengajar", "murid", "orang_tua"] },
+        "role": { "type": "string", "enum": ["team_it", "admin", "bendahara", "pengajar", "murid", "orang_tua"] },
+        "financeAccess": { "type": "string", "enum": ["none", "view", "manage"] },
         "linkedStudentIds": { "type": "array", "description": "Max 10 linked student IDs" },
         "status": { "type": "string", "enum": ["active", "pending", "disabled"] },
         "claimedInviteCode": { "type": "string", "maxLength": 64 },
@@ -122,7 +123,8 @@
       "type": "object",
       "properties": {
         "code": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["pengajar", "murid", "orang_tua"] },
+        "role": { "type": "string", "enum": ["admin", "bendahara", "pengajar", "murid", "orang_tua"] },
+        "financeAccess": { "type": "string", "enum": ["none", "view", "manage"] },
         "linkedStudentIds": { "type": "array" },
         "label": { "type": "string", "minLength": 1, "maxLength": 120 },
         "used": { "type": "boolean" },
@@ -214,7 +216,7 @@
         "educationHistory", "courses", "achievements", "photoDataUrl", "customFields",
         "status", "authorizedUids", "createdAt", "updatedAt"
       ]
-    }
+    },
     "RegistrationCounter": {
       "title": "RegistrationCounter",
       "description": "Non-PII global registration counter for auto-generating student NID.",
@@ -224,6 +226,96 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["totalCount", "updatedAt"]
+    },
+    "StudentPayment": {
+      "title": "StudentPayment",
+      "description": "Student tuition, registration, uniform, and training fee billing/payment record with dedicated finance RBAC.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nid": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "program": { "type": "string", "enum": ["TNI", "POLRI", "KEDINASAN", "CPNS", "PPPK", "BUMN", "TNI/POLRI"] },
+        "category": { "type": "string", "enum": ["PENDAFTARAN", "PAKET_BIMBEL", "SPP_BULANAN", "SERAGAM_PERLENGKAPAN", "TRYOUT_SELEKSI", "LAINNYA"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "period": { "type": "string", "maxLength": 40 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["BELUM_BAYAR", "CICILAN", "LUNAS"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "paidDate": { "type": "string", "maxLength": 40 },
+        "paymentMethod": { "type": "string", "enum": ["TRANSFER_BANK", "TUNAI", "QRIS", "VA"] },
+        "paymentNotes": { "type": "string", "maxLength": 600 },
+        "installmentLogs": { "type": "array", "description": "Bounded payment installment history logs (max 20)." },
+        "authorizedUids": { "type": "array", "description": "UIDs authorized to read/list this payment record (max 50)." },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": [
+        "id", "invoiceNo", "studentId", "studentName", "nid", "program", "category",
+        "title", "period", "totalAmount", "paidAmount", "remainingAmount", "status",
+        "dueDate", "paymentMethod", "installmentLogs", "authorizedUids",
+        "createdBy", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Active/inactive attendance QR barcode session with 5-minute rotating salt controlled by Team IT, Admin, or Pengajar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "sessionTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "activatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "activatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "activatedByRole": { "type": "string", "enum": ["team_it", "admin", "pengajar"] },
+        "activatedAtIso": { "type": "string", "maxLength": 40 },
+        "secretSalt": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "rotationMinutes": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": [
+        "id", "isActive", "sessionTitle", "activatedByUid", "activatedByName",
+        "activatedByRole", "activatedAtIso", "secretSalt", "rotationMinutes",
+        "updatedBy", "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Student attendance check-in record scanned from the active 5-minute rotating barcode or verified by staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nid": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "program": { "type": "string", "enum": ["TNI", "POLRI", "KEDINASAN", "CPNS", "PPPK", "BUMN", "TNI/POLRI"] },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["HADIR", "IZIN", "SAKIT"] },
+        "slotIndex": { "type": "number" },
+        "tokenUsed": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "checkedInAtIso": { "type": "string", "maxLength": 40 },
+        "method": { "type": "string", "enum": ["QR_SCAN", "MANUAL"] },
+        "verifiedByName": { "type": "string", "maxLength": 120 },
+        "authorizedUids": { "type": "array", "description": "UIDs authorized to read/list this attendance record (max 50)." },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": [
+        "id", "sessionId", "dateKey", "studentId", "studentName", "nid",
+        "program", "studentUid", "status", "slotIndex", "tokenUsed",
+        "checkedInAtIso", "method", "authorizedUids", "createdBy",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -233,7 +325,7 @@
     },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "User role assignment and linked student IDs."
+      "description": "User role assignment, finance access level, and linked student IDs."
     },
     "/users/{uid}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
@@ -270,6 +362,18 @@
     "/registrationCounters/{counterId}": {
       "schema": { "$ref": "#/entities/RegistrationCounter" },
       "description": "Non-PII sequential registration counter for automatic NID generation."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/StudentPayment" },
+      "description": "Student administrative tuition and fee payment records."
+    },
+    "/attendanceSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Active/inactive 5-minute rotating QR barcode attendance session."
+    },
+    "/attendanceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Student attendance check-in records."
     }
   }
 }

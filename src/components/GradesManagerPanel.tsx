@@ -47,6 +47,7 @@ interface GradesManagerPanelProps {
     category: AssessmentCategory,
     scope?: 'TNI_POLRI' | 'KEDINASAN'
   ) => Promise<void>;
+  readOnly?: boolean;
 }
 
 export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
@@ -59,6 +60,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   onSaveAssessment,
   onImportAssessmentsBatch,
   onSeedDemoBatch,
+  readOnly = false,
 }) => {
   const isKesamaptaanMode = mode === 'KESAMAPTAAN';
   const isKedinasanSamaptaan =
@@ -460,53 +462,63 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setShowAddForm(false);
-              setShowImportPanel((prev) => !prev);
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-            <span>Impor Excel / PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleRunBatchDemo}
-            disabled={seedingBatch}
-            className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            <Layers className="w-4 h-4" />
-            <span>
-              {seedingBatch
-                ? 'Membuat Batch Demo...'
-                : `Simulasi Batch ${
-                    isKesamaptaanMode
-                      ? isKedinasanSamaptaan
-                        ? 'Kebugaran Kedinasan'
-                        : 'TNI/POLRI'
-                      : modeLabel
-                  } Des 2026`}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>
-              Input Nilai{' '}
-              {isKesamaptaanMode
-                ? isKedinasanSamaptaan
-                  ? 'Samaptaan'
-                  : 'Kesamaptaan'
-                : modeLabel}
-            </span>
-          </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddForm(false);
+                  setShowImportPanel((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span>Impor Excel / PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRunBatchDemo}
+                disabled={seedingBatch}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <Layers className="w-4 h-4" />
+                <span>
+                  {seedingBatch
+                    ? 'Membuat Batch Demo...'
+                    : `Simulasi Batch ${
+                        isKesamaptaanMode
+                          ? isKedinasanSamaptaan
+                            ? 'Kebugaran Kedinasan'
+                            : 'TNI/POLRI'
+                          : modeLabel
+                      } Des 2026`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>
+                  Input Nilai{' '}
+                  {isKesamaptaanMode
+                    ? isKedinasanSamaptaan
+                      ? 'Samaptaan'
+                      : 'Kesamaptaan'
+                    : modeLabel}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {readOnly && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          Mode Lihat Saja (Admin): Anda dapat memantau tabel nilai, membuka Grafik, dan melihat Rapot siswa. Penginputan, impor, atau pengeditan nilai hanya dilakukan oleh Team IT dan Pengajar.
+        </div>
+      )}
 
       {/* Reference Image Viewer (Kedinasan) */}
       {showRefImage && mode === 'KEDINASAN' && (
@@ -1187,15 +1199,17 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                   <Eye className="w-3.5 h-3.5" />
                                   <span>Rapot</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(item)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-md transition-colors whitespace-nowrap"
-                                  title="Edit Nilai"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                  <span>Edit</span>
-                                </button>
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-md transition-colors whitespace-nowrap"
+                                    title="Edit Nilai"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>Edit</span>
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>

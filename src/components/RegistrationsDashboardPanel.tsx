@@ -102,7 +102,9 @@ export const RegistrationsDashboardPanel: React.FC<
   onStatusToast,
   isDark = false,
 }) => {
-  const isAdmin = roleView === 'admin';
+  const canManageForm = roleView === 'team_it';
+  const canMutate = roleView === 'team_it' || roleView === 'pengajar';
+  const isReadOnlyAdmin = roleView === 'admin';
   const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
 
   // Filter states
@@ -141,10 +143,10 @@ export const RegistrationsDashboardPanel: React.FC<
   }, [siteConfig.formFields]);
 
   useEffect(() => {
-    if (!isAdmin && activeTab === 'form-settings') {
+    if (!canManageForm && activeTab === 'form-settings') {
       setActiveTab('list');
     }
-  }, [isAdmin, activeTab]);
+  }, [canManageForm, activeTab]);
 
   const filteredRegistrations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -608,7 +610,7 @@ export const RegistrationsDashboardPanel: React.FC<
             <span>Daftar Pendaftar ({registrations.length})</span>
           </button>
 
-          {isAdmin && (
+          {canManageForm && (
             <button
               type="button"
               onClick={() => setActiveTab('form-settings')}
@@ -624,6 +626,12 @@ export const RegistrationsDashboardPanel: React.FC<
           )}
         </div>
       </div>
+
+      {isReadOnlyAdmin && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          Mode Lihat Saja (Admin): Anda dapat memeriksa biodata, grafik, serta mengunduh Excel/PDF/Pas Photo. Perubahan status, penghapusan data, dan pengaturan kolom formulir hanya dapat dilakukan oleh Team IT.
+        </div>
+      )}
 
       {/* Tab 1: Daftar Pendaftar */}
       {activeTab === 'list' && (
@@ -1009,7 +1017,7 @@ export const RegistrationsDashboardPanel: React.FC<
                                   : 'Unduh PDF'}
                               </span>
                             </button>
-                            {isAdmin && (
+                            {canManageForm && (
                               <button
                                 type="button"
                                 onClick={() => onDeleteRegistration(reg.id)}
@@ -1031,8 +1039,8 @@ export const RegistrationsDashboardPanel: React.FC<
         </div>
       )}
 
-      {/* Tab 2: Pengaturan Form & Wajib Isi (Admin-only) */}
-      {activeTab === 'form-settings' && isAdmin && (
+      {/* Tab 2: Pengaturan Form & Wajib Isi (Team IT only) */}
+      {activeTab === 'form-settings' && canManageForm && (
         <div className="space-y-6">
           {/* Save Bar */}
           <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1517,10 +1525,11 @@ export const RegistrationsDashboardPanel: React.FC<
                     <input
                       type="text"
                       value={modalNid}
+                      disabled={!canMutate}
                       onChange={(e) => setModalNid(e.target.value)}
                       placeholder="031-12-2026"
                       maxLength={40}
-                      className="w-full px-3 py-2 text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[#0F4C81] dark:text-sky-300"
+                      className="w-full px-3 py-2 text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[#0F4C81] dark:text-sky-300 disabled:opacity-60"
                     />
                   </div>
                   <div>
@@ -1529,10 +1538,11 @@ export const RegistrationsDashboardPanel: React.FC<
                     </label>
                     <select
                       value={modalStatus}
+                      disabled={!canMutate}
                       onChange={(e) =>
                         setModalStatus(e.target.value as RegistrationStatus)
                       }
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
                     >
                       <option value="BARU">Baru Masuk</option>
                       <option value="DITERIMA">Diterima</option>
@@ -1547,9 +1557,10 @@ export const RegistrationsDashboardPanel: React.FC<
                     <input
                       type="text"
                       value={modalNotes}
+                      disabled={!canMutate}
                       onChange={(e) => setModalNotes(e.target.value)}
                       placeholder="Catatan kelengkapan berkas atau penempatan kelas..."
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
                     />
                   </div>
                 </div>
@@ -1558,29 +1569,35 @@ export const RegistrationsDashboardPanel: React.FC<
                   <span className="font-mono">031-12-2026</span>). Dapat diedit bila diperlukan sebelum atau sesudah siswa diterima.
                 </p>
 
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={handleSaveModalStatus}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Simpan Status, NID &amp; Catatan</span>
-                  </button>
-
-                  {!selectedReg.linkedStudentId && (
+                {canMutate ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <button
                       type="button"
                       disabled={busyAction}
-                      onClick={() => handlePromoteClick(selectedReg)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                      onClick={handleSaveModalStatus}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
                     >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Terima ke Daftar Siswa Aktif</span>
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Simpan Status, NID &amp; Catatan</span>
                     </button>
-                  )}
-                </div>
+
+                    {!selectedReg.linkedStudentId && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => handlePromoteClick(selectedReg)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Terima ke Daftar Siswa Aktif</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                    Mode Lihat Saja (Admin): Hanya Team IT atau Pengajar yang dapat mengubah status, NID, atau menerima calon siswa.
+                  </p>
+                )}
               </div>
             </div>
           </div>

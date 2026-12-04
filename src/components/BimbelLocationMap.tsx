@@ -109,17 +109,25 @@ const AdminPlaceSearch: React.FC<AdminPlaceSearchProps> = ({ onPickPlace }) => {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const sessionTokenRef = useRef<SessionToken | null>(null);
+  const lastFetchedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!placesLib) return;
     const trimmed = queryText.trim();
     if (trimmed.length < 3) {
+      lastFetchedKeyRef.current = null;
       setSuggestions([]);
       setSearchError(null);
+      setSearching(false);
       return;
     }
 
+    if (lastFetchedKeyRef.current === trimmed) return;
+
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      lastFetchedKeyRef.current = trimmed;
       try {
         setSearching(true);
         setSearchError(null);
@@ -133,8 +141,10 @@ const AdminPlaceSearch: React.FC<AdminPlaceSearchProps> = ({ onPickPlace }) => {
             language: 'id',
             sessionToken: sessionTokenRef.current,
           });
+        if (cancelled) return;
         setSuggestions(res.suggestions || []);
       } catch (err) {
+        if (cancelled) return;
         if (isQuotaOrAuthError(err)) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
@@ -143,11 +153,16 @@ const AdminPlaceSearch: React.FC<AdminPlaceSearchProps> = ({ onPickPlace }) => {
         );
         setSuggestions([]);
       } finally {
-        setSearching(false);
+        if (!cancelled) {
+          setSearching(false);
+        }
       }
     }, 350);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [placesLib, queryText]);
 
   const handleChooseSuggestion = async (suggestion: SuggestionItem) => {
@@ -166,6 +181,7 @@ const AdminPlaceSearch: React.FC<AdminPlaceSearchProps> = ({ onPickPlace }) => {
       }
       setQueryText('');
       setSuggestions([]);
+      lastFetchedKeyRef.current = null;
       sessionTokenRef.current = null;
     } catch (err) {
       if (isQuotaOrAuthError(err)) {
@@ -471,10 +487,56 @@ const MapViewportInner: React.FC<BimbelLocationMapProps> = ({
 };
 
 export const BimbelLocationMap: React.FC<BimbelLocationMapProps> = (props) => {
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+  const buildTimeKey =
+    (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
+  const [runtimeKey, setRuntimeKey] = useState<string>(buildTimeKey);
+  const [resolvingKey, setResolvingKey] = useState<boolean>(!buildTimeKey);
   const heightClass = props.heightClass || 'h-[340px] sm:h-[380px]';
 
-  if (!apiKey) {
+  useEffect(() => {
+    if (buildTimeKey) {
+      setRuntimeKey(buildTimeKey);
+      setResolvingKey(false);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/public/maps-config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { apiKey?: string | null } | null) => {
+        if (cancelled) return;
+        const serverKey = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+        if (serverKey) {
+          setRuntimeKey(serverKey);
+        }
+      })
+      .catch(() => {
+        // Fallback card handles missing key cleanly
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setResolvingKey(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [buildTimeKey]);
+
+  if (resolvingKey) {
+    return (
+      <div
+        className={`${heightClass} rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 p-6 flex flex-col items-center justify-center text-center gap-2`}
+      >
+        <Loader2 className="w-5 h-5 text-[#0F4C81] dark:text-sky-400 animate-spin" />
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          Memuat peta lokasi Google Maps...
+        </p>
+      </div>
+    );
+  }
+
+  if (!runtimeKey) {
     return (
       <FallbackLocationCard
         name={props.name}
@@ -489,7 +551,7 @@ export const BimbelLocationMap: React.FC<BimbelLocationMapProps> = (props) => {
 
   return (
     <APIProvider
-      apiKey={apiKey}
+      apiKey={runtimeKey}
       language="id"
       region="ID"
       libraries={['marker']}

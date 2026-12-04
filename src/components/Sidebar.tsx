@@ -15,6 +15,9 @@ import {
   FolderDown,
   UserPlus,
   SlidersHorizontal,
+  Wallet,
+  Table2,
+  QrCode,
   X,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
@@ -22,9 +25,12 @@ import { UserRole } from '../types';
 
 export type NavTab =
   | 'overview'
+  | 'attendance'
   | 'rapot'
   | 'rekap-download'
   | 'registrations'
+  | 'payments'
+  | 'payment-table'
   | 'input-kesamaptaan'
   | 'input-kebugaran-kedinasan'
   | 'input-kedinasan'
@@ -52,6 +58,7 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   actualRole: UserRole;
   activeRoleView: UserRole;
+  canViewFinance?: boolean;
   onSwitchRoleView?: (role: UserRole) => void;
   displayName: string;
   email: string;
@@ -62,7 +69,9 @@ interface SidebarProps {
 }
 
 const ROLE_LABEL: Record<UserRole, string> = {
-  admin: 'Administrator',
+  team_it: 'Team IT (Kontrol Penuh)',
+  admin: 'Admin (Lihat + Absen)',
+  bendahara: 'Bendahara / Biaya',
   pengajar: 'Pengajar / Pembina',
   murid: 'Murid / Siswa',
   orang_tua: 'Orang Tua / Wali',
@@ -74,6 +83,7 @@ interface NavItemConfig {
   icon: React.FC<{ className?: string }>;
   roles: UserRole[];
   group: 'main' | 'input' | 'system';
+  requiresFinanceAccess?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -81,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   actualRole,
   activeRoleView,
+  canViewFinance = false,
   onSwitchRoleView,
   displayName,
   email,
@@ -94,110 +105,140 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'overview',
       label: 'Ringkasan Dashboard',
       icon: LayoutDashboard,
-      roles: ['admin', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      group: 'main',
+    },
+    {
+      id: 'attendance',
+      label: 'Absensi Barcode',
+      icon: QrCode,
+      roles: ['team_it', 'admin', 'pengajar', 'murid'],
       group: 'main',
     },
     {
       id: 'rapot',
       label: 'Rapot & Grafik PDF',
       icon: FileBarChart2,
-      roles: ['admin', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'admin', 'pengajar', 'murid', 'orang_tua'],
       group: 'main',
     },
     {
       id: 'rekap-download',
       label: 'Unduh Rekapan Nilai',
       icon: FolderDown,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'main',
     },
     {
       id: 'registrations',
       label: 'Pendaftaran Siswa',
       icon: UserPlus,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'main',
+    },
+    {
+      id: 'payments',
+      label: 'Pembayaran & Biaya',
+      icon: Wallet,
+      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      group: 'main',
+      requiresFinanceAccess: true,
+    },
+    {
+      id: 'payment-table',
+      label: 'Tabel Pembayaran',
+      icon: Table2,
+      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      group: 'main',
+      requiresFinanceAccess: true,
     },
     {
       id: 'input-kesamaptaan',
       label: 'TNI & POLRI (Kesamaptaan)',
       icon: Activity,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
     },
     {
       id: 'input-kebugaran-kedinasan',
       label: 'Samaptaan Kebugaran Kedinasan',
       icon: HeartPulse,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
     },
     {
       id: 'input-kedinasan',
       label: 'Input Kedinasan',
       icon: GraduationCap,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
     },
     {
       id: 'input-cpns',
       label: 'Input CPNS',
       icon: Landmark,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
     },
     {
       id: 'input-pppk',
       label: 'Input PPPK',
       icon: ClipboardCheck,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
     },
     {
       id: 'input-bumn',
       label: 'Input BUMN',
       icon: Building2,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
     },
     {
       id: 'sheets',
       label: 'Sinkronisasi Sheets & Drive',
       icon: FileSpreadsheet,
-      roles: ['admin', 'pengajar'],
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'system',
     },
     {
       id: 'calendar',
       label: 'Jadwal & Kalender',
       icon: CalendarDays,
-      roles: ['admin', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
       group: 'system',
     },
     {
       id: 'settings-bimbel',
       label: 'Pengaturan Profil & Galeri',
       icon: SlidersHorizontal,
-      roles: ['admin'],
+      roles: ['team_it', 'admin'],
       group: 'system',
     },
     {
       id: 'access',
       label: 'Hak Akses & Enkripsi',
       icon: Shield,
-      roles: ['admin'],
+      roles: ['team_it', 'admin'],
       group: 'system',
     },
   ];
 
+  const isNavVisible = (item: NavItemConfig) => {
+    if (item.requiresFinanceAccess) {
+      return canViewFinance;
+    }
+    return item.roles.includes(activeRoleView);
+  };
+
   const visibleMain = navItems.filter(
-    (item) => item.group === 'main' && item.roles.includes(activeRoleView)
+    (item) => item.group === 'main' && isNavVisible(item)
   );
   const visibleInput = navItems.filter(
-    (item) => item.group === 'input' && item.roles.includes(activeRoleView)
+    (item) => item.group === 'input' && isNavVisible(item)
   );
   const visibleSystem = navItems.filter(
-    (item) => item.group === 'system' && item.roles.includes(activeRoleView)
+    (item) => item.group === 'system' && isNavVisible(item)
   );
 
   const renderNavButton = (item: NavItemConfig) => {
@@ -273,31 +314,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* Admin-only Role Dashboard Preview Switcher */}
-        {actualRole === 'admin' && onSwitchRoleView && (
+        {/* Team IT-only Role Dashboard Preview Switcher */}
+        {actualRole === 'team_it' && onSwitchRoleView && (
           <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 px-2">
             <p className="px-1 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
               Simulasi Tampilan Peran
             </p>
             <div className="grid grid-cols-2 gap-1.5">
-              {(['admin', 'pengajar', 'murid', 'orang_tua'] as UserRole[]).map(
-                (roleOption) => (
-                  <button
-                    key={roleOption}
-                    type="button"
-                    onClick={() => onSwitchRoleView(roleOption)}
-                    className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                      activeRoleView === roleOption
-                        ? 'bg-sky-50 dark:bg-sky-950/60 border-[#0F4C81] dark:border-sky-500 text-[#0F4C81] dark:text-sky-300'
-                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {roleOption === 'orang_tua'
-                      ? 'Orang Tua'
-                      : roleOption.charAt(0).toUpperCase() + roleOption.slice(1)}
-                  </button>
-                )
-              )}
+              {(
+                [
+                  'team_it',
+                  'admin',
+                  'bendahara',
+                  'pengajar',
+                  'murid',
+                  'orang_tua',
+                ] as UserRole[]
+              ).map((roleOption) => (
+                <button
+                  key={roleOption}
+                  type="button"
+                  onClick={() => onSwitchRoleView(roleOption)}
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    activeRoleView === roleOption
+                      ? 'bg-sky-50 dark:bg-sky-950/60 border-[#0F4C81] dark:border-sky-500 text-[#0F4C81] dark:text-sky-300'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {roleOption === 'team_it'
+                    ? 'Team IT'
+                    : roleOption === 'orang_tua'
+                    ? 'Orang Tua'
+                    : roleOption === 'bendahara'
+                    ? 'Bendahara'
+                    : roleOption.charAt(0).toUpperCase() + roleOption.slice(1)}
+                </button>
+              ))}
             </div>
           </div>
         )}

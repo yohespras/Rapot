@@ -1,6 +1,14 @@
-export type UserRole = 'admin' | 'pengajar' | 'murid' | 'orang_tua';
+export type UserRole =
+  | 'team_it'
+  | 'admin'
+  | 'bendahara'
+  | 'pengajar'
+  | 'murid'
+  | 'orang_tua';
 
 export type AccountStatus = 'active' | 'pending' | 'disabled';
+
+export type FinanceAccessLevel = 'none' | 'view' | 'manage';
 
 export interface StudentPortalOverride {
   studentId: string;
@@ -10,6 +18,7 @@ export interface StudentPortalOverride {
   parentPassword?: string;
   studentEnabled?: boolean;
   parentEnabled?: boolean;
+  paymentViewEnabled?: boolean;
   updatedAt?: string;
 }
 
@@ -17,6 +26,7 @@ export interface UserAccount {
   uid: string;
   displayName: string;
   role: UserRole;
+  financeAccess?: FinanceAccessLevel;
   linkedStudentIds: string[];
   status: AccountStatus;
   claimedInviteCode?: string;
@@ -113,7 +123,8 @@ export interface Assessment {
 
 export interface RoleInvite {
   code: string;
-  role: Exclude<UserRole, 'admin'>;
+  role: Exclude<UserRole, 'team_it'>;
+  financeAccess?: FinanceAccessLevel;
   linkedStudentIds: string[];
   label: string;
   used: boolean;
@@ -322,3 +333,97 @@ export interface StudentRegistration {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type PaymentCategory =
+  | 'PENDAFTARAN'
+  | 'PAKET_BIMBEL'
+  | 'SPP_BULANAN'
+  | 'SERAGAM_PERLENGKAPAN'
+  | 'TRYOUT_SELEKSI'
+  | 'LAINNYA';
+
+export type PaymentStatus = 'BELUM_BAYAR' | 'CICILAN' | 'LUNAS';
+export type PaymentMethod = 'TRANSFER_BANK' | 'TUNAI' | 'QRIS' | 'VA';
+
+export interface StudentPayment {
+  id: string;
+  invoiceNo: string;
+  studentId: string;
+  studentName: string;
+  nid: string;
+  program: ProgramType;
+  category: PaymentCategory;
+  title: string;
+  period: string;
+  totalAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: PaymentStatus;
+  dueDate: string;
+  paidDate?: string;
+  paymentMethod: PaymentMethod;
+  paymentNotes?: string;
+  installmentLogs: string[];
+  authorizedUids: string[];
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AttendanceStatus = 'HADIR' | 'IZIN' | 'SAKIT';
+
+export interface AttendanceSession {
+  id: string;
+  isActive: boolean;
+  sessionTitle: string;
+  activatedByUid: string;
+  activatedByName: string;
+  activatedByRole: 'team_it' | 'admin' | 'pengajar';
+  activatedAtIso: string;
+  secretSalt: string;
+  rotationMinutes: number;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  sessionId: string;
+  dateKey: string;
+  studentId: string;
+  studentName: string;
+  nid: string;
+  program: ProgramType;
+  studentUid: string;
+  status: AttendanceStatus;
+  slotIndex: number;
+  tokenUsed: string;
+  checkedInAtIso: string;
+  method: 'QR_SCAN' | 'MANUAL';
+  verifiedByName?: string;
+  authorizedUids: string[];
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TemporaryAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  financeAccess: FinanceAccessLevel;
+  linkedStudentIds: string[];
+  status: 'active' | 'disabled';
+  expiresAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface TempAuthStatus {
+  bootstrapRequired: boolean;
+  envConfigured: boolean;
+}
+

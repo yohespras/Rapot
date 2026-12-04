@@ -1,0 +1,1100 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
+import * as XLSX from 'xlsx';
+import {
+  QrCode,
+  Power,
+  PowerOff,
+  Clock,
+  Camera,
+  CameraOff,
+  Upload,
+  RefreshCw,
+  CheckCircle2,
+  Lock,
+  Download,
+  FileSpreadsheet,
+  Maximize2,
+  Minimize2,
+  Users,
+  Search,
+  ShieldCheck,
+  AlertCircle,
+} from 'lucide-react';
+import {
+  AttendanceRecord,
+  AttendanceSession,
+  AttendanceStatus,
+  Student,
+  UserRole,
+} from '../types';
+import {
+  formatCountdownMmSs,
+  formatSlotWindow,
+  generateAttendanceQrPayload,
+  getCurrentSlotIndex,
+  getSlotRemainingMs,
+  getTodayDateKey,
+  verifyAttendanceQrPayload,
+} from '../lib/attendance';
+import { getStudentNid } from '../lib/nid';
+
+interface AttendancePanelProps {
+  roleView: UserRole;
+  currentUid: string;
+  currentUserName: string;
+  session: AttendanceSession;
+  records: AttendanceRecord[];
+  students: Student[];
+  linkedStudentIds: string[];
+  onToggleSession: (nextActive: boolean, sessionTitle: string) => Promise<void>;
+  onRotateSalt: () => Promise<void>;
+  onStudentCheckIn: (params: {
+    student: Student;
+    slotIndex: number;
+    tokenUsed: string;
+  }) => Promise<void>;
+  onManualMarkAttendance: (params: {
+    student: Student;
+    dateKey: string;
+    status: AttendanceStatus;
+  }) => Promise<void>;
+  onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
+}
+
+const STATUS_BADGE: Record<
+  AttendanceStatus,
+  { label: string; className: string }
+> = {
+  HADIR: {
+    label: 'Hadir',
+    className:
+      'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800',
+  },
+  IZIN: {
+    label: 'Izin',
+    className:
+      'bg-sky-50 dark:bg-sky-950/60 text-[#0F4C81] dark:text-sky-300 border-sky-200 dark:border-sky-800',
+  },
+  SAKIT: {
+    label: 'Sakit',
+    className:
+      'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+  },
+};
+
+const ROLE_DISPLAY: Record<string, string> = {
+  team_it: 'Team IT',
+  admin: 'Admin',
+  pengajar: 'Pengajar',
+};
+
+export const AttendancePanel: React.FC<AttendancePanelProps> = ({
+  roleView,
+  session,
+  records,
+  students,
+  linkedStudentIds,
+  onToggleSession,
+  onRotateSalt,
+  onStudentCheckIn,
+  onManualMarkAttendance,
+  onStatusToast,
+}) => {
+  const canManageSession =
+    roleView === 'team_it' || roleView === 'admin' || roleView === 'pengajar';
+  const isStudentView = roleView === 'murid';
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [currentSignature, setCurrentSignature] = useState<string>('');
+  const [sessionTitleInput, setSessionTitleInput] = useState(
+    session.sessionTitle || 'Absensi Pembinaan Harian Bintang Cendikia'
+  );
+  const [toggling, setToggling] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [fullscreenQr, setFullscreenQr] = useState(false);
+
+  // Staff filter & manual mark
+  const [selectedDateKey, setSelectedDateKey] = useState(() =>
+    getTodayDateKey()
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [markingStudentId, setMarkingStudentId] = useState<string | null>(null);
+
+  // Student QR Scanner states
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [scanningSubmit, setScanningSubmit] = useState(false);
+  const [scanResultMsg, setScanResultMsg] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const scanLockRef = useRef(false);
+
+  useEffect(() => {
+    setSessionTitleInput(
+      session.sessionTitle || 'Absensi Pembinaan Harian Bintang Cendikia'
+    );
+  }, [session.sessionTitle]);
+
+  // Live 1-second timer to update countdown & trigger automatic 5-minute barcode rotation
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const currentSlot = getCurrentSlotIndex(nowMs);
+  const remainingMs = getSlotRemainingMs(nowMs);
+  const countdownText = formatCountdownMmSs(remainingMs);
+  const slotWindowText = formatSlotWindow(currentSlot);
+  const progressPercent = Math.max(
+    0,
+    Math.min(100, Math.round((remainingMs / (5 * 60 * 1000)) * 100))
+  );
+
+  // Generate rotating QR barcode image whenever active, salt, or 5-min slot changes
+  useEffect(() => {
+    let cancelled = false;
+    const renderQr = async () => {
+      if (!session.isActive) {
+        setQrDataUrl('');
+        setCurrentSignature('');
+        return;
+      }
+      try {
+        const { payload, signature } = await generateAttendanceQrPayload(
+          session.id,
+          session.secretSalt,
+          currentSlot
+        );
+        const url = await QRCode.toDataURL(payload, {
+          width: 340,
+          margin: 2,
+          errorCorrectionLevel: 'M',
+          color: {
+            dark: '#0F172A',
+            light: '#FFFFFF',
+          },
+        });
+        if (!cancelled) {
+          setQrDataUrl(url);
+          setCurrentSignature(signature);
+        }
+      } catch {
+        if (!cancelled) {
+          setQrDataUrl('');
+        }
+      }
+    };
+    void renderQr();
+    return () => {
+      cancelled = true;
+    };
+  }, [session.isActive, session.id, session.secretSalt, currentSlot]);
+
+  const stopCamera = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  };
+
+  // Ensure camera closes automatically if session gets deactivated or unmounted
+  useEffect(() => {
+    if (!session.isActive || !isStudentView) {
+      stopCamera();
+    }
+    return () => stopCamera();
+  }, [session.isActive, isStudentView]);
+
+  const currentStudent = useMemo(() => {
+    if (linkedStudentIds.length > 0) {
+      const match = students.find((s) => linkedStudentIds.includes(s.id));
+      if (match) return match;
+    }
+    return students[0] || null;
+  }, [students, linkedStudentIds]);
+
+  const todayKey = getTodayDateKey(new Date(nowMs));
+
+  const todayStudentRecord = useMemo(() => {
+    if (!currentStudent) return null;
+    return (
+      records.find(
+        (r) => r.dateKey === todayKey && r.studentId === currentStudent.id
+      ) || null
+    );
+  }, [records, todayKey, currentStudent]);
+
+  const processDecodedQr = async (rawText: string) => {
+    if (scanLockRef.current) return;
+    scanLockRef.current = true;
+    setScanningSubmit(true);
+    setScanResultMsg(null);
+    try {
+      const check = await verifyAttendanceQrPayload(
+        rawText,
+        session,
+        Date.now()
+      );
+      if (!check.valid) {
+        setScanResultMsg({ tone: 'error', text: check.reason });
+        onStatusToast(check.reason, 'error');
+        return;
+      }
+      if (!currentStudent) {
+        const msg = 'Profil siswa belum tertaut dengan akun ini.';
+        setScanResultMsg({ tone: 'error', text: msg });
+        onStatusToast(msg, 'error');
+        return;
+      }
+
+      await onStudentCheckIn({
+        student: currentStudent,
+        slotIndex: check.slotIndex,
+        tokenUsed: check.signature,
+      });
+      stopCamera();
+      setScanResultMsg({
+        tone: 'success',
+        text: `Absen HADIR tercatat untuk ${currentStudent.name} (${getStudentNid(
+          currentStudent
+        )}).`,
+      });
+    } finally {
+      setScanningSubmit(false);
+      setTimeout(() => {
+        scanLockRef.current = false;
+      }, 1500);
+    }
+  };
+
+  const startCameraScanner = async () => {
+    if (!session.isActive) {
+      onStatusToast(
+        'Absensi belum diaktifkan oleh Admin, Pengajar, atau Team IT.',
+        'error'
+      );
+      return;
+    }
+    setCameraError(null);
+    setScanResultMsg(null);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError(
+        'Browser ini tidak mendukung akses kamera langsung. Gunakan tombol Unggah Gambar Barcode QR.'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+
+      requestAnimationFrame(() => {
+        if (!videoRef.current) return;
+        videoRef.current.srcObject = stream;
+        void videoRef.current.play();
+
+        const tick = () => {
+          const video = videoRef.current;
+          const canvas = canvasRef.current;
+          if (!video || !canvas || !streamRef.current) return;
+
+          if (video.readyState === video.HAVE_ENOUGH_DATA) {
+            canvas.width = video.videoWidth || 480;
+            canvas.height = video.videoHeight || 360;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const imgData = ctx.getImageData(
+                0,
+                0,
+                canvas.width,
+                canvas.height
+              );
+              const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
+                inversionAttempts: 'dontInvert',
+              });
+              if (decoded && decoded.data) {
+                void processDecodedQr(decoded.data);
+                return;
+              }
+            }
+          }
+          rafRef.current = requestAnimationFrame(tick);
+        };
+
+        rafRef.current = requestAnimationFrame(tick);
+      });
+    } catch {
+      setCameraError(
+        'Izin kamera ditolak atau kamera tidak tersedia. Silakan izinkan kamera browser atau unggah foto/screenshot QR barcode.'
+      );
+      stopCamera();
+    }
+  };
+
+  const handleUploadQrImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!session.isActive) {
+      onStatusToast(
+        'Absensi belum diaktifkan oleh Admin, Pengajar, atau Team IT.',
+        'error'
+      );
+      return;
+    }
+
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 400;
+        canvas.height = img.naturalHeight || 400;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(imgData.data, imgData.width, imgData.height);
+        if (!decoded || !decoded.data) {
+          const msg =
+            'Barcode QR tidak terbaca dari gambar tersebut. Pastikan gambar QR jelas dan tidak terpotong.';
+          setScanResultMsg({ tone: 'error', text: msg });
+          onStatusToast(msg, 'error');
+          return;
+        }
+        void processDecodedQr(decoded.data);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      onStatusToast('File gambar tidak dapat dibaca.', 'error');
+    };
+    img.src = objectUrl;
+  };
+
+  const handleDownloadQrPng = () => {
+    if (!qrDataUrl) return;
+    const link = document.createElement('a');
+    link.href = qrDataUrl;
+    link.download = `QR_Absensi_BC_${todayKey}_Slot_${currentSlot}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    onStatusToast('Gambar QR Barcode berhasil diunduh.', 'success');
+  };
+
+  const recordsForSelectedDate = useMemo(
+    () => records.filter((r) => r.dateKey === selectedDateKey),
+    [records, selectedDateKey]
+  );
+
+  const recordByStudentOnDate = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    recordsForSelectedDate.forEach((r) => map.set(r.studentId, r));
+    return map;
+  }, [recordsForSelectedDate]);
+
+  const filteredStaffStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return students.filter((s) => {
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        getStudentNid(s).toLowerCase().includes(q) ||
+        s.program.toLowerCase().includes(q)
+      );
+    });
+  }, [students, searchQuery]);
+
+  const dailyStats = useMemo(() => {
+    let hadir = 0;
+    let izinSakit = 0;
+    students.forEach((s) => {
+      const rec = recordByStudentOnDate.get(s.id);
+      if (!rec) return;
+      if (rec.status === 'HADIR') hadir += 1;
+      else izinSakit += 1;
+    });
+    const belum = Math.max(0, students.length - hadir - izinSakit);
+    return { total: students.length, hadir, izinSakit, belum };
+  }, [students, recordByStudentOnDate]);
+
+  const handleExportAttendanceExcel = () => {
+    const rows = filteredStaffStudents.map((stu, idx) => {
+      const rec = recordByStudentOnDate.get(stu.id);
+      return {
+        No: idx + 1,
+        Tanggal: selectedDateKey,
+        NID: getStudentNid(stu),
+        'Nama Siswa': stu.name,
+        Program: stu.program,
+        Status: rec ? STATUS_BADGE[rec.status].label : 'Belum Absen',
+        Metode: rec
+          ? rec.method === 'QR_SCAN'
+            ? 'Scan Barcode QR'
+            : 'Manual Staf'
+          : '-',
+        'Waktu Check-in': rec
+          ? new Date(rec.checkedInAtIso).toLocaleTimeString('id-ID')
+          : '-',
+        'Diverifikasi Oleh': rec?.verifiedByName || '-',
+      };
+    });
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 14 },
+      { wch: 15 },
+      { wch: 24 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 22 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'Absensi Siswa');
+    const fileName = `Absensi_Bintang_Cendekia_${selectedDateKey}.xlsx`;
+    XLSX.writeFile(wb, fileName);
+    onStatusToast(`Rekap absensi Excel diunduh (${fileName}).`, 'success');
+  };
+
+  const studentHistoryRecords = useMemo(() => {
+    if (!currentStudent) return [];
+    return records
+      .filter((r) => r.studentId === currentStudent.id)
+      .sort((a, b) => b.checkedInAtIso.localeCompare(a.checkedInAtIso));
+  }, [records, currentStudent]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md border ${
+                session.isActive
+                  ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>
+                {session.isActive
+                  ? 'Sesi Absen Aktif · Barcode Berputar 5 Menit'
+                  : 'Sesi Absen Belum Diaktifkan'}
+              </span>
+            </span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
+            Absensi Barcode 5 Menit
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+            {canManageSession
+              ? 'Aktifkan sesi absensi untuk menampilkan QR Barcode yang berganti otomatis setiap 5 menit. Siswa hanya bisa scan saat sesi diaktifkan.'
+              : 'Scan barcode QR yang ditampilkan pembina/admin untuk mencatat kehadiran hari ini. Barcode berganti otomatis setiap 5 menit.'}
+          </p>
+        </div>
+
+        {canManageSession && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={toggling}
+              onClick={async () => {
+                setToggling(true);
+                try {
+                  await onToggleSession(!session.isActive, sessionTitleInput);
+                } finally {
+                  setToggling(false);
+                }
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap disabled:opacity-60 ${
+                session.isActive
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                  : 'bg-teal-600 hover:bg-teal-700 text-white'
+              }`}
+            >
+              {session.isActive ? (
+                <>
+                  <PowerOff className="w-4 h-4" />
+                  <span>{toggling ? 'Memproses...' : 'Nonaktifkan Absen'}</span>
+                </>
+              ) : (
+                <>
+                  <Power className="w-4 h-4" />
+                  <span>{toggling ? 'Mengaktifkan...' : 'Aktifkan Absen Siswa'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* STAFF VIEW: Rotating QR Generator & Attendance Recap */}
+      {canManageSession && (
+        <>
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* QR Barcode Presenter Card */}
+            <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <QrCode className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                    <span>QR Barcode Absensi</span>
+                  </h2>
+                  {session.isActive && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-mono font-bold rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                      <Clock className="w-3 h-3" />
+                      <span>{countdownText}</span>
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    Judul Kegiatan / Sesi Latihan
+                  </label>
+                  <input
+                    type="text"
+                    value={sessionTitleInput}
+                    onChange={(e) => setSessionTitleInput(e.target.value)}
+                    maxLength={160}
+                    placeholder="Absensi Pembinaan Harian Bintang Cendikia"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {session.isActive ? (
+                <div className="flex flex-col items-center text-center py-3 space-y-3">
+                  <div className="p-3 bg-white rounded-2xl border-2 border-slate-200 shadow-sm">
+                    {qrDataUrl ? (
+                      <img
+                        src={qrDataUrl}
+                        alt="QR Code Absensi Bintang Cendekia"
+                        className="w-56 h-56 sm:w-64 sm:h-64 object-contain"
+                      />
+                    ) : (
+                      <div className="w-56 h-56 flex items-center justify-center text-xs text-slate-400">
+                        Menyiapkan QR Barcode...
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 5-Minute Rotation Countdown Bar */}
+                  <div className="w-full max-w-xs space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Jendela Aktif: <strong className="text-slate-800 dark:text-slate-200">{slotWindowText}</strong>
+                      </span>
+                      <span className="font-mono font-bold text-[#0F4C81] dark:text-sky-400">
+                        {countdownText}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#0F4C81] dark:bg-sky-500 transition-all duration-700"
+                        style={{ width: `${progressPercent}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Barcode berganti otomatis setiap 5 menit · Kode Sesi:{' '}
+                      <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                        {currentSignature.slice(0, 8)}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-teal-700 dark:text-teal-400">
+                      Diaktifkan oleh {session.activatedByName} (
+                      {ROLE_DISPLAY[session.activatedByRole] || session.activatedByRole})
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={rotating}
+                      onClick={async () => {
+                        setRotating(true);
+                        try {
+                          await onRotateSalt();
+                        } finally {
+                          setRotating(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${rotating ? 'animate-spin' : ''}`}
+                      />
+                      <span>Acak Ulang Barcode</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadQrPng}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Unduh QR PNG</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFullscreenQr(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span>Tampilkan Besar</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
+                  <Lock className="w-8 h-8 text-slate-400 mx-auto" />
+                  <div>
+                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                      Barcode Absensi Saat Ini Nonaktif
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs mx-auto">
+                      Klik tombol <strong>Aktifkan Absen Siswa</strong> di atas agar barcode QR muncul dan siswa dapat melakukan scan absensi.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Staff Daily Attendance List & Manual Control */}
+            <div className="xl:col-span-7 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Total Siswa
+                  </p>
+                  <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 mt-1">
+                    {dailyStats.total}
+                  </p>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Hadir
+                  </p>
+                  <p className="text-xl font-bold font-mono text-teal-700 dark:text-teal-400 mt-1">
+                    {dailyStats.hadir}
+                  </p>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Izin / Sakit
+                  </p>
+                  <p className="text-xl font-bold font-mono text-[#0F4C81] dark:text-sky-400 mt-1">
+                    {dailyStats.izinSakit}
+                  </p>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Belum Absen
+                  </p>
+                  <p className="text-xl font-bold font-mono text-rose-600 dark:text-rose-400 mt-1">
+                    {dailyStats.belum}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                    <span>Rekap Kehadiran Siswa ({selectedDateKey})</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={handleExportAttendanceExcel}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 whitespace-nowrap self-start sm:self-auto"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                    <span>Unduh Excel Absensi</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Cari nama, NID, program..."
+                      className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <input
+                    type="date"
+                    value={selectedDateKey}
+                    onChange={(e) => setSelectedDateKey(e.target.value)}
+                    className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="overflow-x-auto custom-scrollbar max-h-[420px]">
+                  <table className="w-full text-left border-collapse text-xs min-w-[600px]">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 sticky top-0">
+                      <tr>
+                        <th className="px-3 py-2.5">Siswa &amp; NID</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5">Metode &amp; Waktu</th>
+                        <th className="px-3 py-2.5 text-right">Ubah Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredStaffStudents.map((stu) => {
+                        const rec = recordByStudentOnDate.get(stu.id);
+                        const isBusy = markingStudentId === stu.id;
+                        return (
+                          <tr
+                            key={stu.id}
+                            className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                          >
+                            <td className="px-3 py-2.5">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100">
+                                {stu.name}
+                              </p>
+                              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                NID {getStudentNid(stu)} · {stu.program}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {rec ? (
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-md border ${
+                                    STATUS_BADGE[rec.status].className
+                                  }`}
+                                >
+                                  {STATUS_BADGE[rec.status].label}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700">
+                                  Belum Absen
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                              {rec ? (
+                                <div>
+                                  <p className="font-medium">
+                                    {rec.method === 'QR_SCAN'
+                                      ? 'Scan Barcode'
+                                      : 'Manual Staf'}
+                                  </p>
+                                  <p className="text-[11px] text-slate-400 font-mono">
+                                    {new Date(
+                                      rec.checkedInAtIso
+                                    ).toLocaleTimeString('id-ID', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      second: '2-digit',
+                                    })}
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                {(['HADIR', 'IZIN', 'SAKIT'] as const).map(
+                                  (st) => (
+                                    <button
+                                      key={st}
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={async () => {
+                                        setMarkingStudentId(stu.id);
+                                        try {
+                                          await onManualMarkAttendance({
+                                            student: stu,
+                                            dateKey: selectedDateKey,
+                                            status: st,
+                                          });
+                                        } finally {
+                                          setMarkingStudentId(null);
+                                        }
+                                      }}
+                                      className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
+                                        rec?.status === st
+                                          ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {STATUS_BADGE[st].label}
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* STUDENT VIEW: Scan Barcode Only When Session Activated by Admin / Pengajar / Team IT */}
+      {isStudentView && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Scan Barcode Absensi
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Siswa:{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {currentStudent?.name || '-'}
+                  </strong>{' '}
+                  {currentStudent && `(NID ${getStudentNid(currentStudent)})`}
+                </p>
+              </div>
+              {todayStudentRecord && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Sudah Absen ({STATUS_BADGE[todayStudentRecord.status].label})
+                  </span>
+                </span>
+              )}
+            </div>
+
+            {!session.isActive ? (
+              <div className="py-10 px-5 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 space-y-3">
+                <Lock className="w-10 h-10 text-slate-400 mx-auto" />
+                <div>
+                  <p className="text-base font-bold text-slate-800 dark:text-slate-100">
+                    Absensi Barcode Belum Diaktifkan
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto leading-relaxed">
+                    Anda hanya dapat melakukan scan barcode absensi setelah sesi absen diaktifkan oleh <strong>Admin</strong>, <strong>Pengajar</strong>, atau <strong>Team IT</strong>.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-[#0F4C81] dark:text-sky-300 font-semibold">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>{session.sessionTitle} · Aktif</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-mono">
+                    <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>Ganti barcode dalam {countdownText}</span>
+                  </div>
+                </div>
+
+                {scanResultMsg && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs flex items-start gap-2 ${
+                      scanResultMsg.tone === 'success'
+                        ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200'
+                        : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                    }`}
+                  >
+                    {scanResultMsg.tone === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{scanResultMsg.text}</span>
+                  </div>
+                )}
+
+                {cameraError && (
+                  <div className="p-3.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+                    {cameraError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {!cameraActive ? (
+                    <button
+                      type="button"
+                      disabled={scanningSubmit}
+                      onClick={() => void startCameraScanner()}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Buka Kamera Scan Barcode</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors"
+                    >
+                      <CameraOff className="w-4 h-4" />
+                      <span>Tutup Kamera</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={scanningSubmit}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 transition-colors"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Unggah Gambar QR</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadQrImage}
+                    className="hidden"
+                  />
+                </div>
+
+                {cameraActive && (
+                  <div className="relative rounded-xl overflow-hidden border-2 border-[#0F4C81] bg-black aspect-video max-h-80 w-full flex items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                      <div className="w-44 h-44 border-2 border-teal-400/90 rounded-2xl shadow-[0_0_0_9999px_rgba(15,23,42,0.35)]" />
+                    </div>
+                  </div>
+                )}
+                <canvas ref={canvasRef} className="hidden" />
+              </div>
+            )}
+          </div>
+
+          {/* Student Attendance History */}
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Riwayat Absensi Saya
+            </h2>
+            {studentHistoryRecords.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center">
+                Belum ada riwayat absensi tercatat.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto custom-scrollbar">
+                {studentHistoryRecords.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">
+                        {rec.dateKey} ·{' '}
+                        {new Date(rec.checkedInAtIso).toLocaleTimeString(
+                          'id-ID',
+                          {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          }
+                        )}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {rec.method === 'QR_SCAN'
+                          ? 'Scan Barcode 5 Menit'
+                          : 'Dicatat Staf'}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center px-2.5 py-0.5 text-[11px] font-semibold rounded-md border ${
+                        STATUS_BADGE[rec.status].className
+                      }`}
+                    >
+                      {STATUS_BADGE[rec.status].label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen QR Presentation Modal */}
+      {fullscreenQr && session.isActive && qrDataUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4"
+          onClick={() => setFullscreenQr(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-8 max-w-md w-full text-center space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+                Absensi Barcode 5 Menit
+              </span>
+              <button
+                type="button"
+                onClick={() => setFullscreenQr(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {session.sessionTitle}
+            </p>
+            <div className="p-4 bg-white rounded-2xl border border-slate-200 inline-block mx-auto">
+              <img
+                src={qrDataUrl}
+                alt="QR Barcode Absensi Layar Penuh"
+                className="w-72 h-72 object-contain"
+              />
+            </div>
+            <div className="space-y-1">
+              <p className="text-lg font-mono font-bold text-[#0F4C81] dark:text-sky-400">
+                Berganti dalam {countdownText}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Jendela Waktu: {slotWindowText} · Kode {currentSignature.slice(0, 8)}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

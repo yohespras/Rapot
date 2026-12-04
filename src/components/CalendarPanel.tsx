@@ -31,7 +31,8 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
   onRequestConfirm,
   onStatusToast,
 }) => {
-  const canManage = roleView === 'admin' || roleView === 'pengajar';
+  const canManage = roleView === 'team_it' || roleView === 'pengajar';
+  const isReadOnlyAdmin = roleView === 'admin';
   const [events, setEvents] = useState<WorkspaceCalendarEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [needsReauth, setNeedsReauth] = useState(false);
@@ -160,6 +161,12 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
           <span>Muat Ulang Kalender</span>
         </button>
       </div>
+
+      {isReadOnlyAdmin && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          Mode Lihat Saja (Admin): Anda dapat meninjau agenda Google Calendar, sedangkan penambahan atau penghapusan agenda hanya dapat dilakukan oleh Team IT atau Pengajar.
+        </div>
+      )}
 
       {needsReauth && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

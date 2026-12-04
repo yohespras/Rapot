@@ -31,11 +31,24 @@ service cloud.firestore {
       return isVerifiedEmail() && request.auth.token.email == 'bintangcendikia19@gmail.com';
     }
 
-    function isAdmin() {
+    // Team IT: Full Web Super-Controller (replaces former full-write Admin privilege)
+    function isTeamIt() {
       return isVerifiedEmail() && (
         isBootstrapAdmin() ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'team_it' &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
       );
+    }
+
+    // Read-Only Admin: Can view everything & open/toggle Attendance, NO other writes
+    function isReadOnlyAdmin() {
+      return isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
     }
 
     function isTeacher() {
@@ -45,8 +58,50 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
     }
 
-    function isStaff() {
-      return isAdmin() || isTeacher();
+    function isActiveUser() {
+      return isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    // Can read all operational data (Team IT, Read-Only Admin, Pengajar)
+    function canReadOperational() {
+      return isTeamIt() || isReadOnlyAdmin() || isTeacher();
+    }
+
+    // Can mutate operational data (grades, students, registrations, sheets): Team IT & Pengajar only
+    function canMutateOperational() {
+      return isTeamIt() || isTeacher();
+    }
+
+    // Can open & activate/deactivate Attendance barcode: Team IT, Read-Only Admin, Pengajar
+    function canManageAttendance() {
+      return isTeamIt() || isReadOnlyAdmin() || isTeacher();
+    }
+
+    function hasFinanceManage() {
+      return isTeamIt() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+        (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'bendahara' ||
+          (
+            'financeAccess' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.financeAccess == 'manage'
+          )
+        )
+      );
+    }
+
+    function hasFinanceRead() {
+      return hasFinanceManage() || isReadOnlyAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+        'financeAccess' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.financeAccess == 'view'
+      );
     }
 
     function isValidStringArray(arr, maxLen) {
@@ -64,10 +119,11 @@ service cloud.firestore {
 
     function isValidUserAccount(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'linkedStudentIds', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'role', 'linkedStudentIds', 'status', 'claimedInviteCode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'financeAccess', 'linkedStudentIds', 'status', 'claimedInviteCode', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
-        data.role in ['admin', 'pengajar', 'murid', 'orang_tua'] &&
+        data.role in ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'] &&
+        (!('financeAccess' in data) || data.financeAccess in ['none', 'view', 'manage']) &&
         isValidStringArray(data.linkedStudentIds, 10) &&
         data.status in ['active', 'pending', 'disabled'] &&
         (!('claimedInviteCode' in data) || (isValidId(data.claimedInviteCode) && data.claimedInviteCode.size() <= 64)) &&
@@ -165,9 +221,10 @@ service cloud.firestore {
 
     function isValidRoleInvite(data) {
       return data.keys().hasAll(['code', 'role', 'linkedStudentIds', 'label', 'used', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['code', 'role', 'linkedStudentIds', 'label', 'used', 'usedByUid', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'role', 'financeAccess', 'linkedStudentIds', 'label', 'used', 'usedByUid', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.code) &&
-        data.role in ['pengajar', 'murid', 'orang_tua'] &&
+        data.role in ['admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'] &&
+        (!('financeAccess' in data) || data.financeAccess in ['none', 'view', 'manage']) &&
         isValidStringArray(data.linkedStudentIds, 10) &&
         data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
         data.used is bool &&
@@ -294,20 +351,115 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStudentPayment(data) {
+      return data.keys().hasAll([
+          'id', 'invoiceNo', 'studentId', 'studentName', 'nid', 'program', 'category',
+          'title', 'period', 'totalAmount', 'paidAmount', 'remainingAmount', 'status',
+          'dueDate', 'paymentMethod', 'installmentLogs', 'authorizedUids',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'invoiceNo', 'studentId', 'studentName', 'nid', 'program', 'category',
+          'title', 'period', 'totalAmount', 'paidAmount', 'remainingAmount', 'status',
+          'dueDate', 'paidDate', 'paymentMethod', 'paymentNotes', 'installmentLogs',
+          'authorizedUids', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 60 &&
+        isValidId(data.studentId) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.nid is string && data.nid.size() >= 1 && data.nid.size() <= 40 &&
+        data.program in ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN', 'TNI/POLRI'] &&
+        data.category in ['PENDAFTARAN', 'PAKET_BIMBEL', 'SPP_BULANAN', 'SERAGAM_PERLENGKAPAN', 'TRYOUT_SELEKSI', 'LAINNYA'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.period is string && data.period.size() <= 40 &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000 &&
+        data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 1000000000 &&
+        data.remainingAmount is number && data.remainingAmount >= 0 && data.remainingAmount <= data.totalAmount &&
+        data.status in ['BELUM_BAYAR', 'CICILAN', 'LUNAS'] &&
+        data.dueDate is string && data.dueDate.size() <= 40 &&
+        (!('paidDate' in data) || (data.paidDate is string && data.paidDate.size() <= 40)) &&
+        data.paymentMethod in ['TRANSFER_BANK', 'TUNAI', 'QRIS', 'VA'] &&
+        (!('paymentNotes' in data) || (data.paymentNotes is string && data.paymentNotes.size() <= 600)) &&
+        isValidStringArray(data.installmentLogs, 20) &&
+        isValidStringArray(data.authorizedUids, 50) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceSession(data) {
+      return data.keys().hasAll([
+          'id', 'isActive', 'sessionTitle', 'activatedByUid', 'activatedByName',
+          'activatedByRole', 'activatedAtIso', 'secretSalt', 'rotationMinutes',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'isActive', 'sessionTitle', 'activatedByUid', 'activatedByName',
+          'activatedByRole', 'activatedAtIso', 'secretSalt', 'rotationMinutes',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.isActive is bool &&
+        data.sessionTitle is string && data.sessionTitle.size() >= 1 && data.sessionTitle.size() <= 160 &&
+        data.activatedByUid is string && data.activatedByUid.size() >= 1 && data.activatedByUid.size() <= 128 &&
+        data.activatedByName is string && data.activatedByName.size() >= 1 && data.activatedByName.size() <= 120 &&
+        data.activatedByRole in ['team_it', 'admin', 'pengajar'] &&
+        data.activatedAtIso is string && data.activatedAtIso.size() <= 40 &&
+        data.secretSalt is string && data.secretSalt.size() >= 6 && data.secretSalt.size() <= 64 &&
+        data.rotationMinutes is number && data.rotationMinutes >= 1 && data.rotationMinutes <= 60 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll([
+          'id', 'sessionId', 'dateKey', 'studentId', 'studentName', 'nid',
+          'program', 'studentUid', 'status', 'slotIndex', 'tokenUsed',
+          'checkedInAtIso', 'method', 'authorizedUids', 'createdBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'sessionId', 'dateKey', 'studentId', 'studentName', 'nid',
+          'program', 'studentUid', 'status', 'slotIndex', 'tokenUsed',
+          'checkedInAtIso', 'method', 'verifiedByName', 'authorizedUids',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.sessionId) &&
+        data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 20 &&
+        isValidId(data.studentId) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.nid is string && data.nid.size() >= 1 && data.nid.size() <= 40 &&
+        data.program in ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN', 'TNI/POLRI'] &&
+        data.studentUid is string && data.studentUid.size() >= 1 && data.studentUid.size() <= 128 &&
+        data.status in ['HADIR', 'IZIN', 'SAKIT'] &&
+        data.slotIndex is number && data.slotIndex >= 0 &&
+        data.tokenUsed is string && data.tokenUsed.size() >= 1 && data.tokenUsed.size() <= 120 &&
+        data.checkedInAtIso is string && data.checkedInAtIso.size() <= 40 &&
+        data.method in ['QR_SCAN', 'MANUAL'] &&
+        (!('verifiedByName' in data) || (data.verifiedByName is string && data.verifiedByName.size() <= 120)) &&
+        isValidStringArray(data.authorizedUids, 50) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
-    // 1. Admin markers
+    // 1. Admin / Team IT markers
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
+      allow get: if isValidId(uid) && (isTeamIt() || isReadOnlyAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
       allow list: if isBootstrapAdmin();
-      allow create: if isValidId(uid) && isValidAdminMarker(incoming()) && isAdmin() && incoming().createdAt == request.time;
+      allow create: if isValidId(uid) && isValidAdminMarker(incoming()) && isTeamIt() && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+      allow delete: if isValidId(uid) && isTeamIt() && uid != request.auth.uid;
     }
 
     // 2. User accounts (no PII here)
     match /users/{uid} {
-      allow get: if isValidId(uid) && (isAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
+      allow get: if isValidId(uid) && (isTeamIt() || isReadOnlyAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
       allow list: if isBootstrapAdmin() || (isVerifiedEmail() && existing().uid == request.auth.uid);
       allow create: if isValidId(uid) &&
         isVerifiedEmail() &&
@@ -316,11 +468,12 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isTeamIt() ||
           (
             request.auth.uid == uid &&
             incoming().role == 'murid' &&
             incoming().status == 'pending' &&
+            (!('financeAccess' in incoming()) || incoming().financeAccess == 'none') &&
             incoming().linkedStudentIds.size() == 0
           )
         );
@@ -331,7 +484,12 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isTeamIt() ||
+          (
+            isBootstrapAdmin() &&
+            request.auth.uid == uid &&
+            incoming().role == 'team_it'
+          ) ||
           (
             request.auth.uid == uid &&
             existing().status != 'disabled' &&
@@ -341,23 +499,27 @@ service cloud.firestore {
             request.auth.uid == uid &&
             existing().status == 'pending' &&
             'claimedInviteCode' in incoming() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'linkedStudentIds', 'status', 'claimedInviteCode', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'financeAccess', 'linkedStudentIds', 'status', 'claimedInviteCode', 'updatedAt']) &&
             exists(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)) &&
             get(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data.used == false &&
             getAfter(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data.used == true &&
             getAfter(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data.usedByUid == request.auth.uid &&
             incoming().role == get(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data.role &&
+            (
+              (!('financeAccess' in incoming()) && !('financeAccess' in get(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data)) ||
+              ('financeAccess' in incoming() && 'financeAccess' in get(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data && incoming().financeAccess == get(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data.financeAccess)
+            ) &&
             incoming().linkedStudentIds == get(/databases/$(database)/documents/invites/$(incoming().claimedInviteCode)).data.linkedStudentIds &&
             incoming().status == 'active'
           )
         );
-      allow delete: if isValidId(uid) && isAdmin();
+      allow delete: if isValidId(uid) && isTeamIt();
 
       // Isolated PII subcollection (Master Gate checks parent /users/$(uid))
       match /private/{docId} {
         allow get: if isValidId(uid) && isValidId(docId) &&
           exists(/databases/$(database)/documents/users/$(uid)) &&
-          (isAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
+          (isTeamIt() || isReadOnlyAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
         allow list: if isBootstrapAdmin() || (isVerifiedEmail() && existing().uid == request.auth.uid);
         allow create, update: if isValidId(uid) && isValidId(docId) &&
           exists(/databases/$(database)/documents/users/$(uid)) &&
@@ -365,15 +527,16 @@ service cloud.firestore {
           isValidUserPrivateInfo(incoming()) &&
           incoming().uid == uid &&
           incoming().updatedAt == request.time &&
-          (isAdmin() || request.auth.uid == uid);
-        allow delete: if isValidId(uid) && isValidId(docId) && isAdmin();
+          (isTeamIt() || request.auth.uid == uid);
+        allow delete: if isValidId(uid) && isValidId(docId) && isTeamIt();
       }
     }
 
     // 3. Students
     match /students/{studentId} {
       allow get: if isValidId(studentId) && (
-        isStaff() ||
+        canReadOperational() ||
+        hasFinanceRead() ||
         (isVerifiedEmail() && (request.auth.uid in existing().authorizedUids || existing().createdBy == request.auth.uid))
       );
       allow list: if isVerifiedEmail() && (
@@ -382,58 +545,59 @@ service cloud.firestore {
         existing().createdBy == request.auth.uid
       );
       allow create: if isValidId(studentId) &&
-        isStaff() &&
+        canMutateOperational() &&
         isValidStudent(incoming()) &&
         incoming().id == studentId &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(studentId) &&
-        isStaff() &&
+        canMutateOperational() &&
         isValidStudent(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isTeamIt() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nis', 'nid', 'gender', 'program', 'batch', 'authorizedUids', 'updatedAt'])
         );
-      allow delete: if isValidId(studentId) && isAdmin();
+      allow delete: if isValidId(studentId) && isTeamIt();
 
-      // Encrypted Student & Parent PII subcollection (Master Gate checks parent /students/$(studentId))
+      // Encrypted Student & Parent PII subcollection
       match /private/{docId} {
         allow get: if isValidId(studentId) && isValidId(docId) &&
           exists(/databases/$(database)/documents/students/$(studentId)) &&
           (
-            isStaff() ||
+            canReadOperational() ||
             (isVerifiedEmail() && request.auth.uid in get(/databases/$(database)/documents/students/$(studentId)).data.authorizedUids)
           );
         allow list: if isBootstrapAdmin();
         allow create, update: if isValidId(studentId) && isValidId(docId) &&
           exists(/databases/$(database)/documents/students/$(studentId)) &&
-          isStaff() &&
+          canMutateOperational() &&
           isValidStudentPrivatePii(incoming()) &&
           incoming().studentId == studentId &&
           incoming().updatedBy == request.auth.uid &&
           incoming().updatedAt == request.time;
-        allow delete: if isValidId(studentId) && isValidId(docId) && isAdmin();
+        allow delete: if isValidId(studentId) && isValidId(docId) && isTeamIt();
       }
     }
 
     // 4. Periodic Assessments & Report Cards
     match /assessments/{assessmentId} {
       allow get: if isValidId(assessmentId) && (
-        isStaff() ||
+        canReadOperational() ||
         (isVerifiedEmail() && existing().published == true && (request.auth.uid in existing().authorizedUids || existing().createdBy == request.auth.uid))
       );
       allow list: if isVerifiedEmail() && (
         isBootstrapAdmin() ||
         (existing().published == true && request.auth.uid in existing().authorizedUids) ||
+        request.auth.uid in existing().authorizedUids ||
         existing().createdBy == request.auth.uid
       );
       allow create: if isValidId(assessmentId) &&
-        isStaff() &&
+        canMutateOperational() &&
         isValidAssessment(incoming()) &&
         incoming().id == assessmentId &&
         exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
@@ -442,7 +606,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(assessmentId) &&
-        isStaff() &&
+        canMutateOperational() &&
         isValidAssessment(incoming()) &&
         incoming().id == existing().id &&
         incoming().studentId == existing().studentId &&
@@ -451,7 +615,7 @@ service cloud.firestore {
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isTeamIt() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'studentName', 'gender', 'period', 'periodLabel', 'category', 'ranking',
             'lari', 'pullUpOrChinning', 'pushUp', 'sitUp', 'shuttleRun',
@@ -461,15 +625,15 @@ service cloud.firestore {
             'authorizedUids', 'updatedBy', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(assessmentId) && isAdmin();
+      allow delete: if isValidId(assessmentId) && isTeamIt();
     }
 
-    // 5. Role Invites (Admin creates; users can read a specific code to verify)
+    // 5. Role Invites (Team IT creates; Admin can only view; users can claim an unused code)
     match /invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isVerifiedEmail();
       allow list: if isBootstrapAdmin();
       allow create: if isValidId(inviteCode) &&
-        isAdmin() &&
+        isTeamIt() &&
         isValidRoleInvite(incoming()) &&
         incoming().code == inviteCode &&
         incoming().used == false &&
@@ -484,39 +648,43 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isTeamIt() ||
           (
             existing().used == false &&
             incoming().used == true &&
             incoming().usedByUid == request.auth.uid &&
             incoming().role == existing().role &&
+            (
+              (!('financeAccess' in existing()) && !('financeAccess' in incoming())) ||
+              ('financeAccess' in existing() && 'financeAccess' in incoming() && incoming().financeAccess == existing().financeAccess)
+            ) &&
             incoming().linkedStudentIds == existing().linkedStudentIds &&
             incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(inviteCode) && isAdmin();
+      allow delete: if isValidId(inviteCode) && isTeamIt();
     }
 
     // 6. Google Sheets Sync Configs
     match /syncConfigs/{configId} {
-      allow get: if isValidId(configId) && isStaff();
+      allow get: if isValidId(configId) && canReadOperational();
       allow list: if isBootstrapAdmin();
       allow create, update: if isValidId(configId) &&
-        isStaff() &&
+        canMutateOperational() &&
         isValidSyncConfig(incoming()) &&
         incoming().id == configId &&
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time;
-      allow delete: if isValidId(configId) && isAdmin();
+      allow delete: if isValidId(configId) && isTeamIt();
     }
 
-    // 7. Public Site Configuration (Bimbel profile, galleries, registration form config - NO PII)
+    // 7. Public Site Configuration (Team IT only can write; public can read)
     match /siteConfig/{configId} {
       allow get: if isValidId(configId) && configId == 'public';
       allow list: if isBootstrapAdmin();
       allow create, update: if isValidId(configId) &&
         configId == 'public' &&
-        isAdmin() &&
+        isTeamIt() &&
         isValidSiteConfig(incoming()) &&
         incoming().id == configId &&
         incoming().updatedBy == request.auth.uid &&
@@ -524,9 +692,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 8. Student Registrations (Strict PII Dropbox: public create-only, staff-only read/manage)
+    // 8. Student Registrations (Public create-only, Team IT & Pengajar can edit; Read-Only Admin can view only)
     match /registrations/{registrationId} {
-      allow get: if isValidId(registrationId) && isStaff();
+      allow get: if isValidId(registrationId) && canReadOperational();
       allow list: if isVerifiedEmail() && (
         isBootstrapAdmin() ||
         request.auth.uid in existing().authorizedUids
@@ -541,21 +709,21 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(registrationId) &&
-        isStaff() &&
+        canMutateOperational() &&
         isValidRegistration(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isTeamIt() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'nid', 'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(registrationId) && isAdmin();
+      allow delete: if isValidId(registrationId) && isTeamIt();
     }
 
-    // 9. Non-PII Registration Sequence Counter for automatic NID generation
+    // 9. Non-PII Registration Sequence Counter
     match /registrationCounters/{counterId} {
       allow get: if isValidId(counterId) && counterId == 'global';
       allow list: if isBootstrapAdmin();
@@ -563,13 +731,112 @@ service cloud.firestore {
         counterId == 'global' &&
         isValidRegistrationCounter(incoming()) &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || incoming().totalCount == 31 || incoming().totalCount == 1);
+        (isTeamIt() || incoming().totalCount == 31 || incoming().totalCount == 1);
       allow update: if isValidId(counterId) &&
         counterId == 'global' &&
         isValidRegistrationCounter(incoming()) &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || incoming().totalCount == existing().totalCount + 1);
+        (isTeamIt() || incoming().totalCount == existing().totalCount + 1);
       allow delete: if false;
+    }
+
+    // 10. Student Administrative Tuition & Fee Payments (Team IT & Bendahara manage; Read-Only Admin views only)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        hasFinanceRead() ||
+        (isVerifiedEmail() && (request.auth.uid in existing().authorizedUids || existing().createdBy == request.auth.uid))
+      );
+      allow list: if isVerifiedEmail() && (
+        isBootstrapAdmin() ||
+        request.auth.uid in existing().authorizedUids ||
+        existing().createdBy == request.auth.uid
+      );
+      allow create: if isValidId(paymentId) &&
+        hasFinanceManage() &&
+        isValidStudentPayment(incoming()) &&
+        incoming().id == paymentId &&
+        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId) &&
+        hasFinanceManage() &&
+        isValidStudentPayment(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentId == existing().studentId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isTeamIt() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'invoiceNo', 'studentName', 'nid', 'program', 'category', 'title',
+            'period', 'totalAmount', 'paidAmount', 'remainingAmount', 'status',
+            'dueDate', 'paidDate', 'paymentMethod', 'paymentNotes',
+            'installmentLogs', 'authorizedUids', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(paymentId) && hasFinanceManage();
+    }
+
+    // 11. Attendance Sessions (5-Minute Rotating Barcode controlled by Team IT, Read-Only Admin, or Pengajar)
+    match /attendanceSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && sessionId == 'main' && isActiveUser();
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isValidId(sessionId) &&
+        sessionId == 'main' &&
+        canManageAttendance() &&
+        isValidAttendanceSession(incoming()) &&
+        incoming().id == sessionId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 12. Attendance Records (Students can check in ONLY when session isActive == true; Staff can mark/manage)
+    match /attendanceRecords/{recordId} {
+      allow get: if isValidId(recordId) && (
+        canManageAttendance() ||
+        (isVerifiedEmail() && (existing().studentUid == request.auth.uid || request.auth.uid in existing().authorizedUids))
+      );
+      allow list: if isVerifiedEmail() && (
+        isBootstrapAdmin() ||
+        existing().studentUid == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids ||
+        existing().createdBy == request.auth.uid
+      );
+      allow create: if isValidId(recordId) &&
+        isVerifiedEmail() &&
+        isValidAttendanceRecord(incoming()) &&
+        incoming().id == recordId &&
+        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        exists(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          canManageAttendance() ||
+          (
+            isActiveUser() &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'murid' &&
+            incoming().studentUid == request.auth.uid &&
+            incoming().method == 'QR_SCAN' &&
+            incoming().status == 'HADIR' &&
+            get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data.isActive == true
+          )
+        );
+      allow update: if isValidId(recordId) &&
+        canManageAttendance() &&
+        isValidAttendanceRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().studentId == existing().studentId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isTeamIt();
     }
   }
 }

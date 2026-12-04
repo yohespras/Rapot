@@ -34,6 +34,7 @@ interface SiteSettingsPanelProps {
   siteConfig: SiteConfigData;
   onSaveSiteConfig: (nextConfig: SiteConfigData) => Promise<void>;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
+  readOnly?: boolean;
 }
 
 type SettingsTab = 'profil' | 'cabang' | 'jadwal' | 'latihan' | 'alumni';
@@ -51,6 +52,7 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
   siteConfig,
   onSaveSiteConfig,
   onStatusToast,
+  readOnly = false,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('profil');
   const [draft, setDraft] = useState<SiteConfigData>(siteConfig);
@@ -363,26 +365,34 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleResetDefault}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Default</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveAll}
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60 whitespace-nowrap"
-          >
-            <Save className="w-4 h-4" />
-            <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetDefault}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Default</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAll}
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60 whitespace-nowrap"
+            >
+              <Save className="w-4 h-4" />
+              <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {readOnly && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          Mode Lihat Saja (Admin): Anda dapat memeriksa profil bimbel, cabang, jadwal latihan, galeri latihan, dan galeri alumni. Perubahan dan penyimpanan hanya dapat dilakukan oleh Team IT.
+        </div>
+      )}
 
       {/* Sub-navigation Tabs */}
       <div className="flex flex-wrap gap-2">
@@ -429,6 +439,7 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
         })}
       </div>
 
+      <fieldset disabled={readOnly} className="space-y-6 border-0 p-0 m-0 min-w-0">
       {/* Tab 1: Profil & Legalitas Bimbel */}
       {activeTab === 'profil' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1781,6 +1792,7 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
           </div>
         </div>
       )}
+      </fieldset>
     </div>
   );
 };

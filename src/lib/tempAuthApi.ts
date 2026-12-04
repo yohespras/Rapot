@@ -1,0 +1,461 @@
+import type {
+  Assessment,
+  AttendanceRecord,
+  AttendanceSession,
+  FinanceAccessLevel,
+  PaymentMethod,
+  SiteConfigData,
+  Student,
+  StudentPayment,
+  StudentRegistration,
+  StudentSensitivePii,
+  TempAuthStatus,
+  TemporaryAccount,
+  UserRole,
+} from '../types';
+
+export interface TempSessionUser {
+  uid: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  financeAccess: FinanceAccessLevel;
+  linkedStudentIds: string[];
+  status: 'active';
+  expiresAt: string | null;
+}
+
+export interface WorkspaceBootstrapData {
+  students: Student[];
+  piiMap: Record<string, StudentSensitivePii>;
+  assessments: Assessment[];
+  payments: StudentPayment[];
+  registrations: StudentRegistration[];
+  attendanceSession: AttendanceSession | null;
+  attendanceRecords: AttendanceRecord[];
+  siteConfig: SiteConfigData | null;
+}
+
+async function apiJson<T>(
+  url: string,
+  options: RequestInit = {},
+  bearerToken?: string | null
+): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (bearerToken) {
+    headers.set('Authorization', `Bearer ${bearerToken}`);
+  }
+  const res = await fetch(url, { ...options, headers });
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+  }
+  if (!res.ok) {
+    const message =
+      typeof parsed.error === 'string'
+        ? parsed.error
+        : `Permintaan gagal (HTTP ${res.status})`;
+    throw new Error(message);
+  }
+  return parsed as unknown as T;
+}
+
+export async function fetchTempAuthStatus(): Promise<TempAuthStatus> {
+  return apiJson<TempAuthStatus>('/api/temp-auth/status');
+}
+
+export async function bootstrapTempTeamIt(params: {
+  username: string;
+  password: string;
+  displayName: string;
+  durationHours: number | null;
+}): Promise<{ token: string; user: TempSessionUser }> {
+  return apiJson<{ token: string; user: TempSessionUser }>(
+    '/api/temp-auth/bootstrap',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+}
+
+export async function loginWithTempAccount(
+  username: string,
+  password: string
+): Promise<{ token: string; user: TempSessionUser }> {
+  return apiJson<{ token: string; user: TempSessionUser }>(
+    '/api/temp-auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }
+  );
+}
+
+export async function fetchTempSessionMe(
+  bearerToken: string
+): Promise<{ user: TempSessionUser }> {
+  return apiJson<{ user: TempSessionUser }>(
+    '/api/temp-auth/me',
+    { method: 'GET' },
+    bearerToken
+  );
+}
+
+export async function fetchTempAccounts(
+  bearerToken: string
+): Promise<TemporaryAccount[]> {
+  const data = await apiJson<{ accounts: TemporaryAccount[] }>(
+    '/api/temp-accounts',
+    { method: 'GET' },
+    bearerToken
+  );
+  return data.accounts || [];
+}
+
+export async function createTempAccount(
+  bearerToken: string,
+  payload: {
+    username: string;
+    password: string;
+    displayName: string;
+    role: UserRole;
+    financeAccess?: FinanceAccessLevel;
+    linkedStudentIds?: string[];
+    durationHours?: number | null;
+  }
+): Promise<TemporaryAccount> {
+  const data = await apiJson<{ account: TemporaryAccount }>(
+    '/api/temp-accounts',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    bearerToken
+  );
+  return data.account;
+}
+
+export async function createTempStudentPair(
+  bearerToken: string,
+  payload: {
+    studentId: string;
+    studentName: string;
+    studentUsername: string;
+    studentPassword: string;
+    parentUsername: string;
+    parentPassword: string;
+    financeAccess?: FinanceAccessLevel;
+    durationHours?: number | null;
+  }
+): Promise<{
+  studentAccount: TemporaryAccount;
+  parentAccount: TemporaryAccount;
+}> {
+  return apiJson<{
+    studentAccount: TemporaryAccount;
+    parentAccount: TemporaryAccount;
+  }>(
+    '/api/temp-accounts/student-pair',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    bearerToken
+  );
+}
+
+export async function updateTempAccount(
+  bearerToken: string,
+  id: string,
+  patch: {
+    displayName?: string;
+    role?: UserRole;
+    financeAccess?: FinanceAccessLevel;
+    linkedStudentIds?: string[];
+    status?: 'active' | 'disabled';
+    durationHours?: number | null;
+    password?: string;
+  }
+): Promise<TemporaryAccount> {
+  const data = await apiJson<{ account: TemporaryAccount }>(
+    `/api/temp-accounts/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+    bearerToken
+  );
+  return data.account;
+}
+
+export async function deleteTempAccount(
+  bearerToken: string,
+  id: string
+): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/temp-accounts/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    bearerToken
+  );
+}
+
+export async function fetchPublicSiteConfig(): Promise<SiteConfigData | null> {
+  const data = await apiJson<{ siteConfig: SiteConfigData | null }>(
+    '/api/public/site-config'
+  );
+  return data.siteConfig;
+}
+
+export async function submitPublicRegistration(
+  payload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'>
+): Promise<StudentRegistration> {
+  const data = await apiJson<{ registration: StudentRegistration }>(
+    '/api/public/registrations',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.registration;
+}
+
+export async function fetchWorkspaceBootstrap(
+  bearerToken: string
+): Promise<WorkspaceBootstrapData> {
+  return apiJson<WorkspaceBootstrapData>(
+    '/api/workspace/bootstrap',
+    { method: 'GET' },
+    bearerToken
+  );
+}
+
+export async function saveWorkspaceAssessment(
+  bearerToken: string,
+  assessment: Assessment
+): Promise<Assessment> {
+  const data = await apiJson<{ assessment: Assessment }>(
+    `/api/workspace/assessments/${encodeURIComponent(assessment.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(assessment),
+    },
+    bearerToken
+  );
+  return data.assessment;
+}
+
+export async function batchWorkspaceAssessments(
+  bearerToken: string,
+  items: Assessment[]
+): Promise<number> {
+  const data = await apiJson<{ count: number }>(
+    '/api/workspace/assessments/batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    },
+    bearerToken
+  );
+  return data.count;
+}
+
+export async function saveWorkspaceTeacherNote(
+  bearerToken: string,
+  assessmentId: string,
+  teacherNotes: string
+): Promise<Assessment> {
+  const data = await apiJson<{ assessment: Assessment }>(
+    `/api/workspace/assessments/${encodeURIComponent(assessmentId)}/notes`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ teacherNotes }),
+    },
+    bearerToken
+  );
+  return data.assessment;
+}
+
+export async function updateWorkspaceStudentNid(
+  bearerToken: string,
+  studentId: string,
+  nid: string
+): Promise<Student> {
+  const data = await apiJson<{ student: Student }>(
+    `/api/workspace/students/${encodeURIComponent(studentId)}/nid`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ nid }),
+    },
+    bearerToken
+  );
+  return data.student;
+}
+
+export async function saveWorkspacePayment(
+  bearerToken: string,
+  payment: StudentPayment
+): Promise<StudentPayment> {
+  const data = await apiJson<{ payment: StudentPayment }>(
+    `/api/workspace/payments/${encodeURIComponent(payment.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payment),
+    },
+    bearerToken
+  );
+  return data.payment;
+}
+
+export async function recordWorkspaceInstallment(
+  bearerToken: string,
+  paymentId: string,
+  payload: {
+    amount: number;
+    paidDate: string;
+    paymentMethod: PaymentMethod;
+    installmentLog: string;
+  }
+): Promise<StudentPayment> {
+  const data = await apiJson<{ payment: StudentPayment }>(
+    `/api/workspace/payments/${encodeURIComponent(paymentId)}/installment`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    bearerToken
+  );
+  return data.payment;
+}
+
+export async function deleteWorkspacePayment(
+  bearerToken: string,
+  paymentId: string
+): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/workspace/payments/${encodeURIComponent(paymentId)}`,
+    { method: 'DELETE' },
+    bearerToken
+  );
+}
+
+export async function saveWorkspaceSiteConfig(
+  bearerToken: string,
+  siteConfig: SiteConfigData
+): Promise<SiteConfigData> {
+  const data = await apiJson<{ siteConfig: SiteConfigData }>(
+    '/api/workspace/site-config',
+    {
+      method: 'PUT',
+      body: JSON.stringify(siteConfig),
+    },
+    bearerToken
+  );
+  return data.siteConfig;
+}
+
+export async function updateWorkspaceRegistration(
+  bearerToken: string,
+  id: string,
+  updates: Partial<
+    Pick<StudentRegistration, 'status' | 'adminNotes' | 'linkedStudentId' | 'nid'>
+  >
+): Promise<StudentRegistration> {
+  const data = await apiJson<{ registration: StudentRegistration }>(
+    `/api/workspace/registrations/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    },
+    bearerToken
+  );
+  return data.registration;
+}
+
+export async function deleteWorkspaceRegistration(
+  bearerToken: string,
+  id: string
+): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/workspace/registrations/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    bearerToken
+  );
+}
+
+export async function promoteWorkspaceRegistration(
+  bearerToken: string,
+  regId: string,
+  student: Student,
+  pii: StudentSensitivePii
+): Promise<{
+  student: Student;
+  pii: StudentSensitivePii;
+  registration: StudentRegistration;
+}> {
+  return apiJson<{
+    student: Student;
+    pii: StudentSensitivePii;
+    registration: StudentRegistration;
+  }>(
+    `/api/workspace/registrations/${encodeURIComponent(regId)}/promote`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ student, pii }),
+    },
+    bearerToken
+  );
+}
+
+export async function saveWorkspaceAttendanceSession(
+  bearerToken: string,
+  session: AttendanceSession
+): Promise<AttendanceSession> {
+  const data = await apiJson<{ session: AttendanceSession }>(
+    '/api/workspace/attendance/session',
+    {
+      method: 'PUT',
+      body: JSON.stringify(session),
+    },
+    bearerToken
+  );
+  return data.session;
+}
+
+export async function checkInWorkspaceAttendance(
+  bearerToken: string,
+  record: AttendanceRecord
+): Promise<AttendanceRecord> {
+  const data = await apiJson<{ record: AttendanceRecord }>(
+    '/api/workspace/attendance/check-in',
+    {
+      method: 'POST',
+      body: JSON.stringify(record),
+    },
+    bearerToken
+  );
+  return data.record;
+}
+
+export async function manualMarkWorkspaceAttendance(
+  bearerToken: string,
+  record: AttendanceRecord
+): Promise<AttendanceRecord> {
+  const data = await apiJson<{ record: AttendanceRecord }>(
+    '/api/workspace/attendance/manual',
+    {
+      method: 'PUT',
+      body: JSON.stringify(record),
+    },
+    bearerToken
+  );
+  return data.record;
+}

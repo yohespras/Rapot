@@ -28,10 +28,8 @@ import {
   PanelLeftOpen,
 } from 'lucide-react';
 import {
-  auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
-  getAccessToken,
   googleSignIn,
   handleFirestoreError,
   initAuth,
@@ -44,26 +42,37 @@ import {
   generateSecureInviteCode,
   sha256Hex,
 } from './lib/crypto';
-import { SEED_ASSESSMENTS, SEED_STUDENTS } from './data/seedData';
+import { SEED_ASSESSMENTS, SEED_PAYMENTS, SEED_STUDENTS } from './data/seedData';
 import {
   DEFAULT_SITE_CONFIG,
-  DEMO_SAMPLE_REGISTRATIONS,
   mergeSiteConfig,
 } from './data/siteDefaults';
 import {
   Assessment,
   AssessmentCategory,
+  AttendanceRecord,
+  AttendanceSession,
+  AttendanceStatus,
   ConfirmDialogState,
+  FinanceAccessLevel,
+  PaymentMethod,
+  PaymentStatus,
   RoleInvite,
   SiteConfigData,
   Student,
-  StudentPortalOverride,
+  StudentPayment,
   StudentRegistration,
   StudentSensitivePii,
   SyncConfig,
+  TemporaryAccount,
   UserAccount,
   UserRole,
 } from './types';
+import {
+  formatRupiah,
+  getDefaultFinanceAccessForRole,
+  resolveEffectiveFinanceAccess,
+} from './lib/financeAccess';
 import {
   getCompetencyShortLabel,
   isCompetencyCategory,
@@ -72,12 +81,45 @@ import {
 import {
   computeNextRegistrationOrder,
   formatNid,
+  getStudentNid,
   parseRegistrationDate,
   sanitizeNidInput,
 } from './lib/nid';
+import {
+  ATTENDANCE_ROTATION_MINUTES,
+  generateAttendanceSalt,
+  getCurrentSlotIndex,
+  getTodayDateKey,
+} from './lib/attendance';
+import {
+  batchWorkspaceAssessments,
+  bootstrapTempTeamIt,
+  checkInWorkspaceAttendance,
+  createTempAccount,
+  createTempStudentPair,
+  deleteTempAccount,
+  deleteWorkspacePayment,
+  deleteWorkspaceRegistration,
+  fetchPublicSiteConfig,
+  fetchTempAccounts,
+  fetchWorkspaceBootstrap,
+  loginWithTempAccount,
+  manualMarkWorkspaceAttendance,
+  promoteWorkspaceRegistration,
+  recordWorkspaceInstallment,
+  saveWorkspaceAssessment,
+  saveWorkspaceAttendanceSession,
+  saveWorkspacePayment,
+  saveWorkspaceSiteConfig,
+  saveWorkspaceTeacherNote,
+  submitPublicRegistration,
+  TempSessionUser,
+  updateTempAccount,
+  updateWorkspaceRegistration,
+  updateWorkspaceStudentNid,
+} from './lib/tempAuthApi';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { DEMO_ACCOUNTS, LoginScreen } from './components/LoginScreen';
-import { matchUnifiedStudentCredential } from './lib/studentCredentials';
+import { LoginScreen } from './components/LoginScreen';
 import { PublicPortalScreen } from './components/PublicPortalScreen';
 import { isInputNavTab, NavTab, Sidebar } from './components/Sidebar';
 import { OverviewDashboard } from './components/OverviewDashboard';
@@ -89,10 +131,24 @@ import { CalendarPanel } from './components/CalendarPanel';
 import { AccessControlPanel } from './components/AccessControlPanel';
 import { SiteSettingsPanel } from './components/SiteSettingsPanel';
 import { RegistrationsDashboardPanel } from './components/RegistrationsDashboardPanel';
+import { PaymentsPanel } from './components/PaymentsPanel';
+import { AttendancePanel } from './components/AttendancePanel';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const INSTITUTION_CRYPTO_SEED = 'BINTANG-CENDEKIA-2026-SECURE-KEY';
 const SEED_STUDENT_MAP = new Map(SEED_STUDENTS.map((s) => [s.id, s]));
+const DEFAULT_ATTENDANCE_SESSION: AttendanceSession = {
+  id: 'main',
+  isActive: false,
+  sessionTitle: 'Absensi Pembinaan Harian Bintang Cendikia',
+  activatedByUid: 'system',
+  activatedByName: 'System',
+  activatedByRole: 'team_it',
+  activatedAtIso: '',
+  secretSalt: 'BC2026ATTN',
+  rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+  updatedBy: 'system',
+};
 
 function MainApp() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -101,9 +157,11 @@ function MainApp() {
   const [loginError, setLoginError] = useState<string | null>(null);
 
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
-  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [authMode, setAuthMode] = useState<'none' | 'firebase' | 'temp'>('none');
+  const [tempToken, setTempToken] = useState<string | null>(null);
+  const [tempUsername, setTempUsername] = useState('');
+  const [tempAccounts, setTempAccounts] = useState<TemporaryAccount[]>([]);
   const [preAuthView, setPreAuthView] = useState<'profile' | 'register' | 'login'>('profile');
-  const [demoEmail, setDemoEmail] = useState('');
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('bc_theme') === 'dark';
@@ -111,7 +169,7 @@ function MainApp() {
       return false;
     }
   });
-  const [activeRoleView, setActiveRoleView] = useState<UserRole>('admin');
+  const [activeRoleView, setActiveRoleView] = useState<UserRole>('murid');
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [rapotFocusStudentId, setRapotFocusStudentId] = useState<string>('');
   const [rapotFocusSection, setRapotFocusSection] = useState<
@@ -132,38 +190,16 @@ function MainApp() {
   const [registrations, setRegistrations] = useState<StudentRegistration[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [assessments, setAssessments] = useState<Assessment[]>([]);
+  const [payments, setPayments] = useState<StudentPayment[]>([]);
+  const [attendanceSession, setAttendanceSession] = useState<AttendanceSession>(
+    DEFAULT_ATTENDANCE_SESSION
+  );
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [usersList, setUsersList] = useState<UserAccount[]>([]);
   const [invitesList, setInvitesList] = useState<RoleInvite[]>([]);
   const [syncConfig, setSyncConfig] = useState<SyncConfig | null>(null);
   const [piiMap, setPiiMap] = useState<Record<string, StudentSensitivePii>>({});
   const [workspaceConnected, setWorkspaceConnected] = useState(false);
-
-  const [portalOverrides, setPortalOverrides] = useState<
-    Record<string, StudentPortalOverride>
-  >(() => {
-    try {
-      const saved = localStorage.getItem('bc_portal_overrides_v1');
-      return saved ? (JSON.parse(saved) as Record<string, StudentPortalOverride>) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [disabledDemoUserIds, setDisabledDemoUserIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('bc_disabled_demo_users_v1');
-      return saved ? (JSON.parse(saved) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [demoUserNames, setDemoUserNames] = useState<Record<string, string>>(() => {
-    try {
-      const saved = localStorage.getItem('bc_demo_user_names_v1');
-      return saved ? (JSON.parse(saved) as Record<string, string>) : {};
-    } catch {
-      return {};
-    }
-  });
 
   const [toast, setToast] = useState<{
     message: string;
@@ -201,18 +237,35 @@ function MainApp() {
     const unsub = initAuth(
       (user, token) => {
         setFirebaseUser(user);
+        setAuthMode('firebase');
+        setTempToken(null);
+        setTempUsername('');
         setWorkspaceConnected(Boolean(token));
         setAuthReady(true);
       },
       () => {
         setFirebaseUser(null);
-        setUserAccount(null);
         setWorkspaceConnected(false);
+        setAuthMode((prev) => {
+          if (prev === 'temp') return 'temp';
+          setUserAccount(null);
+          return 'none';
+        });
         setAuthReady(true);
       }
     );
 
     const loadPublicConfig = async () => {
+      try {
+        const serverCfg = await fetchPublicSiteConfig();
+        if (serverCfg) {
+          const merged = mergeSiteConfig(serverCfg);
+          setSiteConfig(merged);
+          return;
+        }
+      } catch {
+        // Fallback to Firestore
+      }
       try {
         const snap = await getDoc(doc(db, 'siteConfig', 'public'));
         if (snap.exists()) {
@@ -235,7 +288,7 @@ function MainApp() {
 
   // 2. Bootstrap user account & seed authentic Bintang Cendekia records on first admin login
   useEffect(() => {
-    if (!authReady || !firebaseUser || isDemoMode) return;
+    if (!authReady || !firebaseUser || authMode === 'temp') return;
 
     const bootstrapUser = async () => {
       const uid = firebaseUser.uid;
@@ -248,12 +301,13 @@ function MainApp() {
         const fingerprint = await sha256Hex(`${uid}:${email}`);
 
         if (!snap.exists()) {
-          const initialRole: UserRole = isBootAdmin ? 'admin' : 'murid';
+          const initialRole: UserRole = isBootAdmin ? 'team_it' : 'murid';
           const initialStatus = isBootAdmin ? 'active' : 'pending';
           await setDoc(userRef, {
             uid,
             displayName: firebaseUser.displayName || email.split('@')[0] || 'Pengguna',
             role: initialRole,
+            financeAccess: isBootAdmin ? 'manage' : 'none',
             linkedStudentIds: [],
             status: initialStatus,
             createdAt: serverTimestamp(),
@@ -275,6 +329,15 @@ function MainApp() {
             });
           }
         } else if (isBootAdmin) {
+          const existingAcc = snap.data() as UserAccount;
+          if (existingAcc.role !== 'team_it' || existingAcc.status !== 'active') {
+            await updateDoc(userRef, {
+              role: 'team_it',
+              financeAccess: 'manage',
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            });
+          }
           const adminMarkerRef = doc(db, 'admins', uid);
           const adminMarker = await getDoc(adminMarkerRef);
           if (!adminMarker.exists()) {
@@ -292,8 +355,26 @@ function MainApp() {
           setUserAccount(acc);
           setActiveRoleView(acc.role);
 
-          // If admin, ensure authentic Bintang Cendekia seed data is present
-          if (acc.role === 'admin' && acc.status === 'active') {
+          // If Team IT, ensure authentic Bintang Cendekia seed data & attendance session exist
+          if (acc.role === 'team_it' && acc.status === 'active') {
+            const sessRef = doc(db, 'attendanceSessions', 'main');
+            const sessSnap = await getDoc(sessRef);
+            if (!sessSnap.exists()) {
+              await setDoc(sessRef, {
+                id: 'main',
+                isActive: false,
+                sessionTitle: 'Absensi Pembinaan Harian Bintang Cendikia',
+                activatedByUid: uid,
+                activatedByName: (acc.displayName || 'Team IT').slice(0, 120),
+                activatedByRole: 'team_it',
+                activatedAtIso: '',
+                secretSalt: generateAttendanceSalt(),
+                rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+                updatedBy: uid,
+                updatedAt: serverTimestamp(),
+              });
+            }
+
             const existingStudents = await getDocs(
               query(collection(db, 'students'))
             );
@@ -346,6 +427,20 @@ function MainApp() {
                 });
               }
 
+              for (const pay of SEED_PAYMENTS) {
+                const { paidDate, paymentNotes, ...restPay } = pay;
+                batch.set(doc(db, 'payments', pay.id), {
+                  ...restPay,
+                  ...(paidDate ? { paidDate } : {}),
+                  ...(paymentNotes ? { paymentNotes } : {}),
+                  authorizedUids: [uid],
+                  createdBy: uid,
+                  updatedBy: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+
               batch.set(doc(db, 'registrationCounters', 'global'), {
                 totalCount: SEED_STUDENTS.length,
                 updatedAt: serverTimestamp(),
@@ -360,6 +455,26 @@ function MainApp() {
                   totalCount: Math.max(SEED_STUDENTS.length, existingStudents.size),
                   updatedAt: serverTimestamp(),
                 });
+              }
+              const existingPayments = await getDocs(
+                query(collection(db, 'payments'))
+              );
+              if (existingPayments.empty) {
+                const payBatch = writeBatch(db);
+                for (const pay of SEED_PAYMENTS) {
+                  const { paidDate, paymentNotes, ...restPay } = pay;
+                  payBatch.set(doc(db, 'payments', pay.id), {
+                    ...restPay,
+                    ...(paidDate ? { paidDate } : {}),
+                    ...(paymentNotes ? { paymentNotes } : {}),
+                    authorizedUids: [uid],
+                    createdBy: uid,
+                    updatedBy: uid,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+                await payBatch.commit();
               }
             }
           }
@@ -376,7 +491,7 @@ function MainApp() {
   useEffect(() => {
     if (
       !authReady ||
-      isDemoMode ||
+      authMode === 'temp' ||
       !firebaseUser ||
       !userAccount ||
       userAccount.status !== 'active'
@@ -385,18 +500,38 @@ function MainApp() {
     }
 
     const uid = firebaseUser.uid;
-    const isAdmin = userAccount.role === 'admin';
+    const isBootOwner = firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL;
+    const isTeamIt = userAccount.role === 'team_it';
+    const isViewAdmin = userAccount.role === 'admin';
+    const isStaffOperational =
+      isTeamIt || isViewAdmin || userAccount.role === 'pengajar';
 
-    const studentsQuery = isAdmin
+    const userFinanceLevel =
+      isTeamIt
+        ? 'manage'
+        : isViewAdmin
+        ? 'view'
+        : userAccount.role === 'bendahara'
+        ? userAccount.financeAccess || 'manage'
+        : userAccount.financeAccess ??
+          getDefaultFinanceAccessForRole(userAccount.role);
+    const canReadPayments =
+      isTeamIt ||
+      isViewAdmin ||
+      userAccount.role === 'bendahara' ||
+      userFinanceLevel === 'view' ||
+      userFinanceLevel === 'manage';
+
+    const studentsQuery = isBootOwner
       ? collection(db, 'students')
       : query(
           collection(db, 'students'),
           where('authorizedUids', 'array-contains', uid)
         );
 
-    const assessmentsQuery = isAdmin
+    const assessmentsQuery = isBootOwner
       ? collection(db, 'assessments')
-      : userAccount.role === 'pengajar'
+      : isStaffOperational
       ? query(
           collection(db, 'assessments'),
           where('authorizedUids', 'array-contains', uid)
@@ -404,6 +539,25 @@ function MainApp() {
       : query(
           collection(db, 'assessments'),
           where('published', '==', true),
+          where('authorizedUids', 'array-contains', uid)
+        );
+
+    const paymentsQuery = isBootOwner
+      ? collection(db, 'payments')
+      : query(
+          collection(db, 'payments'),
+          where('authorizedUids', 'array-contains', uid)
+        );
+
+    const attendanceRecordsQuery = isBootOwner
+      ? collection(db, 'attendanceRecords')
+      : userAccount.role === 'murid'
+      ? query(
+          collection(db, 'attendanceRecords'),
+          where('studentUid', '==', uid)
+        )
+      : query(
+          collection(db, 'attendanceRecords'),
           where('authorizedUids', 'array-contains', uid)
         );
 
@@ -476,6 +630,54 @@ function MainApp() {
     let unsubSync = () => {};
     let unsubSiteConfig = () => {};
     let unsubRegistrations = () => {};
+    let unsubPayments = () => {};
+    let unsubAttendanceSession = () => {};
+    let unsubAttendanceRecords = () => {};
+
+    if (canReadPayments) {
+      unsubPayments = onSnapshot(
+        paymentsQuery,
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as StudentPayment)
+            .sort((a, b) => b.invoiceNo.localeCompare(a.invoiceNo));
+          setPayments(list);
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
+      );
+    } else {
+      setPayments([]);
+    }
+
+    unsubAttendanceSession = onSnapshot(
+      doc(db, 'attendanceSessions', 'main'),
+      (snap) => {
+        if (snap.exists()) {
+          setAttendanceSession(snap.data() as AttendanceSession);
+        } else {
+          setAttendanceSession(DEFAULT_ATTENDANCE_SESSION);
+        }
+      },
+      () => {
+        setAttendanceSession(DEFAULT_ATTENDANCE_SESSION);
+      }
+    );
+
+    if (isStaffOperational || userAccount.role === 'murid') {
+      unsubAttendanceRecords = onSnapshot(
+        attendanceRecordsQuery,
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as AttendanceRecord)
+            .sort((a, b) => b.checkedInAtIso.localeCompare(a.checkedInAtIso));
+          setAttendanceRecords(list);
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.LIST, 'attendanceRecords')
+      );
+    } else {
+      setAttendanceRecords([]);
+    }
 
     unsubSiteConfig = onSnapshot(
       doc(db, 'siteConfig', 'public'),
@@ -499,6 +701,7 @@ function MainApp() {
               prev &&
               prev.status === latestAcc.status &&
               prev.role === latestAcc.role &&
+              prev.financeAccess === latestAcc.financeAccess &&
               prev.displayName === latestAcc.displayName &&
               prev.linkedStudentIds.join(',') === latestAcc.linkedStudentIds.join(',')
             ) {
@@ -506,6 +709,9 @@ function MainApp() {
             }
             return latestAcc;
           });
+          if (latestAcc.role !== 'team_it') {
+            setActiveRoleView(latestAcc.role);
+          }
         }
       },
       () => {
@@ -513,7 +719,17 @@ function MainApp() {
       }
     );
 
-    if (isAdmin) {
+    if (isTeamIt || isViewAdmin) {
+      void firebaseUser
+        .getIdToken()
+        .then((idTok) => fetchTempAccounts(idTok))
+        .then((accs) => setTempAccounts(accs))
+        .catch(() => setTempAccounts([]));
+    } else {
+      setTempAccounts([]);
+    }
+
+    if (isBootOwner) {
       unsubUsers = onSnapshot(
         collection(db, 'users'),
         (snap) => setUsersList(snap.docs.map((d) => d.data() as UserAccount)),
@@ -525,9 +741,12 @@ function MainApp() {
         (snap) => setInvitesList(snap.docs.map((d) => d.data() as RoleInvite)),
         (error) => handleFirestoreError(error, OperationType.LIST, 'invites')
       );
+    } else {
+      setUsersList([userAccount]);
+      setInvitesList([]);
     }
 
-    if (isAdmin || userAccount.role === 'pengajar') {
+    if (isStaffOperational) {
       unsubSync = onSnapshot(
         doc(db, 'syncConfigs', 'main'),
         (snap) => {
@@ -537,8 +756,7 @@ function MainApp() {
           handleFirestoreError(error, OperationType.GET, 'syncConfigs/main')
       );
 
-      const isBootAdmin = firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL;
-      const regsQuery = isBootAdmin
+      const regsQuery = isBootOwner
         ? collection(db, 'registrations')
         : query(
             collection(db, 'registrations'),
@@ -566,162 +784,82 @@ function MainApp() {
       unsubSiteConfig();
       unsubSelfUser();
       unsubRegistrations();
+      unsubPayments();
+      unsubAttendanceSession();
+      unsubAttendanceRecords();
     };
   }, [authReady, firebaseUser, userAccount]);
 
-  const handleDemoLogin = async (username: string, password: string) => {
-    setLoginError(null);
-    const presetMatch = DEMO_ACCOUNTS.find(
-      (acc) =>
-        acc.username.toLowerCase() === username.trim().toLowerCase() &&
-        acc.password === password
-    );
-
-    const unifiedMatch = !presetMatch
-      ? matchUnifiedStudentCredential(
-          username,
-          password,
-          SEED_STUDENTS,
-          portalOverrides
-        )
-      : null;
-
-    if (!presetMatch && !unifiedMatch) {
-      throw new Error(
-        'Username atau password demo salah. Pilih Admin, Pengajar, atau klik nama murid di tab Murid & Ortu.'
-      );
+  const hydrateTempSession = async (
+    token: string,
+    user: TempSessionUser,
+    toastLabel: string
+  ) => {
+    const boot = await fetchWorkspaceBootstrap(token);
+    let tempList: TemporaryAccount[] = [];
+    if (user.role === 'team_it' || user.role === 'admin') {
+      try {
+        tempList = await fetchTempAccounts(token);
+      } catch {
+        tempList = [];
+      }
     }
 
-    if (presetMatch && disabledDemoUserIds.includes(`demo-${presetMatch.username}`)) {
-      throw new Error(
-        `Akun ${presetMatch.roleLabel} ini sedang dinonaktifkan oleh Admin.`
-      );
-    }
-
-    if (unifiedMatch && !unifiedMatch.enabled) {
-      throw new Error(
-        `Akun ${
-          unifiedMatch.role === 'orang_tua' ? 'Orang Tua' : 'Murid'
-        } untuk ${unifiedMatch.credential.studentName} sedang dinonaktifkan oleh Admin.`
-      );
-    }
-
-    const activeAccountConfig = presetMatch
-      ? {
-          uid: `demo-${presetMatch.username}`,
-          role: presetMatch.role,
-          displayName:
-            demoUserNames[`demo-${presetMatch.username}`] ||
-            presetMatch.displayName,
-          email: presetMatch.email,
-          linkedStudentIds: presetMatch.linkedStudentIds,
-          roleLabel: presetMatch.roleLabel,
-        }
-      : (() => {
-          const stu = SEED_STUDENTS.find(
-            (s) => s.id === unifiedMatch!.credential.studentId
-          );
-          const isOrtu = unifiedMatch!.role === 'orang_tua';
-          return {
-            uid: `demo-${unifiedMatch!.role}-${unifiedMatch!.credential.studentId}`,
-            role: unifiedMatch!.role,
-            displayName: isOrtu
-              ? `${stu?.parentName || 'Wali Murid'} (Wali ${unifiedMatch!.credential.studentName})`
-              : unifiedMatch!.credential.studentName,
-            email: isOrtu
-              ? `${unifiedMatch!.credential.parentUsername}@bintangcendekia.id`
-              : `${unifiedMatch!.credential.studentUsername}@bintangcendekia.id`,
-            linkedStudentIds: [unifiedMatch!.credential.studentId],
-            roleLabel: isOrtu
-              ? `Orang Tua (${unifiedMatch!.credential.studentName})`
-              : `Murid (${unifiedMatch!.credential.studentName})`,
-          };
-        })();
-
-    const demoUid = activeAccountConfig.uid;
-    const demoStudents: Student[] = SEED_STUDENTS.map((s) => ({
-      id: s.id,
-      name: s.name,
-      nis: s.nis,
-      nid: s.nid,
-      registrationOrder: s.registrationOrder,
-      registeredAtIso: s.registeredAtIso,
-      gender: s.gender,
-      program: s.program,
-      batch: s.batch,
-      authorizedUids: [demoUid],
-      createdBy: 'demo-admin',
-    }));
-
-    const demoAssessments: Assessment[] = SEED_ASSESSMENTS.map((a) => ({
-      ...a,
-      authorizedUids: [demoUid],
-      createdBy: 'demo-admin',
-      updatedBy: 'demo-admin',
-    }));
-
-    const demoPii: Record<string, StudentSensitivePii> = {};
-    SEED_STUDENTS.forEach((s) => {
-      demoPii[s.id] = {
-        parentName: s.parentName,
-        parentPhone: s.parentPhone,
-        address: 'Indonesia',
-        targetAcademy: s.targetAcademy,
-      };
-    });
-
-    const demoUsers: UserAccount[] = DEMO_ACCOUNTS.map((d) => {
-      const id = `demo-${d.username}`;
-      return {
-        uid: id,
-        displayName: demoUserNames[id] || d.displayName,
-        role: d.role,
-        linkedStudentIds: d.linkedStudentIds,
-        status: disabledDemoUserIds.includes(id) ? 'disabled' : 'active',
-      };
-    });
-
-    setIsDemoMode(true);
-    setPreAuthView('profile');
+    setTempToken(token);
+    setAuthMode('temp');
     setFirebaseUser(null);
     setWorkspaceConnected(false);
-    setDemoEmail(activeAccountConfig.email);
+    setTempUsername(`@${user.username}`);
+    setPreAuthView('profile');
     setUserAccount({
-      uid: demoUid,
-      displayName: activeAccountConfig.displayName,
-      role: activeAccountConfig.role,
-      linkedStudentIds: activeAccountConfig.linkedStudentIds,
+      uid: user.uid,
+      displayName: user.displayName,
+      role: user.role,
+      financeAccess: user.financeAccess,
+      linkedStudentIds: user.linkedStudentIds,
       status: 'active',
     });
-    setActiveRoleView(activeAccountConfig.role);
+    setActiveRoleView(user.role);
     setActiveTab('overview');
-    setStudents(demoStudents);
-    setAssessments(demoAssessments);
-    setPiiMap(demoPii);
-    setUsersList(demoUsers);
-    setInvitesList([]);
-    try {
-      const savedRegs = localStorage.getItem('bc_demo_registrations_v1');
-      if (savedRegs) {
-        const parsed = JSON.parse(savedRegs) as StudentRegistration[];
-        const sampleById = new Map(
-          DEMO_SAMPLE_REGISTRATIONS.map((sample) => [sample.id, sample])
-        );
-        const hydrated = parsed.map((reg) => {
-          const sample = sampleById.get(reg.id);
-          if (sample && !reg.photoDataUrl && sample.photoDataUrl) {
-            return { ...reg, photoDataUrl: sample.photoDataUrl };
-          }
-          return reg;
-        });
-        setRegistrations(hydrated);
-      } else {
-        setRegistrations(DEMO_SAMPLE_REGISTRATIONS);
-      }
-    } catch {
-      setRegistrations(DEMO_SAMPLE_REGISTRATIONS);
+    setStudents(boot.students);
+    setPiiMap(boot.piiMap);
+    setAssessments(boot.assessments);
+    setPayments(boot.payments);
+    setRegistrations(boot.registrations);
+    setAttendanceSession(boot.attendanceSession || DEFAULT_ATTENDANCE_SESSION);
+    setAttendanceRecords(boot.attendanceRecords);
+    if (boot.siteConfig) {
+      setSiteConfig(mergeSiteConfig(boot.siteConfig));
     }
-    showToast(`Masuk Mode Demo sebagai ${activeAccountConfig.roleLabel}.`, 'success');
+    setTempAccounts(tempList);
+    setUsersList([]);
+    setInvitesList([]);
+    showToast(toastLabel, 'success');
+  };
+
+  const handleTempLogin = async (username: string, password: string) => {
+    setLoginError(null);
+    const { token, user } = await loginWithTempAccount(username, password);
+    await hydrateTempSession(
+      token,
+      user,
+      `Masuk akun sementara sebagai ${user.displayName}.`
+    );
+  };
+
+  const handleTempBootstrap = async (params: {
+    username: string;
+    password: string;
+    displayName: string;
+    durationHours: number | null;
+  }) => {
+    setLoginError(null);
+    const { token, user } = await bootstrapTempTeamIt(params);
+    await hydrateTempSession(
+      token,
+      user,
+      `Akun sementara Team IT (@${user.username}) berhasil diaktifkan.`
+    );
   };
 
   const handleGoogleLogin = async () => {
@@ -730,9 +868,10 @@ function MainApp() {
     try {
       const res = await googleSignIn();
       if (res) {
-        setIsDemoMode(false);
+        setAuthMode('firebase');
+        setTempToken(null);
+        setTempUsername('');
         setPreAuthView('profile');
-        setDemoEmail('');
         setFirebaseUser(res.user);
         setWorkspaceConnected(true);
       }
@@ -748,17 +887,24 @@ function MainApp() {
   };
 
   const handleLogout = async () => {
-    if (!isDemoMode) {
+    if (authMode === 'firebase' || firebaseUser) {
       await logout();
     }
-    setIsDemoMode(false);
+    setAuthMode('none');
+    setTempToken(null);
+    setTempUsername('');
+    setTempAccounts([]);
     setPreAuthView('profile');
-    setDemoEmail('');
     setFirebaseUser(null);
     setUserAccount(null);
+    setActiveRoleView('murid');
+    setActiveTab('overview');
     setWorkspaceConnected(false);
     setStudents([]);
     setAssessments([]);
+    setPayments([]);
+    setAttendanceSession(DEFAULT_ATTENDANCE_SESSION);
+    setAttendanceRecords([]);
     setRegistrations([]);
     setUsersList([]);
     setInvitesList([]);
@@ -786,6 +932,7 @@ function MainApp() {
     });
     batch.update(doc(db, 'users', firebaseUser.uid), {
       role: invite.role,
+      ...(invite.financeAccess ? { financeAccess: invite.financeAccess } : {}),
       linkedStudentIds: invite.linkedStudentIds,
       status: 'active',
       claimedInviteCode: cleanCode,
@@ -803,13 +950,10 @@ function MainApp() {
 
   const handleSaveTeacherNote = async (assessmentId: string, notes: string) => {
     const trimmed = notes.slice(0, 1500);
-    if (isDemoMode) {
+    if (authMode === 'temp' && tempToken) {
+      const updated = await saveWorkspaceTeacherNote(tempToken, assessmentId, trimmed);
       setAssessments((prev) =>
-        prev.map((a) =>
-          a.id === assessmentId
-            ? { ...a, teacherNotes: trimmed, updatedBy: userAccount?.uid || 'demo' }
-            : a
-        )
+        prev.map((a) => (a.id === assessmentId ? updated : a))
       );
       showToast('Catatan pembina berhasil disimpan.', 'success');
       return;
@@ -837,21 +981,20 @@ function MainApp() {
       'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
     >
   ) => {
-    if (isDemoMode) {
-      const demoUid = userAccount?.uid || 'demo-admin';
+    if (authMode === 'temp' && tempToken) {
+      const actorUid = userAccount?.uid || 'temp-staff';
+      const nextItem: Assessment = {
+        ...payload,
+        authorizedUids: [actorUid],
+        createdBy: actorUid,
+        updatedBy: actorUid,
+      };
+      const saved = await saveWorkspaceAssessment(tempToken, nextItem);
       setAssessments((prev) => {
         const exists = prev.some((a) => a.id === payload.id);
-        const nextItem: Assessment = {
-          ...payload,
-          authorizedUids: [demoUid],
-          createdBy: demoUid,
-          updatedBy: demoUid,
-        };
         const updatedList = exists
-          ? prev.map((a) => (a.id === payload.id ? nextItem : a))
-          : [nextItem, ...prev];
-
-        // Recalculate rankings within the same period, category, and gender
+          ? prev.map((a) => (a.id === payload.id ? saved : a))
+          : [saved, ...prev];
         const groupSorted = updatedList
           .filter(
             (a) =>
@@ -861,18 +1004,13 @@ function MainApp() {
                 a.gender === payload.gender)
           )
           .sort((a, b) => b.totalNilai - a.totalNilai);
-
         const rankMap = new Map<string, number>();
         groupSorted.forEach((item, idx) => rankMap.set(item.id, idx + 1));
-
         return updatedList.map((a) =>
           rankMap.has(a.id) ? { ...a, ranking: rankMap.get(a.id)! } : a
         );
       });
-      showToast(
-        'Nilai demo berhasil disimpan. Grafik, ranking & PDF telah diperbarui.',
-        'success'
-      );
+      showToast('Data nilai berhasil disimpan.', 'success');
       return;
     }
 
@@ -957,28 +1095,29 @@ function MainApp() {
       );
     };
 
-    if (isDemoMode) {
-      const demoUid = userAccount?.uid || 'demo-admin';
-      setAssessments((prev) => {
-        const payloadMap = new Map(
-          sanitizedPayloads.map((p) => [
-            p.id,
-            {
-              ...p,
-              authorizedUids: [demoUid],
-              createdBy: demoUid,
-              updatedBy: demoUid,
-            } as Assessment,
-          ])
-        );
-        const merged = [
-          ...prev.filter((a) => !payloadMap.has(a.id)),
-          ...Array.from(payloadMap.values()),
-        ];
-        return computeRankings(merged);
-      });
+    if (authMode === 'temp' && tempToken) {
+      const actorUid = userAccount?.uid || 'temp-staff';
+      const payloadMap = new Map(
+        sanitizedPayloads.map((p) => [
+          p.id,
+          {
+            ...p,
+            authorizedUids: [actorUid],
+            createdBy: actorUid,
+            updatedBy: actorUid,
+          } as Assessment,
+        ])
+      );
+      const merged = [
+        ...assessments.filter((a) => !payloadMap.has(a.id)),
+        ...Array.from(payloadMap.values()),
+      ];
+      const rankedAll = computeRankings(merged);
+      const rankedToSave = rankedAll.filter((a) => payloadMap.has(a.id));
+      await batchWorkspaceAssessments(tempToken, rankedToSave);
+      setAssessments(rankedAll);
       showToast(
-        `${sanitizedPayloads.length} data nilai berhasil diimpor dari Excel/PDF. Grafik, ranking & PDF telah diperbarui.`,
+        `${sanitizedPayloads.length} data nilai berhasil diimpor & disimpan.`,
         'success'
       );
       return;
@@ -1052,9 +1191,10 @@ function MainApp() {
     targetCategory: AssessmentCategory,
     kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
   ) => {
-    const actorUid = isDemoMode
-      ? userAccount?.uid || 'demo-admin'
-      : firebaseUser?.uid;
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || 'temp-staff'
+        : firebaseUser?.uid;
     if (!actorUid) return;
 
     const randInt = (min: number, max: number) =>
@@ -1208,7 +1348,8 @@ function MainApp() {
           : 'Kesamaptaan TNI/POLRI'
         : getCompetencyShortLabel(targetCategory);
 
-    if (isDemoMode) {
+    if (authMode === 'temp' && tempToken) {
+      await batchWorkspaceAssessments(tempToken, generated);
       const generatedIds = new Set(generated.map((g) => g.id));
       setAssessments((prev) => [
         ...prev.filter((a) => !generatedIds.has(a.id)),
@@ -1349,33 +1490,108 @@ function MainApp() {
     }
   };
 
+  const getActiveBearerToken = async (): Promise<string> => {
+    if (authMode === 'temp' && tempToken) {
+      return tempToken;
+    }
+    if (firebaseUser) {
+      return firebaseUser.getIdToken();
+    }
+    throw new Error('Belum terautentikasi');
+  };
+
+  const handleCreateTempAccount = async (payload: {
+    username: string;
+    password: string;
+    displayName: string;
+    role: UserRole;
+    financeAccess: FinanceAccessLevel;
+    linkedStudentIds: string[];
+    durationHours: number | null;
+  }): Promise<TemporaryAccount> => {
+    const token = await getActiveBearerToken();
+    const created = await createTempAccount(token, payload);
+    setTempAccounts((prev) => [created, ...prev]);
+    showToast(
+      `Akun sementara @${created.username} berhasil dibuat.`,
+      'success'
+    );
+    return created;
+  };
+
+  const handleCreateTempStudentPair = async (payload: {
+    studentId: string;
+    studentName: string;
+    studentUsername: string;
+    studentPassword: string;
+    parentUsername: string;
+    parentPassword: string;
+    financeAccess: FinanceAccessLevel;
+    durationHours: number | null;
+  }) => {
+    const token = await getActiveBearerToken();
+    const res = await createTempStudentPair(token, payload);
+    const refreshed = await fetchTempAccounts(token);
+    setTempAccounts(refreshed);
+    showToast(
+      `Paket akun sementara ${payload.studentName} berhasil dibuat.`,
+      'success'
+    );
+    return res;
+  };
+
+  const handleUpdateTempAccount = async (
+    id: string,
+    patch: {
+      displayName?: string;
+      role?: UserRole;
+      financeAccess?: FinanceAccessLevel;
+      linkedStudentIds?: string[];
+      status?: 'active' | 'disabled';
+      durationHours?: number | null;
+      password?: string;
+    }
+  ): Promise<TemporaryAccount> => {
+    const token = await getActiveBearerToken();
+    const updated = await updateTempAccount(token, id, patch);
+    setTempAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
+    return updated;
+  };
+
+  const handleDeleteTempAccount = async (id: string): Promise<void> => {
+    const token = await getActiveBearerToken();
+    await deleteTempAccount(token, id);
+    setTempAccounts((prev) => prev.filter((a) => a.id !== id));
+  };
+
   const handleCreateInvite = async (
-    role: Exclude<UserRole, 'admin'>,
+    role: Exclude<UserRole, 'team_it'>,
     label: string,
-    linkedStudentIds: string[]
+    linkedStudentIds: string[],
+    financeAccess?: FinanceAccessLevel
   ): Promise<RoleInvite> => {
     const prefix =
-      role === 'pengajar' ? 'GURU' : role === 'orang_tua' ? 'ORTU' : 'MURID';
+      role === 'admin'
+        ? 'ADM'
+        : role === 'bendahara'
+        ? 'BEND'
+        : role === 'pengajar'
+        ? 'GURU'
+        : role === 'orang_tua'
+        ? 'ORTU'
+        : 'MURID';
     const code = generateSecureInviteCode(prefix);
 
-    if (isDemoMode) {
-      const demoInvite: RoleInvite = {
-        code,
-        role,
-        linkedStudentIds,
-        label,
-        used: false,
-        createdBy: userAccount?.uid || 'demo-admin',
-      };
-      setInvitesList((prev) => [demoInvite, ...prev]);
-      return demoInvite;
+    if (!firebaseUser) {
+      throw new Error(
+        'Pembuatan Kode Undangan Google memerlukan login Google Team IT.'
+      );
     }
-
-    if (!firebaseUser) throw new Error('Belum terautentikasi');
 
     const invite: RoleInvite = {
       code,
       role,
+      ...(financeAccess ? { financeAccess } : {}),
       linkedStudentIds,
       label,
       used: false,
@@ -1399,30 +1615,35 @@ function MainApp() {
     role: UserRole,
     linkedStudentIds: string[]
   ) => {
-    if (isDemoMode) {
-      setUsersList((prev) =>
-        prev.map((u) =>
-          u.uid === uid ? { ...u, role, linkedStudentIds, status: 'active' } : u
-        )
-      );
-      showToast('Hak akses peran pengguna demo diperbarui.', 'success');
-      return;
-    }
+    if (!firebaseUser) return;
+
+    const targetUser = usersList.find((u) => u.uid === uid);
+    const effectiveFinance =
+      role === 'team_it' || role === 'bendahara'
+        ? 'manage'
+        : role === 'admin'
+        ? 'view'
+        : targetUser?.financeAccess ?? getDefaultFinanceAccessForRole(role);
 
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', uid), {
         role,
         linkedStudentIds,
+        financeAccess: effectiveFinance,
         status: 'active',
         updatedAt: serverTimestamp(),
       });
 
-      // Grant authorizedUids read access on linked students (or all students for pengajar)
-      const targetStudentIds =
-        role === 'pengajar' || role === 'admin'
-          ? students.map((s) => s.id)
-          : linkedStudentIds;
+      const isStaffRole =
+        role === 'team_it' ||
+        role === 'admin' ||
+        role === 'pengajar' ||
+        role === 'bendahara';
+
+      const targetStudentIds = isStaffRole
+        ? students.map((s) => s.id)
+        : linkedStudentIds;
 
       for (const sid of targetStudentIds) {
         batch.update(doc(db, 'students', sid), {
@@ -1430,10 +1651,41 @@ function MainApp() {
           updatedAt: serverTimestamp(),
         });
       }
-      for (const ass of assessments) {
-        if (targetStudentIds.includes(ass.studentId)) {
-          batch.update(doc(db, 'assessments', ass.id), {
+      if (role !== 'bendahara') {
+        for (const ass of assessments) {
+          if (targetStudentIds.includes(ass.studentId)) {
+            batch.update(doc(db, 'assessments', ass.id), {
+              authorizedUids: arrayUnion(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+      if (role === 'team_it' || role === 'admin' || role === 'pengajar') {
+        for (const reg of registrations) {
+          batch.update(doc(db, 'registrations', reg.id), {
             authorizedUids: arrayUnion(uid),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const att of attendanceRecords) {
+          batch.update(doc(db, 'attendanceRecords', att.id), {
+            authorizedUids: arrayUnion(uid),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      for (const pay of payments) {
+        const shouldAccessPayment =
+          effectiveFinance !== 'none' && targetStudentIds.includes(pay.studentId);
+        if (shouldAccessPayment) {
+          batch.update(doc(db, 'payments', pay.id), {
+            authorizedUids: arrayUnion(uid),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (pay.authorizedUids.includes(uid)) {
+          batch.update(doc(db, 'payments', pay.id), {
+            authorizedUids: arrayRemove(uid),
             updatedAt: serverTimestamp(),
           });
         }
@@ -1446,32 +1698,63 @@ function MainApp() {
     }
   };
 
-  const handleSavePortalOverride = (
-    studentId: string,
-    override: StudentPortalOverride
+  const handleUpdateUserFinanceAccess = async (
+    uid: string,
+    financeAccess: FinanceAccessLevel
   ) => {
-    setPortalOverrides((prev) => {
-      const next = { ...prev, [studentId]: override };
-      try {
-        localStorage.setItem('bc_portal_overrides_v1', JSON.stringify(next));
-      } catch {
-        // Ignore storage quota warning
-      }
-      return next;
-    });
-  };
+    const targetUser = usersList.find((u) => u.uid === uid);
+    if (targetUser?.role === 'team_it') {
+      showToast('Team IT selalu memiliki kontrol penuh modul biaya.', 'error');
+      return;
+    }
 
-  const handleResetPortalOverride = (studentId: string) => {
-    setPortalOverrides((prev) => {
-      const next = { ...prev };
-      delete next[studentId];
-      try {
-        localStorage.setItem('bc_portal_overrides_v1', JSON.stringify(next));
-      } catch {
-        // Ignore storage quota warning
+    if (!firebaseUser) return;
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', uid), {
+        financeAccess,
+        updatedAt: serverTimestamp(),
+      });
+
+      const isStaffFinance =
+        targetUser &&
+        (targetUser.role === 'pengajar' || targetUser.role === 'bendahara');
+      const targetStudentIds = isStaffFinance
+        ? students.map((s) => s.id)
+        : targetUser?.linkedStudentIds || [];
+
+      if (financeAccess !== 'none') {
+        for (const sid of targetStudentIds) {
+          batch.update(doc(db, 'students', sid), {
+            authorizedUids: arrayUnion(uid),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const pay of payments) {
+          if (targetStudentIds.includes(pay.studentId)) {
+            batch.update(doc(db, 'payments', pay.id), {
+              authorizedUids: arrayUnion(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } else {
+        for (const pay of payments) {
+          if (pay.authorizedUids.includes(uid)) {
+            batch.update(doc(db, 'payments', pay.id), {
+              authorizedUids: arrayRemove(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
       }
-      return next;
-    });
+
+      await batch.commit();
+      showToast('Hak akses biaya pengguna berhasil diperbarui.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
   };
 
   const handleUpdateUserDisplayName = async (
@@ -1479,29 +1762,7 @@ function MainApp() {
     nextDisplayName: string
   ) => {
     const cleanName = nextDisplayName.trim().slice(0, 120);
-    if (!cleanName) return;
-
-    if (isDemoMode) {
-      setUsersList((prev) =>
-        prev.map((u) => (u.uid === uid ? { ...u, displayName: cleanName } : u))
-      );
-      setDemoUserNames((prev) => {
-        const next = { ...prev, [uid]: cleanName };
-        try {
-          localStorage.setItem('bc_demo_user_names_v1', JSON.stringify(next));
-        } catch {
-          // Ignore storage error
-        }
-        return next;
-      });
-      if (userAccount?.uid === uid) {
-        setUserAccount((prev) =>
-          prev ? { ...prev, displayName: cleanName } : prev
-        );
-      }
-      showToast('Nama pengguna diperbarui.', 'success');
-      return;
-    }
+    if (!cleanName || !firebaseUser) return;
 
     try {
       await updateDoc(doc(db, 'users', uid), {
@@ -1522,34 +1783,7 @@ function MainApp() {
       showToast('Akun yang sedang Anda pakai tidak dapat dinonaktifkan.', 'error');
       return;
     }
-
-    if (isDemoMode) {
-      setUsersList((prev) =>
-        prev.map((u) => (u.uid === uid ? { ...u, status: nextStatus } : u))
-      );
-      setDisabledDemoUserIds((prev) => {
-        const next =
-          nextStatus === 'disabled'
-            ? Array.from(new Set([...prev, uid]))
-            : prev.filter((item) => item !== uid);
-        try {
-          localStorage.setItem(
-            'bc_disabled_demo_users_v1',
-            JSON.stringify(next)
-          );
-        } catch {
-          // Ignore storage error
-        }
-        return next;
-      });
-      showToast(
-        nextStatus === 'disabled'
-          ? 'User berhasil dinonaktifkan.'
-          : 'User berhasil diaktifkan kembali.',
-        'success'
-      );
-      return;
-    }
+    if (!firebaseUser) return;
 
     const targetUser = usersList.find((u) => u.uid === uid);
     try {
@@ -1561,9 +1795,20 @@ function MainApp() {
 
       const targetStudentIds =
         targetUser &&
-        (targetUser.role === 'pengajar' || targetUser.role === 'admin')
+        (targetUser.role === 'team_it' ||
+          targetUser.role === 'pengajar' ||
+          targetUser.role === 'admin' ||
+          targetUser.role === 'bendahara')
           ? students.map((s) => s.id)
           : targetUser?.linkedStudentIds || [];
+
+      const userHasFinance =
+        targetUser &&
+        (targetUser.role === 'team_it' ||
+          targetUser.role === 'admin' ||
+          targetUser.role === 'bendahara' ||
+          (targetUser.financeAccess ??
+            getDefaultFinanceAccessForRole(targetUser.role)) !== 'none');
 
       if (nextStatus === 'disabled') {
         for (const s of students) {
@@ -1582,6 +1827,30 @@ function MainApp() {
             });
           }
         }
+        for (const pay of payments) {
+          if (pay.authorizedUids.includes(uid)) {
+            batch.update(doc(db, 'payments', pay.id), {
+              authorizedUids: arrayRemove(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        for (const reg of registrations) {
+          if (reg.authorizedUids.includes(uid)) {
+            batch.update(doc(db, 'registrations', reg.id), {
+              authorizedUids: arrayRemove(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        for (const att of attendanceRecords) {
+          if (att.authorizedUids.includes(uid)) {
+            batch.update(doc(db, 'attendanceRecords', att.id), {
+              authorizedUids: arrayRemove(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
       } else {
         for (const sid of targetStudentIds) {
           batch.update(doc(db, 'students', sid), {
@@ -1589,12 +1858,42 @@ function MainApp() {
             updatedAt: serverTimestamp(),
           });
         }
-        for (const ass of assessments) {
-          if (targetStudentIds.includes(ass.studentId)) {
-            batch.update(doc(db, 'assessments', ass.id), {
+        if (targetUser?.role !== 'bendahara') {
+          for (const ass of assessments) {
+            if (targetStudentIds.includes(ass.studentId)) {
+              batch.update(doc(db, 'assessments', ass.id), {
+                authorizedUids: arrayUnion(uid),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+        if (
+          targetUser?.role === 'team_it' ||
+          targetUser?.role === 'admin' ||
+          targetUser?.role === 'pengajar'
+        ) {
+          for (const reg of registrations) {
+            batch.update(doc(db, 'registrations', reg.id), {
               authorizedUids: arrayUnion(uid),
               updatedAt: serverTimestamp(),
             });
+          }
+          for (const att of attendanceRecords) {
+            batch.update(doc(db, 'attendanceRecords', att.id), {
+              authorizedUids: arrayUnion(uid),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        if (userHasFinance) {
+          for (const pay of payments) {
+            if (targetStudentIds.includes(pay.studentId)) {
+              batch.update(doc(db, 'payments', pay.id), {
+                authorizedUids: arrayUnion(uid),
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
       }
@@ -1611,11 +1910,231 @@ function MainApp() {
     }
   };
 
-  const persistDemoRegistrations = (next: StudentRegistration[]) => {
+  const resolvePaymentAuthorizedUids = (
+    studentId: string,
+    actorUid: string
+  ): string[] => {
+    const stu = students.find((s) => s.id === studentId);
+    const financeUsers = usersList
+      .filter((u) => {
+        if (u.status !== 'active') return false;
+        if (
+          u.role === 'team_it' ||
+          u.role === 'admin' ||
+          u.role === 'bendahara'
+        ) {
+          return true;
+        }
+        const level = u.financeAccess ?? getDefaultFinanceAccessForRole(u.role);
+        if (level === 'none') return false;
+        if (u.role === 'pengajar') return true;
+        return u.linkedStudentIds.includes(studentId);
+      })
+      .map((u) => u.uid);
+    return Array.from(
+      new Set([...(stu?.authorizedUids || []), ...financeUsers, actorUid])
+    ).slice(0, 50);
+  };
+
+  const handleSavePayment = async (
+    payload: Omit<
+      StudentPayment,
+      'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+    >
+  ) => {
+    const safeTotal = Math.max(
+      0,
+      Math.min(1000000000, Math.round(Number(payload.totalAmount) || 0))
+    );
+    const safePaid = Math.max(
+      0,
+      Math.min(safeTotal, Math.round(Number(payload.paidAmount) || 0))
+    );
+    const safeRemaining = Math.max(0, safeTotal - safePaid);
+    const safeStatus: PaymentStatus =
+      safeRemaining === 0 && safeTotal > 0
+        ? 'LUNAS'
+        : safePaid > 0
+        ? 'CICILAN'
+        : 'BELUM_BAYAR';
+    const cleanPaidDate = (payload.paidDate || '').trim().slice(0, 40);
+    const cleanNotes = (payload.paymentNotes || '').trim().slice(0, 600);
+    const cleanLogs = (payload.installmentLogs || [])
+      .slice(0, 20)
+      .map((l) => String(l).slice(0, 240));
+
+    const cleanBase = {
+      id: payload.id.trim().slice(0, 128),
+      invoiceNo: payload.invoiceNo.trim().slice(0, 60) || `INV/BC/${Date.now()}`,
+      studentId: payload.studentId,
+      studentName: payload.studentName.trim().slice(0, 120) || 'Siswa',
+      nid: payload.nid.trim().slice(0, 40) || '000-00-2026',
+      program: payload.program,
+      category: payload.category,
+      title: payload.title.trim().slice(0, 160) || 'Biaya Administrasi',
+      period: payload.period.trim().slice(0, 40),
+      totalAmount: safeTotal,
+      paidAmount: safePaid,
+      remainingAmount: safeRemaining,
+      status: safeStatus,
+      dueDate: payload.dueDate.trim().slice(0, 40),
+      ...(cleanPaidDate ? { paidDate: cleanPaidDate } : {}),
+      paymentMethod: payload.paymentMethod,
+      ...(cleanNotes ? { paymentNotes: cleanNotes } : {}),
+      installmentLogs: cleanLogs,
+    };
+
+    if (authMode === 'temp' && tempToken) {
+      const actorUid = userAccount?.uid || 'temp-finance';
+      const saved = await saveWorkspacePayment(tempToken, {
+        ...cleanBase,
+        authorizedUids: [actorUid],
+        createdBy: actorUid,
+        updatedBy: actorUid,
+      });
+      setPayments((prev) => {
+        const exists = prev.some((p) => p.id === cleanBase.id);
+        return exists
+          ? prev.map((p) => (p.id === cleanBase.id ? saved : p))
+          : [saved, ...prev];
+      });
+      showToast('Data tagihan & pembayaran berhasil disimpan.', 'success');
+      return;
+    }
+
+    if (!firebaseUser) return;
     try {
-      localStorage.setItem('bc_demo_registrations_v1', JSON.stringify(next));
-    } catch {
-      // Ignore storage quota warning
+      const docRef = doc(db, 'payments', cleanBase.id);
+      const existingSnap = await getDoc(docRef);
+      const authUids = resolvePaymentAuthorizedUids(
+        cleanBase.studentId,
+        firebaseUser.uid
+      );
+
+      if (existingSnap.exists()) {
+        await updateDoc(docRef, {
+          ...cleanBase,
+          authorizedUids: authUids,
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(docRef, {
+          ...cleanBase,
+          authorizedUids: authUids,
+          createdBy: firebaseUser.uid,
+          updatedBy: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      showToast('Data tagihan & pembayaran disimpan ke Firestore.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `payments/${cleanBase.id}`);
+    }
+  };
+
+  const handleRecordInstallment = async (params: {
+    paymentId: string;
+    amount: number;
+    paidDate: string;
+    paymentMethod: PaymentMethod;
+    note: string;
+  }) => {
+    const target = payments.find((p) => p.id === params.paymentId);
+    if (!target) return;
+
+    const addAmount = Math.max(
+      0,
+      Math.min(target.remainingAmount, Math.round(Number(params.amount) || 0))
+    );
+    if (addAmount <= 0) {
+      showToast('Nominal pembayaran harus lebih dari Rp 0.', 'error');
+      return;
+    }
+
+    const nextPaid = Math.min(target.totalAmount, target.paidAmount + addAmount);
+    const nextRemaining = Math.max(0, target.totalAmount - nextPaid);
+    const nextStatus: PaymentStatus =
+      nextRemaining === 0 ? 'LUNAS' : nextPaid > 0 ? 'CICILAN' : 'BELUM_BAYAR';
+
+    const methodLabels: Record<PaymentMethod, string> = {
+      TRANSFER_BANK: 'Transfer Bank',
+      TUNAI: 'Tunai',
+      QRIS: 'QRIS',
+      VA: 'Virtual Account',
+    };
+    const dateParsed = new Date(params.paidDate || new Date().toISOString());
+    const dateFormatted = Number.isNaN(dateParsed.getTime())
+      ? params.paidDate
+      : dateParsed.toLocaleDateString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+    const noteText = params.note.trim().slice(0, 120) || 'Pembayaran Angsuran';
+    const newLog = `${dateFormatted} | ${formatRupiah(addAmount)} | ${
+      methodLabels[params.paymentMethod]
+    } | ${noteText}`;
+    const nextLogs = [...(target.installmentLogs || []), newLog].slice(-20);
+    const cleanPaidDate = (params.paidDate || '').trim().slice(0, 40);
+
+    if (authMode === 'temp' && tempToken) {
+      const updated = await recordWorkspaceInstallment(tempToken, target.id, {
+        amount: addAmount,
+        paidDate: cleanPaidDate,
+        paymentMethod: params.paymentMethod,
+        installmentLog: newLog,
+      });
+      setPayments((prev) =>
+        prev.map((p) => (p.id === target.id ? updated : p))
+      );
+      showToast(
+        nextStatus === 'LUNAS'
+          ? `Tagihan ${target.invoiceNo} telah LUNAS!`
+          : `Pembayaran ${formatRupiah(addAmount)} berhasil dicatat.`,
+        'success'
+      );
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'payments', target.id), {
+        paidAmount: nextPaid,
+        remainingAmount: nextRemaining,
+        status: nextStatus,
+        ...(cleanPaidDate ? { paidDate: cleanPaidDate } : {}),
+        paymentMethod: params.paymentMethod,
+        installmentLogs: nextLogs,
+        updatedBy: firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        nextStatus === 'LUNAS'
+          ? `Tagihan ${target.invoiceNo} telah LUNAS!`
+          : `Pembayaran ${formatRupiah(addAmount)} berhasil dicatat.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `payments/${target.id}`);
+    }
+  };
+
+  const handleDeletePayment = async (paymentId: string) => {
+    if (authMode === 'temp' && tempToken) {
+      await deleteWorkspacePayment(tempToken, paymentId);
+      setPayments((prev) => prev.filter((p) => p.id !== paymentId));
+      showToast('Data tagihan pembayaran dihapus.', 'success');
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      await deleteDoc(doc(db, 'payments', paymentId));
+      showToast('Data tagihan pembayaran dihapus.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `payments/${paymentId}`);
     }
   };
 
@@ -1624,43 +2143,16 @@ function MainApp() {
   ): Promise<StudentRegistration> => {
     const nowIso = new Date().toISOString();
 
-    const buildLocalRecord = (): StudentRegistration => {
-      let currentDemo: StudentRegistration[] = DEMO_SAMPLE_REGISTRATIONS;
-      try {
-        const savedRaw = localStorage.getItem('bc_demo_registrations_v1');
-        if (savedRaw) {
-          currentDemo = JSON.parse(savedRaw) as StudentRegistration[];
-        }
-      } catch {
-        // Ignore storage read error
+    if (authMode !== 'firebase') {
+      const saved = await submitPublicRegistration(payload);
+      if (authMode === 'temp') {
+        setRegistrations((prev) => [saved, ...prev]);
       }
-      const nextOrder = computeNextRegistrationOrder({
-        students,
-        registrations: [...registrations, ...currentDemo],
-        minimumBase: SEED_STUDENTS.length,
-      });
-      const assignedNid = formatNid(nextOrder, nowIso);
-      return {
-        ...payload,
-        nid: assignedNid,
-        registrationOrder: nextOrder,
-        registeredAtIso: nowIso,
-        createdAt: nowIso,
-      };
-    };
-
-    if (isDemoMode) {
-      const localRecord = buildLocalRecord();
-      setRegistrations((prev) => {
-        const next = [localRecord, ...prev];
-        persistDemoRegistrations(next);
-        return next;
-      });
       showToast(
-        `Formulir pendaftaran berhasil dikirim! NID: ${localRecord.nid}`,
+        `Formulir pendaftaran berhasil dikirim! NID: ${saved.nid}`,
         'success'
       );
-      return localRecord;
+      return saved;
     }
 
     try {
@@ -1704,41 +2196,12 @@ function MainApp() {
         createdAt: nowIso,
       };
 
-      // Also mirror into demo local storage so local preview testing works seamlessly
-      try {
-        const savedRaw = localStorage.getItem('bc_demo_registrations_v1');
-        const currentDemo = savedRaw
-          ? (JSON.parse(savedRaw) as StudentRegistration[])
-          : DEMO_SAMPLE_REGISTRATIONS;
-        persistDemoRegistrations([committedRecord, ...currentDemo]);
-      } catch {
-        // Ignore storage error
-      }
-
       showToast(
         `Formulir pendaftaran berhasil dikirim! NID: ${committedRecord.nid}`,
         'success'
       );
       return committedRecord;
     } catch (err) {
-      // If Firebase is offline/uninitialized in sandbox demo, still accept local submission
-      if (!firebaseUser) {
-        const fallbackRecord = buildLocalRecord();
-        try {
-          const savedRaw = localStorage.getItem('bc_demo_registrations_v1');
-          const currentDemo = savedRaw
-            ? (JSON.parse(savedRaw) as StudentRegistration[])
-            : DEMO_SAMPLE_REGISTRATIONS;
-          persistDemoRegistrations([fallbackRecord, ...currentDemo]);
-        } catch {
-          // Ignore storage error
-        }
-        showToast(
-          `Formulir pendaftaran tersimpan! NID: ${fallbackRecord.nid}`,
-          'success'
-        );
-        return fallbackRecord;
-      }
       handleFirestoreError(err, OperationType.CREATE, `registrations/${payload.id}`);
     }
   };
@@ -1817,7 +2280,12 @@ function MainApp() {
       // Ignore storage quota warning
     }
 
-    if (isDemoMode || !firebaseUser) {
+    if (authMode === 'temp' && tempToken) {
+      await saveWorkspaceSiteConfig(tempToken, cleanConfig);
+      return;
+    }
+
+    if (!firebaseUser) {
       return;
     }
 
@@ -1862,14 +2330,18 @@ function MainApp() {
       sanitizedUpdates.nid = cleanNid;
     }
 
-    if (isDemoMode) {
-      setRegistrations((prev) => {
-        const next = prev.map((r) => (r.id === id ? { ...r, ...sanitizedUpdates } : r));
-        persistDemoRegistrations(next);
-        return next;
-      });
+    if (authMode === 'temp' && tempToken) {
+      const updated = await updateWorkspaceRegistration(
+        tempToken,
+        id,
+        sanitizedUpdates
+      );
+      setRegistrations((prev) => prev.map((r) => (r.id === id ? updated : r)));
       if (sanitizedUpdates.nid) {
-        showToast(`NID pendaftar diperbarui menjadi ${sanitizedUpdates.nid}.`, 'success');
+        showToast(
+          `NID pendaftar diperbarui menjadi ${sanitizedUpdates.nid}.`,
+          'success'
+        );
       }
       return;
     }
@@ -1889,12 +2361,9 @@ function MainApp() {
   };
 
   const handleDeleteRegistration = async (id: string) => {
-    if (isDemoMode) {
-      setRegistrations((prev) => {
-        const next = prev.filter((r) => r.id !== id);
-        persistDemoRegistrations(next);
-        return next;
-      });
+    if (authMode === 'temp' && tempToken) {
+      await deleteWorkspaceRegistration(tempToken, id);
+      setRegistrations((prev) => prev.filter((r) => r.id !== id));
       showToast('Data pendaftaran dihapus.', 'success');
       return;
     }
@@ -1923,8 +2392,8 @@ function MainApp() {
     const nis = finalNid;
     const batchLabel = `Gelombang ${regDate.getFullYear()}`;
 
-    if (isDemoMode) {
-      const demoUid = userAccount?.uid || 'demo-admin';
+    if (authMode === 'temp' && tempToken) {
+      const actorUid = userAccount?.uid || 'temp-staff';
       const newStudent: Student = {
         id: newStudentId,
         name: reg.fullName || 'Siswa Baru',
@@ -1935,33 +2404,29 @@ function MainApp() {
         gender: reg.gender,
         program: reg.program,
         batch: batchLabel,
-        authorizedUids: [demoUid],
-        createdBy: demoUid,
+        authorizedUids: [actorUid],
+        createdBy: actorUid,
       };
-      setStudents((prev) => [newStudent, ...prev]);
+      const newPii: StudentSensitivePii = {
+        parentName: reg.fatherName || reg.motherName || 'Orang Tua',
+        parentPhone: reg.parentPhone || reg.phone || '-',
+        address: reg.address || 'Indonesia',
+        targetAcademy: reg.program,
+      };
+      const result = await promoteWorkspaceRegistration(
+        tempToken,
+        reg.id,
+        newStudent,
+        newPii
+      );
+      setStudents((prev) => [result.student, ...prev]);
       setPiiMap((prev) => ({
         ...prev,
-        [newStudentId]: {
-          parentName: reg.fatherName || reg.motherName || 'Orang Tua',
-          parentPhone: reg.parentPhone || reg.phone || '-',
-          address: reg.address || 'Indonesia',
-          targetAcademy: reg.program,
-        },
+        [result.student.id]: result.pii,
       }));
-      setRegistrations((prev) => {
-        const next = prev.map((r) =>
-          r.id === reg.id
-            ? {
-                ...r,
-                status: 'DITERIMA' as const,
-                linkedStudentId: newStudentId,
-                nid: finalNid,
-              }
-            : r
-        );
-        persistDemoRegistrations(next);
-        return next;
-      });
+      setRegistrations((prev) =>
+        prev.map((r) => (r.id === reg.id ? result.registration : r))
+      );
       showToast(
         `${reg.fullName} ditambahkan ke Data Siswa Aktif (NID: ${finalNid}).`,
         'success'
@@ -2020,6 +2485,342 @@ function MainApp() {
     }
   };
 
+  const resolveAttendanceAuthorizedUids = (
+    studentId: string,
+    actorUid: string
+  ): string[] => {
+    const stu = students.find((s) => s.id === studentId);
+    const staffUids = usersList
+      .filter(
+        (u) =>
+          u.status === 'active' &&
+          (u.role === 'team_it' || u.role === 'admin' || u.role === 'pengajar')
+      )
+      .map((u) => u.uid);
+    const linkedStudentUids = usersList
+      .filter(
+        (u) =>
+          u.status === 'active' &&
+          u.role === 'murid' &&
+          u.linkedStudentIds.includes(studentId)
+      )
+      .map((u) => u.uid);
+    return Array.from(
+      new Set([
+        ...(stu?.authorizedUids || []),
+        ...staffUids,
+        ...linkedStudentUids,
+        actorUid,
+      ])
+    ).slice(0, 50);
+  };
+
+  const handleToggleAttendanceSession = async (
+    nextActive: boolean,
+    sessionTitle: string
+  ) => {
+    const canManage =
+      effectiveRoleView === 'team_it' ||
+      effectiveRoleView === 'admin' ||
+      effectiveRoleView === 'pengajar';
+    if (!canManage) {
+      showToast(
+        'Hanya Team IT, Admin, atau Pengajar yang dapat membuka/menutup absen.',
+        'error'
+      );
+      return;
+    }
+
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || 'temp-staff'
+        : firebaseUser?.uid;
+    if (!actorUid) return;
+
+    const cleanTitle =
+      sessionTitle.trim().slice(0, 160) ||
+      'Absensi Pembinaan Harian Bintang Cendikia';
+    const actorName = (userAccount?.displayName || 'Petugas').slice(0, 120);
+    const actorRole: 'team_it' | 'admin' | 'pengajar' =
+      effectiveRoleView === 'admin'
+        ? 'admin'
+        : effectiveRoleView === 'pengajar'
+        ? 'pengajar'
+        : 'team_it';
+    const nextSalt = nextActive
+      ? generateAttendanceSalt()
+      : attendanceSession.secretSalt || generateAttendanceSalt();
+    const nowIso = new Date().toISOString().slice(0, 40);
+
+    const payload: AttendanceSession = {
+      id: 'main',
+      isActive: nextActive,
+      sessionTitle: cleanTitle,
+      activatedByUid: actorUid.slice(0, 128),
+      activatedByName: actorName,
+      activatedByRole: actorRole,
+      activatedAtIso: nowIso,
+      secretSalt: nextSalt.slice(0, 64),
+      rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+      updatedBy: actorUid.slice(0, 128),
+    };
+
+    if (authMode === 'temp' && tempToken) {
+      const saved = await saveWorkspaceAttendanceSession(tempToken, payload);
+      setAttendanceSession(saved);
+      showToast(
+        nextActive
+          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR (rotasi tiap 5 menit).'
+          : 'Sesi absensi ditutup. Scan barcode murid dinonaktifkan.',
+        'success'
+      );
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'attendanceSessions', 'main'), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        nextActive
+          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR (rotasi tiap 5 menit).'
+          : 'Sesi absensi ditutup. Scan barcode murid dinonaktifkan.',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'attendanceSessions/main');
+    }
+  };
+
+  const handleRotateAttendanceSalt = async () => {
+    const canManage =
+      effectiveRoleView === 'team_it' ||
+      effectiveRoleView === 'admin' ||
+      effectiveRoleView === 'pengajar';
+    if (!canManage) return;
+
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || 'temp-staff'
+        : firebaseUser?.uid;
+    if (!actorUid) return;
+
+    const actorName = (userAccount?.displayName || 'Petugas').slice(0, 120);
+    const actorRole: 'team_it' | 'admin' | 'pengajar' =
+      effectiveRoleView === 'admin'
+        ? 'admin'
+        : effectiveRoleView === 'pengajar'
+        ? 'pengajar'
+        : 'team_it';
+    const nextSalt = generateAttendanceSalt();
+
+    const payload: AttendanceSession = {
+      ...attendanceSession,
+      id: 'main',
+      activatedByUid: actorUid.slice(0, 128),
+      activatedByName: actorName,
+      activatedByRole: actorRole,
+      activatedAtIso: new Date().toISOString().slice(0, 40),
+      secretSalt: nextSalt,
+      rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+      updatedBy: actorUid.slice(0, 128),
+    };
+
+    if (authMode === 'temp' && tempToken) {
+      const saved = await saveWorkspaceAttendanceSession(tempToken, payload);
+      setAttendanceSession(saved);
+      showToast('Token keamanan barcode berhasil diperbarui.', 'success');
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'attendanceSessions', 'main'), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Token keamanan barcode berhasil diperbarui.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'attendanceSessions/main');
+    }
+  };
+
+  const handleStudentCheckIn = async (params: {
+    student: Student;
+    slotIndex: number;
+    tokenUsed: string;
+  }) => {
+    if (!attendanceSession.isActive) {
+      showToast(
+        'Sesi absen belum diaktifkan oleh Admin, Pengajar, atau Team IT.',
+        'error'
+      );
+      return;
+    }
+
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || `temp-murid-${params.student.id}`
+        : firebaseUser?.uid;
+    if (!actorUid) return;
+
+    const dateKey = getTodayDateKey();
+    const recordId = `att-${dateKey}-${params.student.id}`.slice(0, 128);
+    const alreadyExists = attendanceRecords.some((r) => r.id === recordId);
+    if (alreadyExists) {
+      showToast(
+        `${params.student.name} sudah tercatat absen untuk hari ini (${dateKey}).`,
+        'success'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString().slice(0, 40);
+    const authUids = resolveAttendanceAuthorizedUids(params.student.id, actorUid);
+    const cleanRecord: AttendanceRecord = {
+      id: recordId,
+      sessionId: 'main',
+      dateKey,
+      studentId: params.student.id,
+      studentName: params.student.name.slice(0, 120) || 'Siswa',
+      nid: getStudentNid(params.student).slice(0, 40) || '000-00-2026',
+      program: params.student.program,
+      studentUid: actorUid.slice(0, 128),
+      status: 'HADIR',
+      slotIndex: Math.max(0, Math.floor(params.slotIndex)),
+      tokenUsed: params.tokenUsed.trim().slice(0, 120) || 'QR_TOKEN',
+      checkedInAtIso: nowIso,
+      method: 'QR_SCAN',
+      verifiedByName: attendanceSession.activatedByName.slice(0, 120),
+      authorizedUids: authUids,
+      createdBy: actorUid.slice(0, 128),
+    };
+
+    if (authMode === 'temp' && tempToken) {
+      const saved = await checkInWorkspaceAttendance(tempToken, cleanRecord);
+      setAttendanceRecords((prev) => [
+        saved,
+        ...prev.filter((r) => r.id !== recordId),
+      ]);
+      showToast(`Absen HADIR tercatat untuk ${params.student.name}!`, 'success');
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'attendanceRecords', recordId), {
+        ...cleanRecord,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`Absen HADIR tercatat untuk ${params.student.name}!`, 'success');
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.CREATE,
+        `attendanceRecords/${recordId}`
+      );
+    }
+  };
+
+  const handleManualMarkAttendance = async (params: {
+    student: Student;
+    dateKey: string;
+    status: AttendanceStatus;
+  }) => {
+    const canManage =
+      effectiveRoleView === 'team_it' ||
+      effectiveRoleView === 'admin' ||
+      effectiveRoleView === 'pengajar';
+    if (!canManage) return;
+
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || 'temp-staff'
+        : firebaseUser?.uid;
+    if (!actorUid) return;
+
+    const cleanDateKey = params.dateKey.trim().slice(0, 20) || getTodayDateKey();
+    const recordId = `att-${cleanDateKey}-${params.student.id}`.slice(0, 128);
+    const linkedStudentUser = usersList.find(
+      (u) =>
+        u.status === 'active' &&
+        u.role === 'murid' &&
+        u.linkedStudentIds.includes(params.student.id)
+    );
+    const resolvedStudentUid = (
+      linkedStudentUser?.uid || `manual-${params.student.id}`
+    ).slice(0, 128);
+    const authUids = resolveAttendanceAuthorizedUids(params.student.id, actorUid);
+    const nowIso = new Date().toISOString().slice(0, 40);
+    const verifierName = (userAccount?.displayName || 'Petugas').slice(0, 120);
+
+    const existing = attendanceRecords.find((r) => r.id === recordId);
+    const cleanRecord: AttendanceRecord = {
+      id: recordId,
+      sessionId: 'main',
+      dateKey: cleanDateKey,
+      studentId: params.student.id,
+      studentName: params.student.name.slice(0, 120) || 'Siswa',
+      nid: getStudentNid(params.student).slice(0, 40) || '000-00-2026',
+      program: params.student.program,
+      studentUid: existing?.studentUid || resolvedStudentUid,
+      status: params.status,
+      slotIndex: getCurrentSlotIndex(),
+      tokenUsed: 'MANUAL_STAFF',
+      checkedInAtIso: nowIso,
+      method: 'MANUAL',
+      verifiedByName: verifierName,
+      authorizedUids: authUids,
+      createdBy: existing?.createdBy || actorUid.slice(0, 128),
+    };
+
+    if (authMode === 'temp' && tempToken) {
+      const saved = await manualMarkWorkspaceAttendance(tempToken, cleanRecord);
+      setAttendanceRecords((prev) => [
+        saved,
+        ...prev.filter((r) => r.id !== recordId),
+      ]);
+      showToast(
+        `Status ${params.status} tercatat untuk ${params.student.name}.`,
+        'success'
+      );
+      return;
+    }
+
+    try {
+      const docRef = doc(db, 'attendanceRecords', recordId);
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        await updateDoc(docRef, {
+          status: cleanRecord.status,
+          slotIndex: cleanRecord.slotIndex,
+          tokenUsed: cleanRecord.tokenUsed,
+          checkedInAtIso: cleanRecord.checkedInAtIso,
+          method: cleanRecord.method,
+          verifiedByName: cleanRecord.verifiedByName,
+          authorizedUids: cleanRecord.authorizedUids,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(docRef, {
+          ...cleanRecord,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      showToast(
+        `Status ${params.status} tercatat untuk ${params.student.name}.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `attendanceRecords/${recordId}`
+      );
+    }
+  };
+
   const handleUpdateStudentNid = async (studentId: string, nextNidRaw: string) => {
     const cleanNid = sanitizeNidInput(nextNidRaw);
     if (!cleanNid) {
@@ -2040,9 +2841,14 @@ function MainApp() {
       throw new Error(msg);
     }
 
-    if (isDemoMode) {
+    if (authMode === 'temp' && tempToken) {
+      const updatedStu = await updateWorkspaceStudentNid(
+        tempToken,
+        studentId,
+        cleanNid
+      );
       setStudents((prev) =>
-        prev.map((s) => (s.id === studentId ? { ...s, nid: cleanNid } : s))
+        prev.map((s) => (s.id === studentId ? updatedStu : s))
       );
       showToast(`NID siswa berhasil diperbarui menjadi ${cleanNid}.`, 'success');
       return;
@@ -2060,21 +2866,125 @@ function MainApp() {
     }
   };
 
-  const handleSwitchRoleView = (nextRole: UserRole) => {
-    setActiveRoleView(nextRole);
+  const effectiveLinkedIds = useMemo(() => {
+    if (!userAccount) return [];
+    if (userAccount.linkedStudentIds.length > 0) {
+      return userAccount.linkedStudentIds;
+    }
+    // For Team IT previewing Murid/Orang Tua dashboards, default to top student Sadewa M. A.
+    return students[0] ? [students[0].id] : [];
+  }, [userAccount, students]);
+
+  // Role simulation is strictly restricted to Team IT accounts.
+  const effectiveRoleView: UserRole =
+    userAccount?.role === 'team_it'
+      ? activeRoleView
+      : userAccount?.role || 'murid';
+
+  useEffect(() => {
     if (
-      (nextRole === 'murid' || nextRole === 'orang_tua') &&
-      (isInputNavTab(activeTab) ||
+      userAccount &&
+      userAccount.role !== 'team_it' &&
+      activeRoleView !== userAccount.role
+    ) {
+      setActiveRoleView(userAccount.role);
+    }
+  }, [userAccount, activeRoleView]);
+
+  const isSimulatingRole = Boolean(
+    userAccount &&
+      userAccount.role === 'team_it' &&
+      effectiveRoleView !== userAccount.role
+  );
+
+  const effectiveFinanceAccess = useMemo(
+    () =>
+      resolveEffectiveFinanceAccess({
+        roleView: effectiveRoleView,
+        actualUser: userAccount,
+        isSimulatingRole,
+      }),
+    [effectiveRoleView, userAccount, isSimulatingRole]
+  );
+
+  const canViewFinance = effectiveFinanceAccess !== 'none';
+
+  useEffect(() => {
+    if (
+      (activeTab === 'payments' || activeTab === 'payment-table') &&
+      !canViewFinance
+    ) {
+      setActiveTab('overview');
+      return;
+    }
+    if (
+      activeTab === 'attendance' &&
+      effectiveRoleView !== 'team_it' &&
+      effectiveRoleView !== 'admin' &&
+      effectiveRoleView !== 'pengajar' &&
+      effectiveRoleView !== 'murid'
+    ) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, effectiveRoleView, canViewFinance]);
+
+  const handleSwitchRoleView = (nextRole: UserRole) => {
+    if (userAccount?.role !== 'team_it') {
+      return;
+    }
+    setActiveRoleView(nextRole);
+    const nextFinance = resolveEffectiveFinanceAccess({
+      roleView: nextRole,
+      actualUser: userAccount,
+      isSimulatingRole: Boolean(userAccount && nextRole !== userAccount.role),
+    });
+
+    const isFinanceTab =
+      activeTab === 'payments' || activeTab === 'payment-table';
+
+    if (nextRole === 'bendahara') {
+      if (
+        activeTab !== 'overview' &&
+        !isFinanceTab &&
+        activeTab !== 'calendar'
+      ) {
+        setActiveTab('overview');
+      }
+      return;
+    }
+
+    if (nextRole === 'orang_tua') {
+      if (
+        activeTab !== 'overview' &&
+        activeTab !== 'rapot' &&
+        activeTab !== 'calendar' &&
+        !(isFinanceTab && nextFinance !== 'none')
+      ) {
+        setActiveTab('overview');
+      }
+      return;
+    }
+
+    if (nextRole === 'murid') {
+      if (
+        isInputNavTab(activeTab) ||
         activeTab === 'rekap-download' ||
         activeTab === 'registrations' ||
         activeTab === 'sheets' ||
         activeTab === 'settings-bimbel' ||
-        activeTab === 'access')
-    ) {
-      setActiveTab('overview');
-    } else if (
+        activeTab === 'access' ||
+        (isFinanceTab && nextFinance === 'none')
+      ) {
+        setActiveTab('overview');
+      }
+      return;
+    }
+
+    if (
       nextRole === 'pengajar' &&
-      (activeTab === 'access' || activeTab === 'settings-bimbel')
+      (activeTab === 'access' ||
+        activeTab === 'settings-bimbel' ||
+        (isFinanceTab && nextFinance === 'none'))
     ) {
       setActiveTab('overview');
     }
@@ -2094,16 +3004,7 @@ function MainApp() {
     setActiveTab(tab);
   };
 
-  const effectiveLinkedIds = useMemo(() => {
-    if (!userAccount) return [];
-    if (userAccount.linkedStudentIds.length > 0) {
-      return userAccount.linkedStudentIds;
-    }
-    // For Admin previewing Murid/Orang Tua dashboards, default to top student Sadewa M. A.
-    return students[0] ? [students[0].id] : [];
-  }, [userAccount, students]);
-
-  if (!authReady && !isDemoMode) {
+  if (!authReady && authMode !== 'temp') {
     return (
       <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex items-center justify-center transition-colors">
         <div className="text-sm text-slate-500 dark:text-slate-400 font-medium">
@@ -2118,17 +3019,17 @@ function MainApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  if (!firebaseUser && !isDemoMode) {
+  if (!firebaseUser && authMode !== 'temp') {
     if (preAuthView === 'login') {
       return (
         <LoginScreen
           onGoogleLogin={handleGoogleLogin}
-          onDemoLogin={handleDemoLogin}
+          onTempLogin={handleTempLogin}
+          onTempBootstrap={handleTempBootstrap}
           isLoading={loginLoading}
           errorMessage={loginError}
           pendingAccount={userAccount}
           userEmail={null}
-          portalOverrides={portalOverrides}
           onClaimInviteCode={handleClaimInviteCode}
           onLogout={handleLogout}
           onBackToPublic={() => openPreAuthView('profile')}
@@ -2179,12 +3080,12 @@ function MainApp() {
     return (
       <LoginScreen
         onGoogleLogin={handleGoogleLogin}
-        onDemoLogin={handleDemoLogin}
+        onTempLogin={handleTempLogin}
+        onTempBootstrap={handleTempBootstrap}
         isLoading={loginLoading}
         errorMessage={loginError}
         pendingAccount={userAccount}
         userEmail={firebaseUser?.email}
-        portalOverrides={portalOverrides}
         onClaimInviteCode={handleClaimInviteCode}
         onLogout={handleLogout}
         onBackToPublic={handleLogout}
@@ -2196,9 +3097,12 @@ function MainApp() {
 
   const tabTitles: Record<NavTab, string> = {
     overview: 'Ringkasan Dashboard',
+    attendance: 'Absensi Barcode 5 Menit',
     rapot: 'Rapot Digital & Grafik PDF',
     'rekap-download': 'Unduh Semua Rekapan Nilai',
     registrations: 'Dashboard Pendaftaran Siswa',
+    payments: 'Administrasi & Pembayaran Biaya',
+    'payment-table': 'Tabel Pembayaran & Tagihan Siswa',
     'input-kesamaptaan': 'Input Nilai Kesamaptaan (TNI & POLRI)',
     'input-kebugaran-kedinasan': 'Input Samaptaan Kebugaran Kedinasan',
     'input-kedinasan': 'Input Nilai Seleksi Kedinasan',
@@ -2233,10 +3137,13 @@ function MainApp() {
         activeTab={activeTab}
         onSelectTab={(tab) => handleNavigate(tab)}
         actualRole={userAccount.role}
-        activeRoleView={activeRoleView}
-        onSwitchRoleView={handleSwitchRoleView}
+        activeRoleView={effectiveRoleView}
+        canViewFinance={canViewFinance}
+        onSwitchRoleView={
+          userAccount.role === 'team_it' ? handleSwitchRoleView : undefined
+        }
         displayName={userAccount.displayName}
-        email={firebaseUser?.email || demoEmail}
+        email={firebaseUser?.email || tempUsername}
         onLogout={handleLogout}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -2296,7 +3203,9 @@ function MainApp() {
             <div className="hidden xl:flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
               <Lock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
               <span>
-                {isDemoMode ? 'Mode Demo · Enkripsi Aktif' : 'Enkripsi Aktif'}
+                {authMode === 'temp'
+                  ? 'Akun Sementara · Terenkripsi'
+                  : 'Enkripsi Aktif'}
               </span>
             </div>
 
@@ -2346,10 +3255,13 @@ function MainApp() {
           <div className="max-w-7xl mx-auto">
             {activeTab === 'overview' && (
               <OverviewDashboard
-                roleView={activeRoleView}
+                roleView={effectiveRoleView}
                 students={students}
                 assessments={assessments}
                 registrations={registrations}
+                payments={payments}
+                canViewFinance={canViewFinance}
+                attendanceActive={attendanceSession.isActive}
                 linkedStudentIds={effectiveLinkedIds}
                 onNavigate={handleNavigate}
                 lastSyncedAt={syncConfig?.lastSyncedAt}
@@ -2357,9 +3269,55 @@ function MainApp() {
               />
             )}
 
+            {activeTab === 'attendance' &&
+              (effectiveRoleView === 'team_it' ||
+                effectiveRoleView === 'admin' ||
+                effectiveRoleView === 'pengajar' ||
+                effectiveRoleView === 'murid') && (
+                <AttendancePanel
+                  roleView={effectiveRoleView}
+                  currentUid={userAccount.uid}
+                  currentUserName={userAccount.displayName}
+                  session={attendanceSession}
+                  records={attendanceRecords}
+                  students={students}
+                  linkedStudentIds={effectiveLinkedIds}
+                  onToggleSession={handleToggleAttendanceSession}
+                  onRotateSalt={handleRotateAttendanceSalt}
+                  onStudentCheckIn={handleStudentCheckIn}
+                  onManualMarkAttendance={handleManualMarkAttendance}
+                  onStatusToast={showToast}
+                />
+              )}
+
+            {(activeTab === 'payments' || activeTab === 'payment-table') &&
+              canViewFinance && (
+                <PaymentsPanel
+                  viewMode={activeTab === 'payment-table' ? 'table' : 'overview'}
+                  onSwitchView={(target) =>
+                    handleNavigate(target === 'table' ? 'payment-table' : 'payments')
+                  }
+                  roleView={effectiveRoleView}
+                  financeAccess={effectiveFinanceAccess}
+                  students={students}
+                  payments={payments}
+                  linkedStudentIds={effectiveLinkedIds}
+                  onSavePayment={handleSavePayment}
+                  onRecordInstallment={handleRecordInstallment}
+                  onDeletePayment={handleDeletePayment}
+                  onStatusToast={showToast}
+                  onOpenAccessSettings={
+                    effectiveRoleView === 'team_it'
+                      ? () => handleNavigate('access')
+                      : undefined
+                  }
+                  isDark={isDark}
+                />
+              )}
+
             {activeTab === 'rapot' && (
               <RapotView
-                roleView={activeRoleView}
+                roleView={effectiveRoleView}
                 students={students}
                 assessments={assessments}
                 linkedStudentIds={effectiveLinkedIds}
@@ -2376,7 +3334,9 @@ function MainApp() {
             )}
 
             {activeTab === 'rekap-download' &&
-              (activeRoleView === 'admin' || activeRoleView === 'pengajar') && (
+              (effectiveRoleView === 'team_it' ||
+                effectiveRoleView === 'admin' ||
+                effectiveRoleView === 'pengajar') && (
                 <RecapDownloadPanel
                   students={students}
                   assessments={assessments}
@@ -2386,9 +3346,11 @@ function MainApp() {
               )}
 
             {activeTab === 'registrations' &&
-              (activeRoleView === 'admin' || activeRoleView === 'pengajar') && (
+              (effectiveRoleView === 'team_it' ||
+                effectiveRoleView === 'admin' ||
+                effectiveRoleView === 'pengajar') && (
                 <RegistrationsDashboardPanel
-                  roleView={activeRoleView}
+                  roleView={effectiveRoleView}
                   registrations={registrations}
                   siteConfig={siteConfig}
                   onUpdateRegistration={handleUpdateRegistration}
@@ -2401,13 +3363,16 @@ function MainApp() {
               )}
 
             {activeInputMode &&
-              (activeRoleView === 'admin' || activeRoleView === 'pengajar') && (
+              (effectiveRoleView === 'team_it' ||
+                effectiveRoleView === 'admin' ||
+                effectiveRoleView === 'pengajar') && (
                 <GradesManagerPanel
                   key={`${activeInputMode}-${activeKesamaptaanScope}`}
                   mode={activeInputMode}
                   kesamaptaanScope={activeKesamaptaanScope}
                   students={students}
                   assessments={assessments}
+                  readOnly={effectiveRoleView === 'admin'}
                   onOpenRapot={(sid, section = 'top') =>
                     handleNavigate('rapot', sid, section)
                   }
@@ -2423,11 +3388,14 @@ function MainApp() {
               )}
 
             {activeTab === 'sheets' &&
-              (activeRoleView === 'admin' || activeRoleView === 'pengajar') && (
+              (effectiveRoleView === 'team_it' ||
+                effectiveRoleView === 'admin' ||
+                effectiveRoleView === 'pengajar') && (
                 <SheetsSyncPanel
                   students={students}
                   assessments={assessments}
                   syncConfig={syncConfig}
+                  readOnly={effectiveRoleView === 'admin'}
                   onSaveSyncConfig={handleSaveSyncConfig}
                   onPullRowsFromSheet={handlePullRowsFromSheet}
                   onRequestConfirm={setConfirmDialog}
@@ -2437,37 +3405,44 @@ function MainApp() {
 
             {activeTab === 'calendar' && (
               <CalendarPanel
-                roleView={activeRoleView}
+                roleView={effectiveRoleView}
                 onRequestConfirm={setConfirmDialog}
                 onStatusToast={showToast}
               />
             )}
 
-            {activeTab === 'settings-bimbel' && activeRoleView === 'admin' && (
-              <SiteSettingsPanel
-                siteConfig={siteConfig}
-                onSaveSiteConfig={handleSaveSiteConfig}
-                onStatusToast={showToast}
-              />
-            )}
+            {activeTab === 'settings-bimbel' &&
+              (effectiveRoleView === 'team_it' || effectiveRoleView === 'admin') && (
+                <SiteSettingsPanel
+                  siteConfig={siteConfig}
+                  readOnly={effectiveRoleView === 'admin'}
+                  onSaveSiteConfig={handleSaveSiteConfig}
+                  onStatusToast={showToast}
+                />
+              )}
 
-            {activeTab === 'access' && activeRoleView === 'admin' && (
-              <AccessControlPanel
-                currentUserUid={userAccount.uid}
-                users={usersList}
-                invites={invitesList}
-                students={students}
-                piiMap={piiMap}
-                portalOverrides={portalOverrides}
-                onSavePortalOverride={handleSavePortalOverride}
-                onResetPortalOverride={handleResetPortalOverride}
-                onCreateInvite={handleCreateInvite}
-                onUpdateUserRole={handleUpdateUserRole}
-                onUpdateUserDisplayName={handleUpdateUserDisplayName}
-                onToggleUserStatus={handleToggleUserStatus}
-                onStatusToast={showToast}
-              />
-            )}
+            {activeTab === 'access' &&
+              (effectiveRoleView === 'team_it' || effectiveRoleView === 'admin') && (
+                <AccessControlPanel
+                  currentUserUid={userAccount.uid}
+                  users={usersList}
+                  invites={invitesList}
+                  tempAccounts={tempAccounts}
+                  students={students}
+                  piiMap={piiMap}
+                  readOnly={effectiveRoleView === 'admin'}
+                  onCreateTempAccount={handleCreateTempAccount}
+                  onCreateTempStudentPair={handleCreateTempStudentPair}
+                  onUpdateTempAccount={handleUpdateTempAccount}
+                  onDeleteTempAccount={handleDeleteTempAccount}
+                  onCreateInvite={handleCreateInvite}
+                  onUpdateUserRole={handleUpdateUserRole}
+                  onUpdateUserFinanceAccess={handleUpdateUserFinanceAccess}
+                  onUpdateUserDisplayName={handleUpdateUserDisplayName}
+                  onToggleUserStatus={handleToggleUserStatus}
+                  onStatusToast={showToast}
+                />
+              )}
           </div>
         </main>
       </div>

@@ -21,9 +21,18 @@ import {
   PlusCircle,
   BarChart2,
   UserPlus,
+  Wallet,
+  QrCode,
 } from 'lucide-react';
-import { Assessment, Student, StudentRegistration, UserRole } from '../types';
+import {
+  Assessment,
+  Student,
+  StudentPayment,
+  StudentRegistration,
+  UserRole,
+} from '../types';
 import { isCompetencyCategory, isTniOrPolriProgram } from '../lib/categories';
+import { formatRupiah } from '../lib/financeAccess';
 import { NavTab } from './Sidebar';
 
 interface OverviewDashboardProps {
@@ -31,6 +40,9 @@ interface OverviewDashboardProps {
   students: Student[];
   assessments: Assessment[];
   registrations?: StudentRegistration[];
+  payments?: StudentPayment[];
+  canViewFinance?: boolean;
+  attendanceActive?: boolean;
   linkedStudentIds: string[];
   onNavigate: (tab: NavTab, studentId?: string, section?: 'top' | 'grafik') => void;
   lastSyncedAt?: string;
@@ -42,13 +54,21 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   students,
   assessments,
   registrations = [],
+  payments = [],
+  canViewFinance = false,
+  attendanceActive = false,
   linkedStudentIds,
   onNavigate,
   lastSyncedAt,
   isDark,
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
-  const canInputGrades = roleView === 'admin' || roleView === 'pengajar';
+  const canInputGrades = roleView === 'team_it' || roleView === 'pengajar';
+  const canOpenAttendance =
+    roleView === 'team_it' ||
+    roleView === 'admin' ||
+    roleView === 'pengajar' ||
+    roleView === 'murid';
 
   const scopedStudents = useMemo(() => {
     if (!isLearnerSide) return students;
@@ -197,11 +217,35 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     };
   }, [registrations]);
 
+  const financeSummary = useMemo(() => {
+    const scoped = isLearnerSide
+      ? payments.filter((p) => linkedStudentIds.includes(p.studentId))
+      : payments;
+    const paid = scoped.reduce((sum, p) => sum + p.paidAmount, 0);
+    const remaining = scoped.reduce((sum, p) => sum + p.remainingAmount, 0);
+    return {
+      count: scoped.length,
+      paid,
+      remaining,
+      unpaidOrPartial: scoped.filter((p) => p.status !== 'LUNAS').length,
+    };
+  }, [payments, isLearnerSide, linkedStudentIds]);
+
   const roleHeadline: Record<UserRole, { title: string; subtitle: string }> = {
-    admin: {
-      title: 'Pusat Kendali Administrasi & Rapot Lembaga',
+    team_it: {
+      title: 'Pusat Kendali Penuh Team IT & Sistem Web',
       subtitle:
-        'Pantau sinkronisasi nilai Google Sheets, kelola hak akses pengguna, input nilai demo, dan terbitkan rapot PDF resmi.',
+        'Kontrol penuh seluruh web: kelola hak akses & user, pengaturan profil bimbel, nilai & rapot PDF, pembayaran, pendaftaran, dan absensi barcode.',
+    },
+    admin: {
+      title: 'Dasbor Pemantauan Admin (Lihat Saja + Absensi)',
+      subtitle:
+        'Mode pemantauan hanya-lihat untuk seluruh data rapot, pendaftaran, dan pembayaran, serta akses penuh membuka & mengaktifkan absensi barcode.',
+    },
+    bendahara: {
+      title: 'Dasbor Bendahara & Administrasi Pembayaran',
+      subtitle:
+        'Kelola tagihan biaya bimbel siswa, catat angsuran dan pelunasan, serta terbitkan kwitansi pembayaran resmi.',
     },
     pengajar: {
       title: 'Dasbor Pembina & Pengajar Bintang Cendikia',
@@ -257,6 +301,36 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {canOpenAttendance && (
+            <button
+              type="button"
+              onClick={() => onNavigate('attendance')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                attendanceActive
+                  ? 'bg-teal-600 text-white hover:bg-teal-700'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <QrCode className="w-4 h-4" />
+              <span>
+                {roleView === 'murid'
+                  ? attendanceActive
+                    ? 'Scan Barcode Absen (Aktif)'
+                    : 'Absensi Barcode'
+                  : 'Absensi Barcode 5 Menit'}
+              </span>
+            </button>
+          )}
+          {canViewFinance && (
+            <button
+              type="button"
+              onClick={() => onNavigate('payments')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 text-white text-sm font-medium rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Wallet className="w-4 h-4" />
+              <span>Pembayaran &amp; Biaya</span>
+            </button>
+          )}
           {canInputGrades && (
             <button
               type="button"
@@ -267,24 +341,65 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               <span>Input Nilai Demo</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('rapot', scopedStudents[0]?.id, 'grafik')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            <BarChart2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-            <span>Lihat Grafik</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('rapot', scopedStudents[0]?.id, 'top')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
-          >
-            <span>Buka Rapot &amp; Ekspor PDF</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          {roleView !== 'bendahara' && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('rapot', scopedStudents[0]?.id, 'grafik')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <BarChart2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                <span>Lihat Grafik</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('rapot', scopedStudents[0]?.id, 'top')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Buka Rapot &amp; Ekspor PDF</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {canViewFinance && (
+        <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Wallet className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
+            <div>
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Ringkasan Administrasi Pembayaran
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                Sudah dibayar: <strong className="font-mono">{formatRupiah(financeSummary.paid)}</strong> · Sisa tagihan:{' '}
+                <strong className="font-mono text-rose-700 dark:text-rose-400">
+                  {formatRupiah(financeSummary.remaining)}
+                </strong>{' '}
+                ({financeSummary.unpaidOrPartial} tagihan aktif)
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('payment-table')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 whitespace-nowrap"
+            >
+              <span>Tabel Pembayaran</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('payments')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 rounded-lg hover:bg-emerald-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <span>Ringkasan Biaya</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4-Column KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
