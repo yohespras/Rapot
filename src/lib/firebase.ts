@@ -82,6 +82,30 @@ export const googleSignIn = async (): Promise<{
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/unauthorized-domain') {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+      throw new Error(
+        `Domain "${host}" belum diizinkan untuk login Google. Tambahkan "${host}" di Firebase Console > Authentication > Settings > Authorized domains.`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.'
+      );
+    }
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request'
+    ) {
+      throw new Error('Login Google dibatalkan sebelum selesai.');
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }

@@ -92,10 +92,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         setAuthStatus(status);
         setShowBootstrapForm(status.bootstrapRequired);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
         setAuthStatus({ bootstrapRequired: false, envConfigured: false });
         setShowBootstrapForm(false);
+        setLocalError(
+          err instanceof Error
+            ? `Layanan login sementara belum merespons (${err.message}). Pastikan API server aktif atau gunakan Akun Google.`
+            : 'Layanan login sementara belum merespons. Pastikan API server aktif.'
+        );
       });
     return () => {
       active = false;
