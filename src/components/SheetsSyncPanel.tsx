@@ -10,31 +10,43 @@ import {
 } from 'lucide-react';
 import {
   Assessment,
+  AttendanceRecord,
   ConfirmDialogState,
   Student,
+  StudentPayment,
+  StudentRegistration,
+  StudentSensitivePii,
   SyncConfig,
   WorkspaceSpreadsheet,
 } from '../types';
 import { getAccessToken, googleSignIn } from '../lib/firebase';
 import {
+  BACKUP_SHEET_TABS,
+  backupAllWorkspaceDataToSheets,
+  buildAssessmentBackupRows,
   createMasterSpreadsheet,
   getSpreadsheetTabs,
   listDriveReports,
   listDriveSpreadsheets,
   readSheetValues,
-  writeSheetValues,
   WorkspaceAuthError,
 } from '../lib/workspaceApi';
 
 interface SheetsSyncPanelProps {
   students: Student[];
+  piiMap: Record<string, StudentSensitivePii>;
   assessments: Assessment[];
+  payments: StudentPayment[];
+  registrations: StudentRegistration[];
+  attendanceRecords: AttendanceRecord[];
   syncConfig: SyncConfig | null;
   onSaveSyncConfig: (config: {
     spreadsheetId: string;
     spreadsheetTitle: string;
     sheetName: string;
     autoSyncEnabled: boolean;
+    autoBackupMidnight?: boolean;
+    lastAutoBackupDate?: string;
     lastSyncedAt: string;
   }) => Promise<void>;
   onPullRowsFromSheet: (rows: string[][]) => Promise<number>;
@@ -45,7 +57,11 @@ interface SheetsSyncPanelProps {
 
 export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   students,
+  piiMap,
   assessments,
+  payments,
+  registrations,
+  attendanceRecords,
   syncConfig,
   onSaveSyncConfig,
   onPullRowsFromSheet,
@@ -64,6 +80,9 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   const [sheetTabs, setSheetTabs] = useState<string[]>([]);
   const [selectedTab, setSelectedTab] = useState(syncConfig?.sheetName || '');
   const [autoSync, setAutoSync] = useState(syncConfig?.autoSyncEnabled ?? true);
+  const [autoBackupMidnight, setAutoBackupMidnight] = useState(
+    syncConfig?.autoBackupMidnight ?? true
+  );
   const [loadingDrive, setLoadingDrive] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [needsReauth, setNeedsReauth] = useState(false);
@@ -74,50 +93,9 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
       setSelectedTitle(syncConfig.spreadsheetTitle);
       setSelectedTab(syncConfig.sheetName);
       setAutoSync(syncConfig.autoSyncEnabled);
+      setAutoBackupMidnight(syncConfig.autoBackupMidnight ?? true);
     }
   }, [syncConfig]);
-
-  const buildMasterRows = (): (string | number)[][] => {
-    const header = [
-      'ID_ASSESSMENT',
-      'ID_SISWA',
-      'NAMA_SISWA',
-      'GENDER',
-      'PERIODE',
-      'LABEL_PERIODE',
-      'KATEGORI',
-      'RANKING',
-      'LARI',
-      'PULL_UP_CHINNING',
-      'PUSH_UP',
-      'SIT_UP',
-      'SHUTTLE_RUN',
-      'BATERAI_A',
-      'BATERAI_B',
-      'TOTAL_NILAI',
-      'CATATAN_PEMBINA',
-    ];
-    const body = assessments.map((a) => [
-      a.id,
-      a.studentId,
-      a.studentName,
-      a.gender,
-      a.period,
-      a.periodLabel,
-      a.category,
-      a.ranking,
-      a.lari ?? '',
-      a.pullUpOrChinning ?? '',
-      a.pushUp ?? '',
-      a.sitUp ?? '',
-      a.shuttleRun ?? '',
-      a.bateraiA ?? '',
-      a.bateraiB ?? '',
-      a.totalNilai,
-      a.teacherNotes || '',
-    ]);
-    return [header, ...body];
-  };
 
   const loadDriveFiles = async () => {
     setLoadingDrive(true);
@@ -157,7 +135,19 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
       const token = await getAccessToken();
       const meta = await getSpreadsheetTabs(token, sheetId);
       setSheetTabs(meta.sheetTitles);
-      setSelectedTab(meta.sheetTitles[0] || '');
+      const firstTab = meta.sheetTitles[0] || BACKUP_SHEET_TABS.assessments;
+      setSelectedTab(firstTab);
+      if (!readOnly) {
+        await onSaveSyncConfig({
+          spreadsheetId: sheetId,
+          spreadsheetTitle: title || 'Master Data Bintang Cendikia',
+          sheetName: firstTab,
+          autoSyncEnabled: autoSync,
+          autoBackupMidnight,
+          lastAutoBackupDate: syncConfig?.lastAutoBackupDate,
+          lastSyncedAt: syncConfig?.lastSyncedAt || '',
+        });
+      }
     } catch (err) {
       if (err instanceof WorkspaceAuthError) {
         setNeedsReauth(true);
@@ -189,6 +179,8 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
         spreadsheetTitle: selectedTitle || 'Master Nilai Bintang Cendekia',
         sheetName: selectedTab,
         autoSyncEnabled: autoSync,
+        autoBackupMidnight,
+        lastAutoBackupDate: syncConfig?.lastAutoBackupDate,
         lastSyncedAt: nowStr,
       });
       onStatusToast(
@@ -218,19 +210,29 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
     }
     onRequestConfirm({
       open: true,
-      title: 'Perbarui Data Nilai di Google Sheets?',
-      description: `Operasi ini akan menulis ${assessments.length} baris data nilai siswa terbaru ke tab "${selectedTab}" pada spreadsheet "${selectedTitle}".`,
-      confirmLabel: 'Sinkronkan ke Sheets',
+      title: 'Simpan Semua Data ke Google Sheets?',
+      description: `Operasi ini akan menyinkronkan seluruh data (Nilai, Siswa, Pembayaran, Pendaftaran, & Absensi) ke spreadsheet "${selectedTitle}".`,
+      confirmLabel: 'Simpan Semua Data',
       details: [
         `Spreadsheet: ${selectedTitle}`,
-        `Tab Target: ${selectedTab}`,
-        `Jumlah Data: ${assessments.length} penilaian (${students.length} siswa)`,
+        `Tab Nilai Utama: ${selectedTab}`,
+        `Cakupan: ${assessments.length} nilai · ${students.length} siswa · ${payments.length} tagihan · ${registrations.length} pendaftar · ${attendanceRecords.length} absensi`,
       ],
       onConfirm: async () => {
         setSyncing(true);
         try {
           const token = await getAccessToken();
-          await writeSheetValues(token, selectedId, selectedTab, buildMasterRows());
+          await backupAllWorkspaceDataToSheets({
+            accessToken: token,
+            spreadsheetId: selectedId,
+            primarySheetName: selectedTab,
+            students,
+            piiMap,
+            assessments,
+            payments,
+            registrations,
+            attendanceRecords,
+          });
           const nowStr = new Date().toLocaleTimeString('id-ID', {
             hour: '2-digit',
             minute: '2-digit',
@@ -240,10 +242,12 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
             spreadsheetTitle: selectedTitle,
             sheetName: selectedTab,
             autoSyncEnabled: autoSync,
+            autoBackupMidnight,
+            lastAutoBackupDate: syncConfig?.lastAutoBackupDate,
             lastSyncedAt: nowStr,
           });
           onStatusToast(
-            'Data nilai berhasil dikirim ke Google Sheets.',
+            'Seluruh data berhasil disimpan ke Google Sheets.',
             'success'
           );
         } catch (err) {
@@ -265,11 +269,11 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
       open: true,
       title: 'Buat Master Google Spreadsheet Baru?',
       description:
-        'Aplikasi akan membuat file Google Sheets baru di Google Drive Anda bernama "Rapot Bintang Cendikia - Master Nilai 2026" dan mengisinya dengan data nilai terkini.',
+        'Aplikasi akan membuat file Google Sheets baru di Google Drive Anda bernama "Rapot Bintang Cendikia - Master Data 2026" berisi seluruh data (Nilai, Siswa, Pembayaran, Pendaftaran, & Absensi).',
       confirmLabel: 'Buat Spreadsheet',
       details: [
-        'Tab Awal: Data_Nilai_2026',
-        `Total Baris: ${assessments.length + 1} baris (termasuk header)`,
+        'Tab Otomatis: Data_Nilai, Data_Siswa, Data_Pembayaran, Data_Pendaftaran, Data_Absensi',
+        `Total Nilai: ${assessments.length} · Siswa: ${students.length}`,
       ],
       onConfirm: async () => {
         setSyncing(true);
@@ -277,28 +281,47 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
           const token = await getAccessToken();
           const created = await createMasterSpreadsheet(
             token,
-            'Rapot Bintang Cendikia - Master Nilai 2026',
-            'Data_Nilai_2026',
-            buildMasterRows()
+            'Rapot Bintang Cendikia - Master Data 2026',
+            BACKUP_SHEET_TABS.assessments,
+            buildAssessmentBackupRows(assessments)
           );
+          await backupAllWorkspaceDataToSheets({
+            accessToken: token,
+            spreadsheetId: created.spreadsheetId,
+            primarySheetName: created.sheetTitle,
+            students,
+            piiMap,
+            assessments,
+            payments,
+            registrations,
+            attendanceRecords,
+          });
           const nowStr = new Date().toLocaleTimeString('id-ID', {
             hour: '2-digit',
             minute: '2-digit',
           });
           setSelectedId(created.spreadsheetId);
-          setSelectedTitle('Rapot Bintang Cendikia - Master Nilai 2026');
-          setSheetTabs([created.sheetTitle]);
+          setSelectedTitle('Rapot Bintang Cendikia - Master Data 2026');
+          setSheetTabs([
+            BACKUP_SHEET_TABS.assessments,
+            BACKUP_SHEET_TABS.students,
+            BACKUP_SHEET_TABS.payments,
+            BACKUP_SHEET_TABS.registrations,
+            BACKUP_SHEET_TABS.attendance,
+          ]);
           setSelectedTab(created.sheetTitle);
           await onSaveSyncConfig({
             spreadsheetId: created.spreadsheetId,
-            spreadsheetTitle: 'Rapot Bintang Cendikia - Master Nilai 2026',
+            spreadsheetTitle: 'Rapot Bintang Cendikia - Master Data 2026',
             sheetName: created.sheetTitle,
             autoSyncEnabled: autoSync,
+            autoBackupMidnight,
+            lastAutoBackupDate: syncConfig?.lastAutoBackupDate,
             lastSyncedAt: nowStr,
           });
           await loadDriveFiles();
           onStatusToast(
-            'Master Spreadsheet baru berhasil dibuat & ditautkan!',
+            'Master Spreadsheet lengkap berhasil dibuat & ditautkan!',
             'success'
           );
         } catch (err) {
@@ -411,23 +434,49 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Active Sync Configuration */}
         <div className="xl:col-span-2 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div className="flex items-center gap-2.5">
               <FileSpreadsheet className="w-5 h-5 text-teal-700 dark:text-teal-400" />
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 Konfigurasi Spreadsheet Tertaut
               </h2>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoSync}
-                disabled={readOnly}
-                onChange={(e) => setAutoSync(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-[#0F4C81] focus:ring-[#0F4C81] disabled:opacity-50"
-              />
-              <span>Auto-Sync 30 Detik</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoBackupMidnight}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAutoBackupMidnight(checked);
+                    if (selectedId && selectedTab) {
+                      void onSaveSyncConfig({
+                        spreadsheetId: selectedId,
+                        spreadsheetTitle: selectedTitle || 'Master Data Bintang Cendikia',
+                        sheetName: selectedTab,
+                        autoSyncEnabled: autoSync,
+                        autoBackupMidnight: checked,
+                        lastAutoBackupDate: syncConfig?.lastAutoBackupDate,
+                        lastSyncedAt: syncConfig?.lastSyncedAt || '',
+                      });
+                    }
+                  }}
+                  className="rounded border-slate-300 dark:border-slate-600 text-[#0F4C81] focus:ring-[#0F4C81] disabled:opacity-50"
+                />
+                <span>Simpan Otomatis Semua Data 00:00 (Tanpa Notifikasi)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSync}
+                  disabled={readOnly}
+                  onChange={(e) => setAutoSync(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-[#0F4C81] focus:ring-[#0F4C81] disabled:opacity-50"
+                />
+                <span>Auto-Sync 30 Detik</span>
+              </label>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -498,7 +547,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
                 className="inline-flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap"
               >
                 <UploadCloud className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-                <span>Kirim Nilai ke Sheets</span>
+                <span>Simpan Semua Data ke Sheets</span>
               </button>
             </div>
           )}

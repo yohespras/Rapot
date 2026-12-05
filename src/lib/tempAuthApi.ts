@@ -9,6 +9,7 @@ import type {
   StudentPayment,
   StudentRegistration,
   StudentSensitivePii,
+  SyncConfig,
   TempAuthStatus,
   TemporaryAccount,
   UserRole,
@@ -34,6 +35,7 @@ export interface WorkspaceBootstrapData {
   attendanceSession: AttendanceSession | null;
   attendanceRecords: AttendanceRecord[];
   siteConfig: SiteConfigData | null;
+  syncConfig: SyncConfig | null;
 }
 
 async function apiJson<T>(
@@ -360,6 +362,29 @@ export async function saveWorkspaceSiteConfig(
     bearerToken
   );
   return data.siteConfig;
+}
+
+export async function saveWorkspaceSyncConfig(
+  bearerToken: string,
+  syncConfig: {
+    spreadsheetId: string;
+    spreadsheetTitle: string;
+    sheetName: string;
+    autoSyncEnabled: boolean;
+    autoBackupMidnight?: boolean;
+    lastAutoBackupDate?: string;
+    lastSyncedAt: string;
+  }
+): Promise<SyncConfig> {
+  const data = await apiJson<{ syncConfig: SyncConfig }>(
+    '/api/workspace/sync-config',
+    {
+      method: 'PUT',
+      body: JSON.stringify(syncConfig),
+    },
+    bearerToken
+  );
+  return data.syncConfig;
 }
 
 export async function updateWorkspaceRegistration(

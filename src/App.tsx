@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   collection,
@@ -30,6 +30,7 @@ import {
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   db,
+  getAccessToken,
   googleSignIn,
   handleFirestoreError,
   initAuth,
@@ -111,6 +112,7 @@ import {
   saveWorkspaceAttendanceSession,
   saveWorkspacePayment,
   saveWorkspaceSiteConfig,
+  saveWorkspaceSyncConfig,
   saveWorkspaceTeacherNote,
   submitPublicRegistration,
   TempSessionUser,
@@ -118,6 +120,7 @@ import {
   updateWorkspaceRegistration,
   updateWorkspaceStudentNid,
 } from './lib/tempAuthApi';
+import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { PublicPortalScreen } from './components/PublicPortalScreen';
@@ -199,7 +202,14 @@ function MainApp() {
   const [invitesList, setInvitesList] = useState<RoleInvite[]>([]);
   const [syncConfig, setSyncConfig] = useState<SyncConfig | null>(null);
   const [piiMap, setPiiMap] = useState<Record<string, StudentSensitivePii>>({});
-  const [workspaceConnected, setWorkspaceConnected] = useState(false);
+  const [, setWorkspaceConnected] = useState(false);
+
+  const authModeRef = useRef<'none' | 'firebase' | 'temp'>('none');
+  useEffect(() => {
+    authModeRef.current = authMode;
+  }, [authMode]);
+
+  const midnightBackupInFlightRef = useRef(false);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -237,10 +247,12 @@ function MainApp() {
     const unsub = initAuth(
       (user, token) => {
         setFirebaseUser(user);
-        setAuthMode('firebase');
-        setTempToken(null);
-        setTempUsername('');
         setWorkspaceConnected(Boolean(token));
+        if (authModeRef.current !== 'temp') {
+          setAuthMode('firebase');
+          setTempToken(null);
+          setTempUsername('');
+        }
         setAuthReady(true);
       },
       () => {
@@ -831,6 +843,7 @@ function MainApp() {
     if (boot.siteConfig) {
       setSiteConfig(mergeSiteConfig(boot.siteConfig));
     }
+    setSyncConfig(boot.syncConfig || null);
     setTempAccounts(tempList);
     setUsersList([]);
     setInvitesList([]);
@@ -1475,16 +1488,54 @@ function MainApp() {
     spreadsheetTitle: string;
     sheetName: string;
     autoSyncEnabled: boolean;
+    autoBackupMidnight?: boolean;
+    lastAutoBackupDate?: string;
     lastSyncedAt: string;
   }) => {
+    try {
+      if (cfg.autoBackupMidnight !== undefined) {
+        localStorage.setItem(
+          'bc_auto_backup_midnight_v1',
+          cfg.autoBackupMidnight ? '1' : '0'
+        );
+      }
+      if (cfg.lastAutoBackupDate) {
+        localStorage.setItem('bc_sheets_midnight_backup_date_v1', cfg.lastAutoBackupDate);
+      }
+    } catch {
+      // Ignore storage write error
+    }
+
+    if (authMode === 'temp' && tempToken) {
+      const saved = await saveWorkspaceSyncConfig(tempToken, cfg);
+      setSyncConfig(saved);
+      return;
+    }
+
     if (!firebaseUser) return;
     try {
-      await setDoc(doc(db, 'syncConfigs', 'main'), {
+      const firestorePayload: {
+        id: string;
+        spreadsheetId: string;
+        spreadsheetTitle: string;
+        sheetName: string;
+        autoSyncEnabled: boolean;
+        lastSyncedAt?: string;
+        updatedBy: string;
+        updatedAt: ReturnType<typeof serverTimestamp>;
+      } = {
         id: 'main',
-        ...cfg,
+        spreadsheetId: cfg.spreadsheetId,
+        spreadsheetTitle: cfg.spreadsheetTitle,
+        sheetName: cfg.sheetName,
+        autoSyncEnabled: cfg.autoSyncEnabled,
         updatedBy: firebaseUser.uid,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cfg.lastSyncedAt) {
+        firestorePayload.lastSyncedAt = cfg.lastSyncedAt.slice(0, 64);
+      }
+      await setDoc(doc(db, 'syncConfigs', 'main'), firestorePayload);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'syncConfigs/main');
     }
@@ -2917,6 +2968,10 @@ function MainApp() {
       setActiveTab('overview');
       return;
     }
+    if (activeTab === 'access' && effectiveRoleView !== 'team_it') {
+      setActiveTab('overview');
+      return;
+    }
     if (
       activeTab === 'attendance' &&
       effectiveRoleView !== 'team_it' &&
@@ -2927,6 +2982,106 @@ function MainApp() {
       setActiveTab('overview');
     }
   }, [activeTab, effectiveRoleView, canViewFinance]);
+
+  // Silent daily 00:00 WIB automatic full-data backup to Google Spreadsheets (no notification)
+  useEffect(() => {
+    if (effectiveRoleView !== 'team_it' && effectiveRoleView !== 'pengajar') {
+      return;
+    }
+    if (!syncConfig?.spreadsheetId) return;
+
+    let prefEnabled = syncConfig.autoBackupMidnight ?? true;
+    try {
+      const savedPref = localStorage.getItem('bc_auto_backup_midnight_v1');
+      if (savedPref === '0') prefEnabled = false;
+    } catch {
+      // Ignore storage error
+    }
+    if (!prefEnabled) return;
+
+    const runSilentMidnightBackup = async () => {
+      if (midnightBackupInFlightRef.current) return;
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Jakarta',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(now);
+
+      const getPart = (type: string) =>
+        parts.find((p) => p.type === type)?.value || '';
+      const hour = getPart('hour');
+      const minute = Number(getPart('minute') || '99');
+      const dateKey = `${getPart('year')}-${getPart('month')}-${getPart('day')}`;
+
+      if (hour !== '00' || minute > 5) return;
+
+      let alreadyBackedToday = syncConfig.lastAutoBackupDate === dateKey;
+      try {
+        if (localStorage.getItem('bc_sheets_midnight_backup_date_v1') === dateKey) {
+          alreadyBackedToday = true;
+        }
+      } catch {
+        // Ignore storage error
+      }
+      if (alreadyBackedToday) return;
+
+      const token = await getAccessToken();
+      if (!token) return;
+
+      midnightBackupInFlightRef.current = true;
+      try {
+        await backupAllWorkspaceDataToSheets({
+          accessToken: token,
+          spreadsheetId: syncConfig.spreadsheetId,
+          primarySheetName: syncConfig.sheetName,
+          students,
+          piiMap,
+          assessments,
+          payments,
+          registrations,
+          attendanceRecords,
+        });
+        try {
+          localStorage.setItem('bc_sheets_midnight_backup_date_v1', dateKey);
+        } catch {
+          // Ignore storage error
+        }
+        await handleSaveSyncConfig({
+          spreadsheetId: syncConfig.spreadsheetId,
+          spreadsheetTitle: syncConfig.spreadsheetTitle,
+          sheetName: syncConfig.sheetName,
+          autoSyncEnabled: syncConfig.autoSyncEnabled,
+          autoBackupMidnight: true,
+          lastAutoBackupDate: dateKey,
+          lastSyncedAt: `00:00 WIB · ${dateKey}`,
+        });
+      } catch {
+        // Silent automatic retry on next interval without showing notifications
+      } finally {
+        midnightBackupInFlightRef.current = false;
+      }
+    };
+
+    void runSilentMidnightBackup();
+    const intervalId = setInterval(() => {
+      void runSilentMidnightBackup();
+    }, 30000);
+    return () => clearInterval(intervalId);
+  }, [
+    effectiveRoleView,
+    syncConfig,
+    students,
+    piiMap,
+    assessments,
+    payments,
+    registrations,
+    attendanceRecords,
+  ]);
 
   const handleSwitchRoleView = (nextRole: UserRole) => {
     if (userAccount?.role !== 'team_it') {
@@ -2941,6 +3096,13 @@ function MainApp() {
 
     const isFinanceTab =
       activeTab === 'payments' || activeTab === 'payment-table';
+
+    if (nextRole === 'admin') {
+      if (activeTab === 'access') {
+        setActiveTab('overview');
+      }
+      return;
+    }
 
     if (nextRole === 'bendahara') {
       if (
@@ -3229,24 +3391,6 @@ function MainApp() {
                 </>
               )}
             </button>
-
-            {!workspaceConnected && (
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await handleGoogleLogin();
-                    showToast('Token Google Workspace aktif.', 'success');
-                  } catch {
-                    showToast('Gagal menghubungkan Google Workspace.', 'error');
-                  }
-                }}
-                className="px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
-              >
-                <span className="sm:hidden">Google</span>
-                <span className="hidden sm:inline">Hubungkan Google</span>
-              </button>
-            )}
           </div>
         </header>
 
@@ -3393,7 +3537,11 @@ function MainApp() {
                 effectiveRoleView === 'pengajar') && (
                 <SheetsSyncPanel
                   students={students}
+                  piiMap={piiMap}
                   assessments={assessments}
+                  payments={payments}
+                  registrations={registrations}
+                  attendanceRecords={attendanceRecords}
                   syncConfig={syncConfig}
                   readOnly={effectiveRoleView === 'admin'}
                   onSaveSyncConfig={handleSaveSyncConfig}
@@ -3421,28 +3569,27 @@ function MainApp() {
                 />
               )}
 
-            {activeTab === 'access' &&
-              (effectiveRoleView === 'team_it' || effectiveRoleView === 'admin') && (
-                <AccessControlPanel
-                  currentUserUid={userAccount.uid}
-                  users={usersList}
-                  invites={invitesList}
-                  tempAccounts={tempAccounts}
-                  students={students}
-                  piiMap={piiMap}
-                  readOnly={effectiveRoleView === 'admin'}
-                  onCreateTempAccount={handleCreateTempAccount}
-                  onCreateTempStudentPair={handleCreateTempStudentPair}
-                  onUpdateTempAccount={handleUpdateTempAccount}
-                  onDeleteTempAccount={handleDeleteTempAccount}
-                  onCreateInvite={handleCreateInvite}
-                  onUpdateUserRole={handleUpdateUserRole}
-                  onUpdateUserFinanceAccess={handleUpdateUserFinanceAccess}
-                  onUpdateUserDisplayName={handleUpdateUserDisplayName}
-                  onToggleUserStatus={handleToggleUserStatus}
-                  onStatusToast={showToast}
-                />
-              )}
+            {activeTab === 'access' && effectiveRoleView === 'team_it' && (
+              <AccessControlPanel
+                currentUserUid={userAccount.uid}
+                users={usersList}
+                invites={invitesList}
+                tempAccounts={tempAccounts}
+                students={students}
+                piiMap={piiMap}
+                readOnly={false}
+                onCreateTempAccount={handleCreateTempAccount}
+                onCreateTempStudentPair={handleCreateTempStudentPair}
+                onUpdateTempAccount={handleUpdateTempAccount}
+                onDeleteTempAccount={handleDeleteTempAccount}
+                onCreateInvite={handleCreateInvite}
+                onUpdateUserRole={handleUpdateUserRole}
+                onUpdateUserFinanceAccess={handleUpdateUserFinanceAccess}
+                onUpdateUserDisplayName={handleUpdateUserDisplayName}
+                onToggleUserStatus={handleToggleUserStatus}
+                onStatusToast={showToast}
+              />
+            )}
           </div>
         </main>
       </div>

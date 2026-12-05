@@ -1,4 +1,13 @@
-import { WorkspaceCalendarEvent, WorkspaceSpreadsheet } from '../types';
+import {
+  Assessment,
+  AttendanceRecord,
+  Student,
+  StudentPayment,
+  StudentRegistration,
+  StudentSensitivePii,
+  WorkspaceCalendarEvent,
+  WorkspaceSpreadsheet,
+} from '../types';
 
 export class WorkspaceAuthError extends Error {
   constructor(message: string) {
@@ -206,6 +215,268 @@ export async function writeSheetValues(
       }),
     }
   );
+}
+
+export const BACKUP_SHEET_TABS = {
+  assessments: 'Data_Nilai',
+  students: 'Data_Siswa',
+  payments: 'Data_Pembayaran',
+  registrations: 'Data_Pendaftaran',
+  attendance: 'Data_Absensi',
+} as const;
+
+export function buildAssessmentBackupRows(
+  assessments: Assessment[]
+): (string | number)[][] {
+  const header = [
+    'ID_ASSESSMENT',
+    'ID_SISWA',
+    'NAMA_SISWA',
+    'GENDER',
+    'PERIODE',
+    'LABEL_PERIODE',
+    'KATEGORI',
+    'RANKING',
+    'LARI',
+    'PULL_UP_CHINNING',
+    'PUSH_UP',
+    'SIT_UP',
+    'SHUTTLE_RUN',
+    'BATERAI_A',
+    'BATERAI_B',
+    'TOTAL_NILAI',
+    'CATATAN_PEMBINA',
+  ];
+  const body = assessments.map((a) => [
+    a.id,
+    a.studentId,
+    a.studentName,
+    a.gender,
+    a.period,
+    a.periodLabel,
+    a.category,
+    a.ranking,
+    a.lari ?? '',
+    a.pullUpOrChinning ?? '',
+    a.pushUp ?? '',
+    a.sitUp ?? '',
+    a.shuttleRun ?? '',
+    a.bateraiA ?? '',
+    a.bateraiB ?? '',
+    a.totalNilai,
+    a.teacherNotes || '',
+  ]);
+  return [header, ...body];
+}
+
+export async function ensureSpreadsheetTabs(
+  accessToken: string | null,
+  spreadsheetId: string,
+  requiredTabs: string[]
+): Promise<string[]> {
+  const meta = await getSpreadsheetTabs(accessToken, spreadsheetId);
+  const existingSet = new Set(meta.sheetTitles);
+  const missing = requiredTabs.filter((t) => t && !existingSet.has(t));
+  if (missing.length > 0) {
+    await workspaceFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requests: missing.map((title) => ({
+            addSheet: { properties: { title } },
+          })),
+        }),
+      }
+    );
+  }
+  return [...meta.sheetTitles, ...missing];
+}
+
+export async function backupAllWorkspaceDataToSheets(params: {
+  accessToken: string | null;
+  spreadsheetId: string;
+  primarySheetName?: string;
+  students: Student[];
+  piiMap: Record<string, StudentSensitivePii>;
+  assessments: Assessment[];
+  payments: StudentPayment[];
+  registrations: StudentRegistration[];
+  attendanceRecords: AttendanceRecord[];
+}): Promise<void> {
+  const {
+    accessToken,
+    spreadsheetId,
+    primarySheetName,
+    students,
+    piiMap,
+    assessments,
+    payments,
+    registrations,
+    attendanceRecords,
+  } = params;
+
+  const targetTabs: string[] = [
+    BACKUP_SHEET_TABS.assessments,
+    BACKUP_SHEET_TABS.students,
+    BACKUP_SHEET_TABS.payments,
+    BACKUP_SHEET_TABS.registrations,
+    BACKUP_SHEET_TABS.attendance,
+  ];
+  if (primarySheetName && !targetTabs.includes(primarySheetName)) {
+    targetTabs.unshift(primarySheetName);
+  }
+
+  await ensureSpreadsheetTabs(accessToken, spreadsheetId, targetTabs);
+
+  const assessmentRows = buildAssessmentBackupRows(assessments);
+
+  const studentRows: (string | number)[][] = [
+    [
+      'ID_SISWA',
+      'NID',
+      'NIS',
+      'NAMA_SISWA',
+      'GENDER',
+      'PROGRAM',
+      'GELOMBANG',
+      'NAMA_ORANG_TUA',
+      'NO_HP_ORANG_TUA',
+      'ALAMAT',
+      'TARGET_AKADEMI',
+    ],
+    ...students.map((s) => {
+      const pii = piiMap[s.id];
+      return [
+        s.id,
+        s.nid || '',
+        s.nis,
+        s.name,
+        s.gender,
+        s.program,
+        s.batch,
+        pii?.parentName || '',
+        pii?.parentPhone || '',
+        pii?.address || '',
+        pii?.targetAcademy || '',
+      ];
+    }),
+  ];
+
+  const paymentRows: (string | number)[][] = [
+    [
+      'NO_INVOICE',
+      'ID_SISWA',
+      'NAMA_SISWA',
+      'NID',
+      'PROGRAM',
+      'KATEGORI',
+      'JUDUL_TAGIHAN',
+      'PERIODE',
+      'TOTAL_TAGIHAN',
+      'SUDAH_DIBAYAR',
+      'SISA_TAGIHAN',
+      'STATUS',
+      'JATUH_TEMPO',
+      'TANGGAL_BAYAR',
+      'METODE',
+    ],
+    ...payments.map((p) => [
+      p.invoiceNo,
+      p.studentId,
+      p.studentName,
+      p.nid,
+      p.program,
+      p.category,
+      p.title,
+      p.period,
+      p.totalAmount,
+      p.paidAmount,
+      p.remainingAmount,
+      p.status,
+      p.dueDate,
+      p.paidDate || '',
+      p.paymentMethod,
+    ]),
+  ];
+
+  const registrationRows: (string | number)[][] = [
+    [
+      'ID_PENDAFTARAN',
+      'NID',
+      'NAMA_LENGKAP',
+      'PROGRAM',
+      'GENDER',
+      'NO_HP',
+      'NO_HP_ORANG_TUA',
+      'EMAIL',
+      'STATUS_SEKOLAH',
+      'ASAL_SEKOLAH',
+      'STATUS_PENDAFTARAN',
+      'TANGGAL_DAFTAR',
+    ],
+    ...registrations.map((r) => [
+      r.id,
+      r.nid || '',
+      r.fullName,
+      r.program,
+      r.gender,
+      r.phone,
+      r.parentPhone,
+      r.email,
+      r.schoolStatus,
+      r.schoolDetail,
+      r.status,
+      r.registeredAtIso || '',
+    ]),
+  ];
+
+  const attendanceRows: (string | number)[][] = [
+    [
+      'ID_ABSEN',
+      'TANGGAL',
+      'ID_SISWA',
+      'NAMA_SISWA',
+      'NID',
+      'PROGRAM',
+      'STATUS',
+      'METODE',
+      'WAKTU_CHECKIN',
+      'PETUGAS',
+    ],
+    ...attendanceRecords.map((r) => [
+      r.id,
+      r.dateKey,
+      r.studentId,
+      r.studentName,
+      r.nid,
+      r.program,
+      r.status,
+      r.method,
+      r.checkedInAtIso,
+      r.verifiedByName || '',
+    ]),
+  ];
+
+  const writes: Array<Promise<void>> = [
+    writeSheetValues(accessToken, spreadsheetId, BACKUP_SHEET_TABS.assessments, assessmentRows),
+    writeSheetValues(accessToken, spreadsheetId, BACKUP_SHEET_TABS.students, studentRows),
+    writeSheetValues(accessToken, spreadsheetId, BACKUP_SHEET_TABS.payments, paymentRows),
+    writeSheetValues(accessToken, spreadsheetId, BACKUP_SHEET_TABS.registrations, registrationRows),
+    writeSheetValues(accessToken, spreadsheetId, BACKUP_SHEET_TABS.attendance, attendanceRows),
+  ];
+
+  if (primarySheetName && primarySheetName !== BACKUP_SHEET_TABS.assessments) {
+    writes.push(
+      writeSheetValues(accessToken, spreadsheetId, primarySheetName, assessmentRows)
+    );
+  }
+
+  await Promise.all(writes);
 }
 
 // --- Google Docs API ---

@@ -219,7 +219,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'access',
       label: 'Hak Akses & Enkripsi',
       icon: Shield,
-      roles: ['team_it', 'admin'],
+      roles: ['team_it'],
       group: 'system',
     },
   ];

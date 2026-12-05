@@ -140,6 +140,8 @@ export interface SyncConfig {
   spreadsheetTitle: string;
   sheetName: string;
   autoSyncEnabled: boolean;
+  autoBackupMidnight?: boolean;
+  lastAutoBackupDate?: string;
   lastSyncedAt?: string;
   updatedBy: string;
   updatedAt?: unknown;

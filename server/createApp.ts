@@ -30,6 +30,7 @@ import type {
   StudentPayment,
   StudentRegistration,
   StudentSensitivePii,
+  SyncConfig,
   TemporaryAccount,
   UserRole,
 } from '../src/types.ts';
@@ -1570,6 +1571,13 @@ export function createApiApp(): Express {
         .get() as { value_json: string } | undefined;
       const siteConfig = kvRow ? (JSON.parse(kvRow.value_json) as SiteConfigData) : null;
 
+      const syncKvRow = isOperational
+        ? (sqlite
+            .prepare("SELECT value_json FROM app_kv WHERE key = 'sync_config'")
+            .get() as { value_json: string } | undefined)
+        : undefined;
+      const syncConfig = syncKvRow ? (JSON.parse(syncKvRow.value_json) as SyncConfig) : null;
+
       res.json({
         students,
         piiMap,
@@ -1579,6 +1587,7 @@ export function createApiApp(): Express {
         attendanceSession,
         attendanceRecords,
         siteConfig,
+        syncConfig,
       });
     }
   );
@@ -1814,6 +1823,39 @@ export function createApiApp(): Express {
         .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('site_config', ?)")
         .run(JSON.stringify(cfg));
       res.json({ siteConfig: cfg });
+    }
+  );
+
+  app.put(
+    '/api/workspace/sync-config',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
+        res.status(403).json({
+          error: 'Hanya Team IT atau Pengajar yang dapat menyimpan konfigurasi Google Sheets.',
+        });
+        return;
+      }
+      const body = req.body as Partial<SyncConfig>;
+      const cleanConfig: SyncConfig = {
+        id: 'main',
+        spreadsheetId: String(body.spreadsheetId || '').slice(0, 180),
+        spreadsheetTitle: String(body.spreadsheetTitle || '').slice(0, 180),
+        sheetName: String(body.sheetName || '').slice(0, 120),
+        autoSyncEnabled: Boolean(body.autoSyncEnabled),
+        autoBackupMidnight:
+          body.autoBackupMidnight === undefined ? true : Boolean(body.autoBackupMidnight),
+        lastAutoBackupDate: body.lastAutoBackupDate
+          ? String(body.lastAutoBackupDate).slice(0, 20)
+          : undefined,
+        lastSyncedAt: body.lastSyncedAt ? String(body.lastSyncedAt).slice(0, 64) : undefined,
+        updatedBy: actor.uid,
+      };
+      sqlite
+        .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('sync_config', ?)")
+        .run(JSON.stringify(cleanConfig));
+      res.json({ syncConfig: cleanConfig });
     }
   );
 
