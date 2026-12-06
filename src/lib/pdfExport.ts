@@ -15,6 +15,7 @@ import {
 import { sha256Hex } from './crypto';
 import { formatRupiah } from './financeAccess';
 import { DEFAULT_LOGO_SVG_SOURCE, getActiveBrandLogoUrl } from './brandLogo';
+import type { GuideSection } from '../data/teamItGuideData';
 
 export type ReportExportScope = 'monthly' | 'all';
 
@@ -1626,4 +1627,192 @@ export async function generatePaymentReceiptPdf(
   const fileName = `Kwitansi_${safeInvoice}_${safeName}.pdf`;
   doc.save(fileName);
   return { fileName, digest };
+}
+
+export async function exportTeamItGuidePdf(
+  sections: GuideSection[]
+): Promise<string> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const { headerLogoPng, watermarkPng } = await renderBrandAssetsForPdf();
+
+  const watermarkedPages = new Set<number>();
+  const ensurePageWatermark = (pageNumber: number) => {
+    if (!watermarkPng || watermarkedPages.has(pageNumber)) return;
+    watermarkedPages.add(pageNumber);
+    const wmSize = 104;
+    doc.addImage(
+      watermarkPng,
+      'PNG',
+      (pageWidth - wmSize) / 2,
+      (pageHeight - wmSize) / 2 + 12,
+      wmSize,
+      wmSize
+    );
+  };
+
+  ensurePageWatermark(1);
+
+  // Header Banner
+  doc.setFillColor(15, 76, 129);
+  doc.rect(0, 0, pageWidth, 34, 'F');
+  doc.setFillColor(15, 118, 110);
+  doc.rect(0, 34, pageWidth, 2.2, 'F');
+
+  if (headerLogoPng) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(14, 6.5, 21, 21, 3, 3, 'F');
+    doc.addImage(headerLogoPng, 'PNG', 15.5, 8, 18, 18);
+  }
+
+  const textLeft = headerLogoPng ? 40 : 14;
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text('PANDUAN OPERASIONAL TEAM IT', textLeft, 14.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(
+    'Portal Rapot Bintang Cendikia · TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN',
+    textLeft,
+    21
+  );
+
+  const printedDate = new Date().toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+  doc.setFontSize(8.2);
+  doc.text(`Pembaruan Dokumen: ${printedDate}`, textLeft, 27.5);
+
+  let currentY = 44;
+  const maxContentW = pageWidth - 28;
+
+  const ensureSpace = (neededHeight: number) => {
+    if (currentY + neededHeight > pageHeight - 18) {
+      doc.addPage();
+      ensurePageWatermark(doc.getNumberOfPages());
+      currentY = 18;
+    }
+  };
+
+  sections.forEach((sec, secIdx) => {
+    ensureSpace(26);
+
+    // Chapter pill-free header bar
+    doc.setFillColor(241, 245, 249);
+    doc.roundedRect(14, currentY, maxContentW, 11.5, 1.5, 1.5, 'F');
+    doc.setFillColor(15, 76, 129);
+    doc.rect(14, currentY, 2.2, 11.5, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 76, 129);
+    doc.text(`${sec.chapter.toUpperCase()} · ${sec.title}`, 19, currentY + 7.4);
+    currentY += 15;
+
+    // Summary
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(51, 65, 85);
+    const summaryLines = doc.splitTextToSize(sec.summary, maxContentW) as string[];
+    ensureSpace(summaryLines.length * 4.5 + 4);
+    doc.text(summaryLines, 14, currentY);
+    currentY += summaryLines.length * 4.5 + 3.5;
+
+    // Numbered steps
+    sec.steps.forEach((step, idx) => {
+      const stepLines = doc.splitTextToSize(step, maxContentW - 8) as string[];
+      ensureSpace(stepLines.length * 4.4 + 2.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.8);
+      doc.setTextColor(15, 76, 129);
+      doc.text(`${idx + 1}.`, 14.5, currentY);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(30, 41, 59);
+      doc.text(stepLines, 21, currentY);
+      currentY += stepLines.length * 4.4 + 2;
+    });
+
+    // Optional Table
+    if (sec.table) {
+      ensureSpace(24);
+      autoTable(doc, {
+        startY: currentY + 1.5,
+        margin: { left: 14, right: 14 },
+        theme: 'grid',
+        headStyles: {
+          fillColor: [15, 76, 129],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 8.5,
+        },
+        styles: {
+          fontSize: 8.2,
+          cellPadding: 2.3,
+          textColor: [30, 41, 59],
+          lineColor: [203, 213, 225],
+          lineWidth: 0.25,
+          overflow: 'linebreak',
+        },
+        columnStyles: {
+          0: { fontStyle: 'bold', cellWidth: 42 },
+        },
+        head: [sec.table.headers],
+        body: sec.table.rows,
+        didDrawPage: (data) => ensurePageWatermark(data.pageNumber),
+      });
+
+      currentY =
+        ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+          ?.finalY || currentY + 25) + 5;
+    }
+
+    // Optional Notes
+    if (sec.notes && sec.notes.length > 0) {
+      sec.notes.forEach((note) => {
+        const noteText = `Catatan: ${note}`;
+        const noteLines = doc.splitTextToSize(noteText, maxContentW - 6) as string[];
+        const boxH = noteLines.length * 4.2 + 4.5;
+        ensureSpace(boxH + 3);
+        doc.setFillColor(254, 252, 232);
+        doc.setDrawColor(253, 224, 71);
+        doc.roundedRect(14, currentY, maxContentW, boxH, 1.5, 1.5, 'FD');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.3);
+        doc.setTextColor(120, 53, 15);
+        doc.text(noteLines, 17, currentY + 4.8);
+        currentY += boxH + 4;
+      });
+    }
+
+    if (secIdx < sections.length - 1) {
+      currentY += 4;
+    }
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Panduan Resmi Team IT · Lembaga Bimbingan Belajar Bintang Cendekia',
+      14,
+      pageHeight - 9
+    );
+    doc.text(`Halaman ${p} / ${totalPages}`, pageWidth - 14, pageHeight - 9, {
+      align: 'right',
+    });
+  }
+
+  const fileName = 'Panduan_Team_IT_Rapot_Bintang_Cendikia.pdf';
+  doc.save(fileName);
+  return fileName;
 }

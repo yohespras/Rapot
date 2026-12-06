@@ -86,7 +86,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [bootUsername, setBootUsername] = useState('teamit');
   const [bootPassword, setBootPassword] = useState('');
   const [showBootPassword, setShowBootPassword] = useState(false);
-  const [bootDurationHours, setBootDurationHours] = useState<number>(24 * 7);
+  const [bootDurationHours, setBootDurationHours] = useState<number>(0);
   const [copiedBoot, setCopiedBoot] = useState(false);
 
   // Invite claim state (Google Sign-In pending account)
@@ -100,7 +100,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       .then((status) => {
         if (!active) return;
         setAuthStatus(status);
-        if (allowTeamItBootstrap && !participantOnly && status.bootstrapRequired) {
+        if (teamItOnly && allowTeamItBootstrap && !participantOnly && status.bootstrapRequired) {
           setShowBootstrapForm(true);
         }
       })
@@ -117,7 +117,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [allowTeamItBootstrap, participantOnly]);
+  }, [allowTeamItBootstrap, participantOnly, teamItOnly]);
 
   const handleTempLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

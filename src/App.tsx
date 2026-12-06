@@ -138,6 +138,7 @@ import { SiteSettingsPanel } from './components/SiteSettingsPanel';
 import { RegistrationsDashboardPanel } from './components/RegistrationsDashboardPanel';
 import { PaymentsPanel } from './components/PaymentsPanel';
 import { AttendancePanel } from './components/AttendancePanel';
+import { TeamItGuidePanel } from './components/TeamItGuidePanel';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const INSTITUTION_CRYPTO_SEED = 'BINTANG-CENDEKIA-2026-SECURE-KEY';
@@ -3094,7 +3095,10 @@ function MainApp() {
       setActiveTab('overview');
       return;
     }
-    if (activeTab === 'access' && effectiveRoleView !== 'team_it') {
+    if (
+      (activeTab === 'access' || activeTab === 'teamit-guide') &&
+      effectiveRoleView !== 'team_it'
+    ) {
       setActiveTab('overview');
       return;
     }
@@ -3224,7 +3228,7 @@ function MainApp() {
       activeTab === 'payments' || activeTab === 'payment-table';
 
     if (nextRole === 'admin') {
-      if (activeTab === 'access') {
+      if (activeTab === 'access' || activeTab === 'teamit-guide') {
         setActiveTab('overview');
       }
       return;
@@ -3261,6 +3265,7 @@ function MainApp() {
         activeTab === 'sheets' ||
         activeTab === 'settings-bimbel' ||
         activeTab === 'access' ||
+        activeTab === 'teamit-guide' ||
         (isFinanceTab && nextFinance === 'none')
       ) {
         setActiveTab('overview');
@@ -3271,6 +3276,7 @@ function MainApp() {
     if (
       nextRole === 'pengajar' &&
       (activeTab === 'access' ||
+        activeTab === 'teamit-guide' ||
         activeTab === 'settings-bimbel' ||
         (isFinanceTab && nextFinance === 'none'))
     ) {
@@ -3327,7 +3333,7 @@ function MainApp() {
           logoUrl={siteConfig.profile.logoUrl}
           participantOnly={isParticipantLink}
           teamItOnly={isTeamItLink && !isParticipantLink}
-          allowTeamItBootstrap={allowTeamItBootstrap && !isParticipantLink}
+          allowTeamItBootstrap={!isParticipantLink}
         />
       );
     }
@@ -3409,6 +3415,7 @@ function MainApp() {
     calendar: 'Jadwal & Google Calendar',
     'settings-bimbel': 'Pengaturan Logo, Profil & Galeri',
     access: 'Hak Akses Peran & Enkripsi',
+    'teamit-guide': 'Panduan Operasional Team IT',
   };
 
   const activeInputMode: AssessmentCategory | null =
@@ -3723,6 +3730,10 @@ function MainApp() {
                 onToggleUserStatus={handleToggleUserStatus}
                 onStatusToast={showToast}
               />
+            )}
+
+            {activeTab === 'teamit-guide' && effectiveRoleView === 'team_it' && (
+              <TeamItGuidePanel onStatusToast={showToast} />
             )}
           </div>
         </main>

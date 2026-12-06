@@ -18,6 +18,7 @@ import {
   Wallet,
   Table2,
   QrCode,
+  BookOpen,
   X,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
@@ -40,7 +41,8 @@ export type NavTab =
   | 'sheets'
   | 'calendar'
   | 'settings-bimbel'
-  | 'access';
+  | 'access'
+  | 'teamit-guide';
 
 export function isInputNavTab(tab: NavTab): boolean {
   return (
@@ -219,6 +221,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'access',
       label: 'Hak Akses & Enkripsi',
       icon: Shield,
+      roles: ['team_it'],
+      group: 'system',
+    },
+    {
+      id: 'teamit-guide',
+      label: 'Panduan Team IT',
+      icon: BookOpen,
       roles: ['team_it'],
       group: 'system',
     },
