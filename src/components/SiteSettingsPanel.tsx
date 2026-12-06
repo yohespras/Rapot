@@ -27,7 +27,9 @@ import {
   PRESET_IMAGE_MAP,
   resolveSiteImageUrl,
 } from '../data/siteDefaults';
-import { compressImageFile } from '../lib/imageUtils';
+import { compressImageFile, compressLogoFile } from '../lib/imageUtils';
+import { DEFAULT_LOGO_DATA_URI } from '../lib/brandLogo';
+import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap } from './BimbelLocationMap';
 
 interface SiteSettingsPanelProps {
@@ -146,6 +148,64 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
         err instanceof Error ? err.message : 'Gagal memproses gambar.',
         'error'
       );
+    }
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressedLogo = await compressLogoFile(file);
+      const nextDraft: SiteConfigData = {
+        ...draft,
+        profile: {
+          ...draft.profile,
+          logoUrl: compressedLogo,
+        },
+      };
+      setDraft(nextDraft);
+      setSaving(true);
+      try {
+        await onSaveSiteConfig(nextDraft);
+        onStatusToast(
+          'Logo lembaga & icon web berhasil diperbarui.',
+          'success'
+        );
+      } finally {
+        setSaving(false);
+      }
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memproses file logo.',
+        'error'
+      );
+    }
+  };
+
+  const handleResetLogoToDefault = async () => {
+    const nextDraft: SiteConfigData = {
+      ...draft,
+      profile: {
+        ...draft.profile,
+        logoUrl: '',
+      },
+    };
+    setDraft(nextDraft);
+    setSaving(true);
+    try {
+      await onSaveSiteConfig(nextDraft);
+      onStatusToast(
+        'Logo lembaga & icon web dikembalikan ke emblem bawaan.',
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal mengembalikan logo bawaan.',
+        'error'
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -358,10 +418,10 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-            Pengaturan Profil Bimbel &amp; Galeri
+            Pengaturan Logo, Profil Bimbel &amp; Galeri
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Atur profil lembaga sebelum login, foto hero, galeri latihan, dan galeri alumni secara langsung.
+            Atur logo lembaga (otomatis menjadi icon web), profil sebelum login, foto hero, galeri latihan, dan galeri alumni.
           </p>
         </div>
 
@@ -836,8 +896,76 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Hero Photo & Highlight Stats */}
+          {/* Right Column: Logo & Icon Web, Hero Photo & Highlight Stats */}
           <div className="lg:col-span-4 space-y-6">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    Pengaturan Logo &amp; Icon Web
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Otomatis diterapkan ke logo aplikasi, halaman login, kop rapot PDF, dan favicon tab browser.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                <div className="w-20 h-20 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center p-2 shrink-0">
+                  <BintangCendekiaLogo
+                    size="md"
+                    logoUrl={draft.profile.logoUrl}
+                    className="w-16 h-16"
+                  />
+                </div>
+                <div className="min-w-0 space-y-2">
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs">
+                    <img
+                      src={draft.profile.logoUrl || DEFAULT_LOGO_DATA_URI}
+                      alt="Pratinjau Icon Web"
+                      className="w-4 h-4 rounded-xs object-contain shrink-0"
+                    />
+                    <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate max-w-[140px]">
+                      {draft.profile.name || 'Rapot Bintang Cendikia'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    {draft.profile.logoUrl
+                      ? 'Logo kustom aktif & disinkronkan ke icon tab web.'
+                      : 'Menggunakan logo emblem bawaan Bintang Cendikia.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block">
+                  <span className="inline-flex items-center justify-center gap-2 w-full px-3 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Unggah Logo Lembaga (PNG / JPG / SVG)</span>
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={handleLogoUpload}
+                    disabled={readOnly || saving}
+                    className="hidden"
+                  />
+                </label>
+
+                {draft.profile.logoUrl && (
+                  <button
+                    type="button"
+                    onClick={handleResetLogoToDefault}
+                    disabled={readOnly || saving}
+                    className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors disabled:opacity-60"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Kembalikan Logo Bawaan</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
               <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                 Foto Banner Utama

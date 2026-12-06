@@ -320,7 +320,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         });
 
         setIssuedBanner({
-          title: `Paket Akun Sementara Murid & Orang Tua (${stu.name})`,
+          title: `Paket Akun Murid & Orang Tua (${stu.name})`,
           expiresLabel: formatDurationLabel(duration),
           entries: [
             {
@@ -370,7 +370,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         });
 
         setIssuedBanner({
-          title: `Akun Sementara ${ROLE_LABELS[created.role]} (${created.displayName})`,
+          title: `Akun ${ROLE_LABELS[created.role]} (${created.displayName})`,
           expiresLabel: formatDurationLabel(duration),
           entries: [
             {
@@ -388,7 +388,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
       onStatusToast(
         err instanceof Error
           ? err.message
-          : 'Gagal membuat username & password sementara.',
+          : 'Gagal membuat username & password.',
         'error'
       );
     } finally {
@@ -406,7 +406,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     if (!resetPassTarget) return;
     const cleanPass = resetPassValue.trim();
     if (cleanPass.length < 6) {
-      onStatusToast('Password sementara minimal 6 karakter.', 'error');
+      onStatusToast('Password minimal 6 karakter.', 'error');
       return;
     }
     setBusyTempId(resetPassTarget.id);
@@ -470,7 +470,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     try {
       await onUpdateTempAccount(acc.id, { status: nextStatus });
       onStatusToast(
-        `Akun sementara ${acc.username} ${
+        `Akun ${acc.username} ${
           nextStatus === 'active' ? 'diaktifkan' : 'dinonaktifkan'
         }.`,
         'success'
@@ -489,10 +489,10 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     setBusyTempId(acc.id);
     try {
       await onDeleteTempAccount(acc.id);
-      onStatusToast(`Akun sementara ${acc.username} dihapus.`, 'success');
+      onStatusToast(`Akun ${acc.username} dihapus.`, 'success');
     } catch (err) {
       onStatusToast(
-        err instanceof Error ? err.message : 'Gagal menghapus akun sementara.',
+        err instanceof Error ? err.message : 'Gagal menghapus akun.',
         'error'
       );
     } finally {
@@ -510,7 +510,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     try {
       await onUpdateTempAccount(acc.id, { displayName: clean.slice(0, 120) });
       setEditingTempId(null);
-      onStatusToast('Nama akun sementara diperbarui.', 'success');
+      onStatusToast('Nama akun diperbarui.', 'success');
     } catch (err) {
       onStatusToast(
         err instanceof Error ? err.message : 'Gagal memperbarui nama.',
@@ -625,9 +625,20 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     }
   };
 
+  const participantLoginUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?akses=peserta`
+      : '/?akses=peserta';
+
+  const teamItLoginUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?akses=teamit`
+      : '/?akses=teamit';
+
   const formatBannerCopyText = (banner: IssuedCredentialBanner): string => {
     const lines = [
       `Rapot Bintang Cendikia - ${banner.title}`,
+      `Link Login: ${participantLoginUrl}`,
       `Masa Berlaku: ${banner.expiresLabel}`,
       ...banner.entries.map(
         (e) => `${e.roleLabel} -> Username: ${e.username} | Password: ${e.password}`
@@ -640,19 +651,80 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-          Akun Sementara, Hak Akses Peran &amp; Biaya
+          Akun Login, Hak Akses Peran &amp; Biaya
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-          Terbitkan username &amp; password sementara dengan masa berlaku terkontrol
+          Terbitkan username &amp; password dengan masa berlaku terkontrol
           untuk Team IT, Admin (Lihat + Absen), Bendahara, Pengajar, Murid, dan
           Orang Tua, serta kelola kode aktivasi akun Google.
         </p>
       </div>
 
+      {/* Dedicated Team IT & Participant Login Link Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        {!readOnly && (
+          <div className="bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-teal-800 dark:text-teal-300">
+                Link Khusus Login Team IT
+              </p>
+              <p className="text-xs font-mono text-slate-700 dark:text-slate-200 truncate mt-1">
+                {teamItLoginUrl}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void copyText(teamItLoginUrl)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              {copiedText === teamItLoginUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Link Disalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Link Team IT</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        <div className="bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300">
+              Link Khusus Login Peserta (Tanpa Akses Buat Akun Team IT)
+            </p>
+            <p className="text-xs font-mono text-slate-700 dark:text-slate-200 truncate mt-1">
+              {participantLoginUrl}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyText(participantLoginUrl)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+          >
+            {copiedText === participantLoginUrl ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Link Disalin</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Salin Link Peserta</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
       {readOnly && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
-          Mode Lihat Saja (Admin): Anda dapat melihat daftar akun sementara,
-          peran, dan kode undangan. Penerbitan username/password sementara,
+          Mode Lihat Saja (Admin): Anda dapat melihat daftar akun,
+          peran, dan kode undangan. Penerbitan username/password,
           reset password, pengubahan peran, serta penonaktifan akun hanya dapat
           dikontrol oleh Team IT.
         </div>
@@ -724,25 +796,25 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
       {/* Create & Manage Temporary Accounts */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Form: Buat Username & Password Sementara */}
+        {/* Form: Buat Username & Password */}
         <form
           onSubmit={handleCreateTempSubmit}
           className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4"
         >
           <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold text-base">
             <UserPlus className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-            <h2>Buat Username &amp; Password Sementara</h2>
+            <h2>Buat Username &amp; Password</h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Gunakan paket <strong>Murid &amp; Orang Tua</strong> untuk menerbitkan
-            akun sementara siswa dan wali dalam 1 langkah, atau pilih peran staf
+            akun siswa dan wali dalam 1 langkah, atau pilih peran staf
             (Team IT, Admin, Pengajar, Bendahara).
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Peran Akun Sementara
+                Peran Akun
               </label>
               <select
                 value={tempRole}
@@ -907,7 +979,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Username Sementara (min. 3 karakter)
+                  Username (min. 3 karakter)
                 </label>
                 <input
                   type="text"
@@ -925,7 +997,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Password Sementara (min. 6 karakter)
+                    Password (min. 6 karakter)
                   </label>
                   <button
                     type="button"
@@ -993,21 +1065,21 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               ? 'Menerbitkan...'
               : tempRole === 'murid_ortu'
               ? 'Terbitkan Paket Akun Murid & Ortu'
-              : 'Terbitkan Akun Sementara'}
+              : 'Terbitkan Akun'}
           </button>
         </form>
 
-        {/* List: Daftar Akun Sementara */}
+        {/* List: Daftar Akun */}
         <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-                <span>Daftar Akun Username &amp; Password Sementara</span>
+                <span>Daftar Akun Username &amp; Password</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Reset password, perpanjang masa berlaku, nonaktifkan, atau hapus
-                akun sementara aktif.
+                akun aktif.
               </p>
             </div>
 
@@ -1046,7 +1118,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   type="text"
                   value={resetPassValue}
                   onChange={(e) => setResetPassValue(e.target.value)}
-                  placeholder="Password sementara baru (min. 6 karakter)"
+                  placeholder="Password baru (min. 6 karakter)"
                   className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
                   required
                 />
@@ -1265,7 +1337,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                           title={
                             isSelf
                               ? 'Akun aktif Anda tidak dapat dihapus'
-                              : 'Hapus akun sementara'
+                              : 'Hapus akun'
                           }
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1279,8 +1351,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
             {filteredTempAccounts.length === 0 && (
               <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                Belum ada akun sementara tersimpan. Buat username &amp; password
-                sementara di formulir sebelah kiri.
+                Belum ada akun tersimpan. Buat username &amp; password di
+                formulir sebelah kiri.
               </p>
             )}
           </div>
@@ -1614,8 +1686,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         className="py-6 text-center text-xs text-slate-500 dark:text-slate-400"
                       >
                         Belum ada akun Google yang terhubung. Gunakan form Akun
-                        Sementara di atas atau masuk melalui tombol Sign in with
-                        Google.
+                        di atas atau masuk melalui tombol Sign in with Google.
                       </td>
                     </tr>
                   )}
@@ -1684,9 +1755,9 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 mb-4 leading-relaxed">
-              Password akun sementara di-hash menggunakan Scrypt + salt acak di
-              server dan token sesi disimpan hanya di memori aktif. Data pribadi
-              siswa di Firestore dienkripsi dengan AES-256-GCM.
+              Password akun di-hash menggunakan Scrypt + salt acak di server dan
+              token sesi disimpan hanya di memori aktif. Data pribadi siswa di
+              Firestore dienkripsi dengan AES-256-GCM.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {students.slice(0, 6).map((s) => {

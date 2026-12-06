@@ -763,7 +763,7 @@ export function createApiApp(): Express {
     if (envCreds || hasActiveTeamItAccount()) {
       res.status(409).json({
         error:
-          'Akun sementara Team IT pertama sudah dibuat. Gunakan form masuk atau hubungi Team IT.',
+          'Akun Team IT pertama sudah dibuat. Gunakan form masuk atau hubungi Team IT.',
       });
       return;
     }
@@ -775,7 +775,7 @@ export function createApiApp(): Express {
       (typeof body.displayName === 'string' ? body.displayName.trim() : '').slice(
         0,
         120
-      ) || 'Team IT (Akun Sementara)';
+      ) || 'Team IT Utama';
     const durationHours =
       body.durationHours === undefined ? 24 * 7 : body.durationHours;
 
@@ -788,7 +788,7 @@ export function createApiApp(): Express {
     }
     if (password.length < 6 || password.length > 128) {
       res.status(400).json({
-        error: 'Password sementara minimal 6 karakter dan maksimal 128 karakter.',
+        error: 'Password minimal 6 karakter dan maksimal 128 karakter.',
       });
       return;
     }
@@ -862,9 +862,15 @@ export function createApiApp(): Express {
     const body = req.body as Record<string, unknown>;
     const username = sanitizeUsername(body.username);
     const password = typeof body.password === 'string' ? body.password.trim() : '';
+    const portal =
+      body.portal === 'teamit'
+        ? 'teamit'
+        : body.portal === 'peserta'
+        ? 'peserta'
+        : undefined;
 
     if (!username || !password) {
-      res.status(400).json({ error: 'Masukkan username dan password sementara.' });
+      res.status(400).json({ error: 'Masukkan username dan password.' });
       return;
     }
 
@@ -906,16 +912,30 @@ export function createApiApp(): Express {
       .prepare('SELECT * FROM temp_accounts WHERE username = ?')
       .get(username) as TempAccountRow | undefined;
 
-    if (!row || !verifyPasswordHash(password, row.password_hash)) {
+    if (!row) {
+      if (!envCreds && !hasActiveTeamItAccount()) {
+        res.status(401).json({
+          error:
+            'Akun belum tersedia di server ini. Pada Vercel, isi TEMP_TEAMIT_USERNAME & TEMP_TEAMIT_PASSCODE di Environment Variables atau aktifkan akun pertama.',
+        });
+        return;
+      }
       res.status(401).json({
-        error: 'Username atau password sementara salah.',
+        error: 'Username atau password salah.',
+      });
+      return;
+    }
+
+    if (!verifyPasswordHash(password, row.password_hash)) {
+      res.status(401).json({
+        error: 'Username atau password salah.',
       });
       return;
     }
 
     if (row.status === 'disabled') {
       res.status(403).json({
-        error: 'Akun sementara ini sedang dinonaktifkan oleh Team IT.',
+        error: 'Akun ini sedang dinonaktifkan oleh Team IT.',
       });
       return;
     }
@@ -923,7 +943,14 @@ export function createApiApp(): Express {
     if (isRowExpired(row.expires_at)) {
       res.status(403).json({
         error:
-          'Masa berlaku username & password sementara ini sudah berakhir. Hubungi Team IT untuk perpanjangan.',
+          'Masa berlaku akun ini sudah berakhir. Hubungi Team IT untuk perpanjangan.',
+      });
+      return;
+    }
+
+    if (portal === 'teamit' && row.role !== 'team_it') {
+      res.status(403).json({
+        error: 'Link ini khusus untuk akun Team IT.',
       });
       return;
     }
@@ -1001,7 +1028,7 @@ export function createApiApp(): Express {
       const actor = req.actor!;
       if (actor.role !== 'team_it') {
         res.status(403).json({
-          error: 'Hanya Team IT yang dapat membuat akun username & password sementara.',
+          error: 'Hanya Team IT yang dapat membuat akun username & password.',
         });
         return;
       }
@@ -1031,7 +1058,7 @@ export function createApiApp(): Express {
       }
       if (password.length < 6 || password.length > 128) {
         res.status(400).json({
-          error: 'Password sementara minimal 6 karakter.',
+          error: 'Password minimal 6 karakter.',
         });
         return;
       }
@@ -1098,7 +1125,7 @@ export function createApiApp(): Express {
       const actor = req.actor!;
       if (actor.role !== 'team_it') {
         res.status(403).json({
-          error: 'Hanya Team IT yang dapat membuat paket akun sementara murid & orang tua.',
+          error: 'Hanya Team IT yang dapat membuat paket akun murid & orang tua.',
         });
         return;
       }
@@ -1144,7 +1171,7 @@ export function createApiApp(): Express {
         parentPassword.length > 128
       ) {
         res.status(400).json({
-          error: 'Password sementara murid & orang tua minimal 6 karakter.',
+          error: 'Password murid & orang tua minimal 6 karakter.',
         });
         return;
       }
@@ -1268,7 +1295,7 @@ export function createApiApp(): Express {
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
       if (actor.role !== 'team_it') {
-        res.status(403).json({ error: 'Hanya Team IT yang dapat mengubah akun sementara.' });
+        res.status(403).json({ error: 'Hanya Team IT yang dapat mengubah akun.' });
         return;
       }
 
@@ -1277,7 +1304,7 @@ export function createApiApp(): Express {
         .prepare('SELECT * FROM temp_accounts WHERE id = ?')
         .get(id) as TempAccountRow | undefined;
       if (!row) {
-        res.status(404).json({ error: 'Akun sementara tidak ditemukan.' });
+        res.status(404).json({ error: 'Akun tidak ditemukan.' });
         return;
       }
 
@@ -1364,7 +1391,7 @@ export function createApiApp(): Express {
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
       if (actor.role !== 'team_it') {
-        res.status(403).json({ error: 'Hanya Team IT yang dapat menghapus akun sementara.' });
+        res.status(403).json({ error: 'Hanya Team IT yang dapat menghapus akun.' });
         return;
       }
       const id = String(req.params.id || '').trim();

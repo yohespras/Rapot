@@ -253,7 +253,7 @@ service cloud.firestore {
         data.id == 'public' &&
         data.profile is map &&
         data.profile.keys().hasAll(['name', 'tagline', 'description', 'nomorIzin', 'skKemenkumham', 'address', 'phone', 'whatsapp', 'email', 'operatingHours', 'heroImageUrl', 'programs', 'highlights']) &&
-        data.profile.keys().hasOnly(['name', 'tagline', 'description', 'nomorIzin', 'skKemenkumham', 'address', 'latitude', 'longitude', 'locationNotes', 'phone', 'whatsapp', 'email', 'operatingHours', 'heroImageUrl', 'programs', 'highlights']) &&
+        data.profile.keys().hasOnly(['name', 'tagline', 'description', 'nomorIzin', 'skKemenkumham', 'address', 'latitude', 'longitude', 'locationNotes', 'phone', 'whatsapp', 'email', 'operatingHours', 'heroImageUrl', 'logoUrl', 'programs', 'highlights']) &&
         data.profile.name is string && data.profile.name.size() >= 1 && data.profile.name.size() <= 120 &&
         data.profile.tagline is string && data.profile.tagline.size() <= 200 &&
         data.profile.description is string && data.profile.description.size() <= 2500 &&
@@ -268,6 +268,7 @@ service cloud.firestore {
         data.profile.email is string && data.profile.email.size() <= 160 &&
         data.profile.operatingHours is string && data.profile.operatingHours.size() <= 120 &&
         data.profile.heroImageUrl is string && data.profile.heroImageUrl.size() <= 250000 &&
+        (!('logoUrl' in data.profile) || (data.profile.logoUrl is string && data.profile.logoUrl.size() <= 250000)) &&
         isValidStringArray(data.profile.programs, 12) &&
         data.profile.highlights is list && data.profile.highlights.size() <= 8 && (data.profile.highlights.size() == 0 || data.profile.highlights[0] is map) &&
         data.trainingGallery is list && data.trainingGallery.size() <= 24 && (data.trainingGallery.size() == 0 || data.trainingGallery[0] is map) &&

@@ -159,7 +159,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "profile": {
           "type": "object",
-          "description": "Profile info including name, tagline, description, permits, address, optional latitude (-90..90), longitude (-180..180), locationNotes (max 300), contacts, heroImageUrl, programs, highlights."
+          "description": "Profile info including name, tagline, description, permits, address, optional latitude (-90..90), longitude (-180..180), locationNotes (max 300), contacts, heroImageUrl, optional logoUrl (max 250000), programs, highlights."
         },
         "trainingGallery": { "type": "array" },
         "alumniGallery": { "type": "array" },

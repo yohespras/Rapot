@@ -194,6 +194,7 @@ export interface BimbelProfileConfig {
   email: string;
   operatingHours: string;
   heroImageUrl: string;
+  logoUrl?: string;
   programs: string[];
   highlights: BimbelHighlightStat[];
 }

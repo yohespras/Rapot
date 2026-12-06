@@ -91,13 +91,14 @@ export async function bootstrapTempTeamIt(params: {
 
 export async function loginWithTempAccount(
   username: string,
-  password: string
+  password: string,
+  portal?: 'teamit' | 'peserta'
 ): Promise<{ token: string; user: TempSessionUser }> {
   return apiJson<{ token: string; user: TempSessionUser }>(
     '/api/temp-auth/login',
     {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, ...(portal ? { portal } : {}) }),
     }
   );
 }

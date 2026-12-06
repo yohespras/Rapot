@@ -11,6 +11,7 @@ import {
   StudentRegistration,
   TrainingScheduleItem,
 } from '../types';
+import { sanitizeLogoUrl } from '../lib/brandLogo';
 
 export const PRESET_IMAGE_MAP: Record<string, string> = {
   'preset:hero': heroImg,
@@ -482,6 +483,7 @@ export function mergeSiteConfig(raw?: Partial<SiteConfigData> | null): SiteConfi
     profile: {
       ...DEFAULT_SITE_CONFIG.profile,
       ...(raw.profile || {}),
+      logoUrl: sanitizeLogoUrl(raw.profile?.logoUrl) || '',
       latitude: validLat,
       longitude: validLng,
       locationNotes:

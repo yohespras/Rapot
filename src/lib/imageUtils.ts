@@ -62,6 +62,64 @@ export async function compressImageFile(
   return output;
 }
 
+/**
+ * Resize a custom logo file into a crisp square transparent PNG data URL
+ * suitable for app branding, browser favicon, and jsPDF report exports.
+ */
+export async function compressLogoFile(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Gagal membaca file logo.'));
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file logo.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () =>
+      reject(new Error('Format logo tidak didukung atau file rusak.'));
+    image.src = rawDataUrl;
+  });
+
+  const maxSide = 256;
+  const ratio = Math.min(maxSide / img.width, maxSide / img.height, 1);
+  const drawW = Math.max(1, Math.round(img.width * ratio));
+  const drawH = Math.max(1, Math.round(img.height * ratio));
+  const canvasSide = Math.max(drawW, drawH, 64);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvasSide;
+  canvas.height = canvasSide;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser tidak mendukung pemrosesan gambar.');
+  }
+
+  ctx.clearRect(0, 0, canvasSide, canvasSide);
+  const offsetX = Math.round((canvasSide - drawW) / 2);
+  const offsetY = Math.round((canvasSide - drawH) / 2);
+  ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+
+  let output = canvas.toDataURL('image/png');
+  if (output.length > 220000) {
+    const compactCanvas = document.createElement('canvas');
+    compactCanvas.width = 160;
+    compactCanvas.height = 160;
+    const compactCtx = compactCanvas.getContext('2d');
+    if (compactCtx) {
+      compactCtx.clearRect(0, 0, 160, 160);
+      compactCtx.drawImage(canvas, 0, 0, 160, 160);
+      output = compactCanvas.toDataURL('image/png');
+    }
+  }
+  return output;
+}
+
 export interface RedBackgroundCheckResult {
   looksRed: boolean;
   message: string;

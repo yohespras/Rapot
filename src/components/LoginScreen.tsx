@@ -11,7 +11,6 @@ import {
   ArrowLeft,
   UserPlus,
   UserX,
-  Clock,
   Sparkles,
   Copy,
   Check,
@@ -26,7 +25,11 @@ import {
 
 interface LoginScreenProps {
   onGoogleLogin: () => Promise<void>;
-  onTempLogin: (username: string, password: string) => Promise<void>;
+  onTempLogin: (
+    username: string,
+    password: string,
+    portal?: 'teamit' | 'peserta'
+  ) => Promise<void>;
   onTempBootstrap: (params: {
     username: string;
     password: string;
@@ -43,6 +46,10 @@ interface LoginScreenProps {
   onGoToRegister?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
+  logoUrl?: string;
+  participantOnly?: boolean;
+  teamItOnly?: boolean;
+  allowTeamItBootstrap?: boolean;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -59,6 +66,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onGoToRegister,
   isDark,
   onToggleTheme,
+  logoUrl,
+  participantOnly = false,
+  teamItOnly = false,
+  allowTeamItBootstrap = false,
 }) => {
   const [authStatus, setAuthStatus] = useState<TempAuthStatus | null>(null);
   const [showBootstrapForm, setShowBootstrapForm] = useState(false);
@@ -89,7 +100,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       .then((status) => {
         if (!active) return;
         setAuthStatus(status);
-        setShowBootstrapForm(status.bootstrapRequired);
+        if (allowTeamItBootstrap && !participantOnly && status.bootstrapRequired) {
+          setShowBootstrapForm(true);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -97,31 +110,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         setShowBootstrapForm(false);
         setLocalError(
           err instanceof Error
-            ? `Layanan login sementara belum merespons (${err.message}). Pastikan API server aktif.`
-            : 'Layanan login sementara belum merespons. Pastikan API server aktif.'
+            ? `Layanan login belum merespons (${err.message}). Pastikan API server aktif.`
+            : 'Layanan login belum merespons. Pastikan API server aktif.'
         );
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [allowTeamItBootstrap, participantOnly]);
 
   const handleTempLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
     const cleanUser = sanitizeUsernameInput(username);
     if (!cleanUser || !password.trim()) {
-      setLocalError('Masukkan username dan password sementara.');
+      setLocalError('Masukkan username dan password.');
       return;
     }
     setSubmitting(true);
     try {
-      await onTempLogin(cleanUser, password.trim());
+      const portal = teamItOnly
+        ? 'teamit'
+        : participantOnly
+        ? 'peserta'
+        : undefined;
+      await onTempLogin(cleanUser, password.trim(), portal);
     } catch (err) {
       setLocalError(
         err instanceof Error
           ? err.message
-          : 'Username atau password sementara salah.'
+          : 'Username atau password salah.'
       );
     } finally {
       setSubmitting(false);
@@ -140,7 +158,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return;
     }
     if (cleanPass.length < 6) {
-      setLocalError('Password sementara minimal 6 karakter.');
+      setLocalError('Password minimal 6 karakter.');
       return;
     }
     setSubmitting(true);
@@ -155,7 +173,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setLocalError(
         err instanceof Error
           ? err.message
-          : 'Gagal membuat akun sementara pertama.'
+          : 'Gagal membuat akun pertama.'
       );
     } finally {
       setSubmitting(false);
@@ -188,7 +206,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const handleCopyBootCreds = async () => {
-    const text = `Akun Sementara Team IT\nUsername: ${sanitizeUsernameInput(
+    const text = `Akun Team IT\nUsername: ${sanitizeUsernameInput(
       bootUsername
     )}\nPassword: ${bootPassword.trim()}`;
     try {
@@ -219,7 +237,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <span>Kembali ke Profil</span>
               </button>
             )}
-            {onGoToRegister && (
+            {!participantOnly && !teamItOnly && onGoToRegister && (
               <button
                 type="button"
                 onClick={onGoToRegister}
@@ -249,7 +267,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         {/* Centered Bimbel Logo */}
         <div className="login-landscape-brand flex flex-col items-center text-center mb-5">
           <div className="p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl mb-3">
-            <BintangCendekiaLogo size="lg" />
+            <BintangCendekiaLogo size="lg" logoUrl={logoUrl} />
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance">
             Rapot Bintang Cendikia
@@ -257,17 +275,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 leading-relaxed max-w-sm">
             Portal Evaluasi Kesamaptaan Jasmani &amp; Seleksi Kedinasan
           </p>
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-            <span>Team IT</span>
-            <span aria-hidden="true">·</span>
-            <span>Admin</span>
-            <span aria-hidden="true">·</span>
-            <span>Pengajar</span>
-            <span aria-hidden="true">·</span>
-            <span>Bendahara</span>
-            <span aria-hidden="true">·</span>
-            <span>Murid &amp; Ortu</span>
-          </div>
         </div>
 
         {pendingAccount && pendingAccount.status === 'disabled' ? (
@@ -356,13 +363,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
+            {teamItOnly && !participantOnly && (
+              <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs font-semibold text-[#0F4C81] dark:text-sky-300">
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>Login Khusus Team IT</span>
+              </div>
+            )}
+
             {activeError && (
               <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                 {activeError}
               </div>
             )}
 
-            {authStatus?.bootstrapRequired && showBootstrapForm ? (
+            {allowTeamItBootstrap &&
+            !participantOnly &&
+            authStatus?.bootstrapRequired &&
+            showBootstrapForm ? (
               <form
                 onSubmit={handleBootstrapSubmit}
                 className="space-y-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3.5 sm:p-4"
@@ -371,12 +388,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <div>
                     <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300 flex items-center gap-1.5">
                       <KeyRound className="w-3.5 h-3.5" />
-                      <span>Buat Akun Sementara Pertama (Team IT)</span>
+                      <span>Buat Akun Pertama (Team IT)</span>
                     </p>
                     <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Akun demo telah dihapus. Tetapkan username &amp; password
-                      sementara pengelola pertama untuk mengakses sistem dan
-                      menerbitkan akun staf/murid.
+                      Tetapkan username &amp; password pengelola pertama untuk
+                      mengakses sistem dan menerbitkan akun staf/murid.
                     </p>
                   </div>
                 </div>
@@ -405,7 +421,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       htmlFor="boot-username"
                       className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      Username Sementara
+                      Username
                     </label>
                     <input
                       id="boot-username"
@@ -451,7 +467,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       htmlFor="boot-password"
                       className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                     >
-                      Password Sementara (Min. 6 karakter)
+                      Password (Min. 6 karakter)
                     </label>
                     <div className="flex items-center gap-2">
                       <button
@@ -490,7 +506,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       type={showBootPassword ? 'text' : 'password'}
                       value={bootPassword}
                       onChange={(e) => setBootPassword(e.target.value)}
-                      placeholder="Buat password sementara..."
+                      placeholder="Buat password..."
                       autoComplete="new-password"
                       className="w-full pl-9 pr-24 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
                       required
@@ -536,28 +552,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   }}
                   className="w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 pt-1"
                 >
-                  Sudah punya akun sementara? Masuk di sini
+                  Sudah punya akun? Masuk di sini
                 </button>
               </form>
             ) : (
               <form onSubmit={handleTempLoginSubmit} className="space-y-3">
-                <div className="flex items-start justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5">
-                  <div className="flex items-start gap-2">
-                    <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Masuk menggunakan <strong>Username &amp; Password Sementara</strong>{' '}
-                      yang diterbitkan oleh Team IT (berlaku untuk Team IT, Admin,
-                      Pengajar, Bendahara, Murid, &amp; Orang Tua).
-                    </p>
-                  </div>
-                </div>
-
                 <div>
                   <label
                     htmlFor="login-username"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                   >
-                    Username Sementara
+                    Username
                   </label>
                   <div className="relative">
                     <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -566,7 +571,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       type="text"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Masukkan username dari Team IT"
+                      placeholder={
+                        teamItOnly
+                          ? 'Username Team IT'
+                          : 'Masukkan username'
+                      }
                       autoComplete="username"
                       className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
                       required
@@ -579,7 +588,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     htmlFor="login-password"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                   >
-                    Password Sementara
+                    Password
                   </label>
                   <div className="relative flex items-center">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -588,7 +597,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       type={showPassword ? 'text' : 'password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Masukkan password sementara"
+                      placeholder="Masukkan password"
                       autoComplete="current-password"
                       className="w-full pl-10 pr-28 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
                       required
@@ -627,23 +636,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <span>
                     {submitting
                       ? 'Memverifikasi Akun...'
-                      : 'Masuk Akun Sementara'}
+                      : teamItOnly
+                      ? 'Masuk Team IT'
+                      : 'Masuk'}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
-                {authStatus?.bootstrapRequired && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowBootstrapForm(true);
-                      setLocalError(null);
-                    }}
-                    className="w-full text-center text-xs font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
-                  >
-                    Belum ada Team IT sementara? Buat akun pertama di sini
-                  </button>
-                )}
+                {allowTeamItBootstrap &&
+                  !participantOnly &&
+                  authStatus?.bootstrapRequired && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBootstrapForm(true);
+                        setLocalError(null);
+                      }}
+                      className="w-full text-center text-xs font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
+                    >
+                      Aktivasi akun pertama Team IT
+                    </button>
+                  )}
               </form>
             )}
           </div>

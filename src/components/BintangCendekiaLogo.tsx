@@ -1,16 +1,40 @@
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
+import {
+  getActiveBrandLogoUrl,
+  sanitizeLogoUrl,
+  subscribeBrandLogo,
+} from '../lib/brandLogo';
 
 interface LogoProps {
   size?: 'sm' | 'md' | 'lg';
   className?: string;
+  logoUrl?: string;
 }
 
 export const BintangCendekiaLogo: React.FC<LogoProps> = ({
   size = 'md',
   className = '',
+  logoUrl,
 }) => {
+  const globalLogoUrl = useSyncExternalStore(
+    subscribeBrandLogo,
+    getActiveBrandLogoUrl,
+    getActiveBrandLogoUrl
+  );
+  const resolvedLogoUrl = sanitizeLogoUrl(logoUrl) || globalLogoUrl;
+
   const dimensions =
     size === 'sm' ? 'w-10 h-10' : size === 'lg' ? 'w-24 h-24' : 'w-14 h-14';
+
+  if (resolvedLogoUrl) {
+    return (
+      <img
+        src={resolvedLogoUrl}
+        alt="Logo Resmi Lembaga Bimbingan Belajar Bintang Cendekia"
+        className={`${dimensions} shrink-0 object-contain rounded-lg ${className}`}
+      />
+    );
+  }
 
   return (
     <svg

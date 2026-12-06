@@ -48,6 +48,7 @@ import {
   DEFAULT_SITE_CONFIG,
   mergeSiteConfig,
 } from './data/siteDefaults';
+import { sanitizeLogoUrl, setActiveBrandLogoUrl } from './lib/brandLogo';
 import {
   Assessment,
   AssessmentCategory,
@@ -103,6 +104,7 @@ import {
   deleteWorkspaceRegistration,
   fetchPublicSiteConfig,
   fetchTempAccounts,
+  fetchTempSessionMe,
   fetchWorkspaceBootstrap,
   loginWithTempAccount,
   manualMarkWorkspaceAttendance,
@@ -164,7 +166,88 @@ function MainApp() {
   const [tempToken, setTempToken] = useState<string | null>(null);
   const [tempUsername, setTempUsername] = useState('');
   const [tempAccounts, setTempAccounts] = useState<TemporaryAccount[]>([]);
-  const [preAuthView, setPreAuthView] = useState<'profile' | 'register' | 'login'>('profile');
+  const [isParticipantLink] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const akses = (params.get('akses') || '').toLowerCase();
+      const portal = (params.get('portal') || '').toLowerCase();
+      const roleParam = (params.get('role') || '').toLowerCase();
+      return (
+        akses === 'peserta' ||
+        portal === 'peserta' ||
+        roleParam === 'peserta' ||
+        roleParam === 'murid'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [isTeamItLink] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const akses = (params.get('akses') || '').toLowerCase();
+      const portal = (params.get('portal') || '').toLowerCase();
+      const login = (params.get('login') || '').toLowerCase();
+      const setup = (params.get('setup') || '').toLowerCase();
+      return (
+        akses === 'teamit' ||
+        portal === 'teamit' ||
+        login === 'teamit' ||
+        setup === 'teamit'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [allowTeamItBootstrap] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const akses = (params.get('akses') || '').toLowerCase();
+      const portal = (params.get('portal') || '').toLowerCase();
+      const login = (params.get('login') || '').toLowerCase();
+      const setup = (params.get('setup') || '').toLowerCase();
+      return (
+        akses === 'teamit' ||
+        portal === 'teamit' ||
+        login === 'teamit' ||
+        setup === 'teamit'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [preAuthView, setPreAuthView] = useState<'profile' | 'register' | 'login'>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qView = (params.get('view') || '').toLowerCase();
+      const akses = (params.get('akses') || '').toLowerCase();
+      const portal = (params.get('portal') || '').toLowerCase();
+      const loginParam = (params.get('login') || '').toLowerCase();
+      const roleParam = (params.get('role') || '').toLowerCase();
+      const setupParam = (params.get('setup') || '').toLowerCase();
+      const hash = window.location.hash.replace(/^#/, '').toLowerCase();
+      if (
+        qView === 'login' ||
+        hash === 'login' ||
+        akses === 'peserta' ||
+        portal === 'peserta' ||
+        akses === 'teamit' ||
+        portal === 'teamit' ||
+        loginParam === 'teamit' ||
+        roleParam === 'peserta' ||
+        roleParam === 'murid' ||
+        setupParam === 'teamit'
+      ) {
+        return 'login';
+      }
+      if (qView === 'register' || hash === 'register' || hash === 'daftar') {
+        return 'register';
+      }
+    } catch {
+      // Ignore URL parse error
+    }
+    return 'profile';
+  });
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('bc_theme') === 'dark';
@@ -233,6 +316,10 @@ function MainApp() {
     }
   }, [isDark]);
 
+  useEffect(() => {
+    setActiveBrandLogoUrl(siteConfig.profile.logoUrl);
+  }, [siteConfig.profile.logoUrl]);
+
   const toggleTheme = () => setIsDark((prev) => !prev);
 
   const showToast = (message: string, tone: 'success' | 'error' = 'success') => {
@@ -294,6 +381,22 @@ function MainApp() {
       }
     };
     void loadPublicConfig();
+
+    const restoreTempSession = async () => {
+      try {
+        const savedToken = sessionStorage.getItem('bc_temp_session_token_v1');
+        if (!savedToken) return;
+        const { user } = await fetchTempSessionMe(savedToken);
+        await hydrateTempSession(savedToken, user, '');
+      } catch {
+        try {
+          sessionStorage.removeItem('bc_temp_session_token_v1');
+        } catch {
+          // Ignore storage error
+        }
+      }
+    };
+    void restoreTempSession();
 
     return () => unsub();
   }, []);
@@ -819,6 +922,11 @@ function MainApp() {
 
     setTempToken(token);
     setAuthMode('temp');
+    try {
+      sessionStorage.setItem('bc_temp_session_token_v1', token);
+    } catch {
+      // Ignore storage error
+    }
     setFirebaseUser(null);
     setWorkspaceConnected(false);
     setTempUsername(`@${user.username}`);
@@ -847,16 +955,28 @@ function MainApp() {
     setTempAccounts(tempList);
     setUsersList([]);
     setInvitesList([]);
-    showToast(toastLabel, 'success');
+    if (toastLabel) {
+      showToast(toastLabel, 'success');
+    }
   };
 
-  const handleTempLogin = async (username: string, password: string) => {
+  const handleTempLogin = async (
+    username: string,
+    password: string,
+    portal?: 'teamit' | 'peserta'
+  ) => {
     setLoginError(null);
-    const { token, user } = await loginWithTempAccount(username, password);
+    const activePortal =
+      portal ?? (isTeamItLink && !isParticipantLink ? 'teamit' : isParticipantLink ? 'peserta' : undefined);
+    const { token, user } = await loginWithTempAccount(
+      username,
+      password,
+      activePortal
+    );
     await hydrateTempSession(
       token,
       user,
-      `Masuk akun sementara sebagai ${user.displayName}.`
+      `Masuk sebagai ${user.displayName}.`
     );
   };
 
@@ -871,7 +991,7 @@ function MainApp() {
     await hydrateTempSession(
       token,
       user,
-      `Akun sementara Team IT (@${user.username}) berhasil diaktifkan.`
+      `Akun Team IT (@${user.username}) berhasil diaktifkan.`
     );
   };
 
@@ -905,6 +1025,11 @@ function MainApp() {
     }
     setAuthMode('none');
     setTempToken(null);
+    try {
+      sessionStorage.removeItem('bc_temp_session_token_v1');
+    } catch {
+      // Ignore storage error
+    }
     setTempUsername('');
     setTempAccounts([]);
     setPreAuthView('profile');
@@ -1564,7 +1689,7 @@ function MainApp() {
     const created = await createTempAccount(token, payload);
     setTempAccounts((prev) => [created, ...prev]);
     showToast(
-      `Akun sementara @${created.username} berhasil dibuat.`,
+      `Akun @${created.username} berhasil dibuat.`,
       'success'
     );
     return created;
@@ -1585,7 +1710,7 @@ function MainApp() {
     const refreshed = await fetchTempAccounts(token);
     setTempAccounts(refreshed);
     showToast(
-      `Paket akun sementara ${payload.studentName} berhasil dibuat.`,
+      `Paket akun ${payload.studentName} berhasil dibuat.`,
       'success'
     );
     return res;
@@ -2286,6 +2411,7 @@ function MainApp() {
         email: nextConfig.profile.email.trim().slice(0, 160),
         operatingHours: nextConfig.profile.operatingHours.trim().slice(0, 120),
         heroImageUrl: nextConfig.profile.heroImageUrl.slice(0, 250000),
+        logoUrl: sanitizeLogoUrl(nextConfig.profile.logoUrl) || '',
         programs: nextConfig.profile.programs.slice(0, 12).map((p) => p.slice(0, 120)),
         highlights: nextConfig.profile.highlights.slice(0, 8),
       },
@@ -3198,6 +3324,10 @@ function MainApp() {
           onGoToRegister={() => openPreAuthView('register')}
           isDark={isDark}
           onToggleTheme={toggleTheme}
+          logoUrl={siteConfig.profile.logoUrl}
+          participantOnly={isParticipantLink}
+          teamItOnly={isTeamItLink && !isParticipantLink}
+          allowTeamItBootstrap={allowTeamItBootstrap && !isParticipantLink}
         />
       );
     }
@@ -3253,6 +3383,10 @@ function MainApp() {
         onBackToPublic={handleLogout}
         isDark={isDark}
         onToggleTheme={toggleTheme}
+        logoUrl={siteConfig.profile.logoUrl}
+        participantOnly={isParticipantLink}
+        teamItOnly={isTeamItLink && !isParticipantLink}
+        allowTeamItBootstrap={false}
       />
     );
   }
@@ -3273,7 +3407,7 @@ function MainApp() {
     'input-bumn': 'Input Nilai Seleksi BUMN',
     sheets: 'Sinkronisasi Google Sheets & Drive',
     calendar: 'Jadwal & Google Calendar',
-    'settings-bimbel': 'Pengaturan Profil Bimbel & Galeri',
+    'settings-bimbel': 'Pengaturan Logo, Profil & Galeri',
     access: 'Hak Akses Peran & Enkripsi',
   };
 
@@ -3366,7 +3500,7 @@ function MainApp() {
               <Lock className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
               <span>
                 {authMode === 'temp'
-                  ? 'Akun Sementara · Terenkripsi'
+                  ? 'Sesi Terenkripsi'
                   : 'Enkripsi Aktif'}
               </span>
             </div>

@@ -210,7 +210,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'settings-bimbel',
-      label: 'Pengaturan Profil & Galeri',
+      label: 'Pengaturan Logo & Profil',
       icon: SlidersHorizontal,
       roles: ['team_it', 'admin'],
       group: 'system',
