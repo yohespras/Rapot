@@ -24,7 +24,7 @@ export const TEAM_IT_GUIDE_SECTIONS: GuideSection[] = [
       'Gunakan Link Khusus Team IT (tambahkan /?akses=teamit di akhir URL web) untuk membuka halaman Login Khusus Team IT. Server menolak akun selain peran Team IT pada jalur ini.',
       'Bagikan Link Khusus Peserta (tambahkan /?akses=peserta di akhir URL web) kepada Murid, Orang Tua, dan staf agar langsung masuk ke form login tanpa akses aktivasi Team IT.',
       'Halaman utama (/) menampilkan Profil Lembaga Bintang Cendikia dan Formulir Pendaftaran Siswa Baru untuk calon peserta.',
-      'Untuk deployment produksi (misalnya Vercel), pastikan variabel TEMP_TEAMIT_USERNAME, TEMP_TEAMIT_PASSCODE, dan TEMP_SESSION_SECRET sudah diisi di Environment Variables agar akun Team IT utama selalu siap digunakan.',
+      'Pada domain atau deployment baru yang belum memiliki akun Team IT, buka /?akses=teamit (atau klik Aktivasi akun pertama Team IT pada form masuk) untuk langsung mengaktifkan akun pengelola tanpa perlu mengatur variabel environment secara manual.',
     ],
     table: {
       headers: ['Jalur URL', 'Fungsi Portal', 'Siapa yang Menggunakan'],

@@ -80,6 +80,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
   // First-run Team IT temporary credential claim form state
   const [bootDisplayName, setBootDisplayName] = useState('Team IT Utama');
@@ -122,11 +123,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleTempLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
+    setInfoNotice(null);
     const cleanUser = sanitizeUsernameInput(username);
-    if (!cleanUser || !password.trim()) {
+    const cleanPass = password.trim();
+    if (!cleanUser || !cleanPass) {
       setLocalError('Masukkan username dan password.');
       return;
     }
+
+    if (authStatus?.bootstrapRequired && allowTeamItBootstrap && !participantOnly) {
+      setBootUsername(cleanUser);
+      setBootPassword(cleanPass);
+      setShowBootstrapForm(true);
+      if (cleanPass.length < 6) {
+        setLocalError('Password minimal 6 karakter untuk mengaktifkan akun pertama Team IT.');
+      } else {
+        setInfoNotice(
+          'Server baru belum memiliki akun Team IT. Periksa data di bawah lalu klik "Aktifkan & Masuk Team IT".'
+        );
+      }
+      return;
+    }
+
     setSubmitting(true);
     try {
       const portal = teamItOnly
@@ -134,7 +152,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         : participantOnly
         ? 'peserta'
         : undefined;
-      await onTempLogin(cleanUser, password.trim(), portal);
+      await onTempLogin(cleanUser, cleanPass, portal);
     } catch (err) {
       setLocalError(
         err instanceof Error
@@ -370,6 +388,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
             )}
 
+            {infoNotice && (
+              <div className="p-3 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-lg text-xs text-[#0F4C81] dark:text-sky-300 leading-relaxed">
+                {infoNotice}
+              </div>
+            )}
+
             {activeError && (
               <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                 {activeError}
@@ -549,6 +573,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   onClick={() => {
                     setShowBootstrapForm(false);
                     setLocalError(null);
+                    setInfoNotice(null);
                   }}
                   className="w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 pt-1"
                 >
@@ -651,6 +676,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       onClick={() => {
                         setShowBootstrapForm(true);
                         setLocalError(null);
+                        setInfoNotice(null);
                       }}
                       className="w-full text-center text-xs font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
                     >

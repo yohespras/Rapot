@@ -39,9 +39,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const BOOTSTRAP_ADMIN_EMAIL = 'bintangcendikia19@gmail.com';
-const SESSION_SECRET =
-  (process.env.TEMP_SESSION_SECRET || '').trim() ||
-  randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface FirebaseAppletConfig {
@@ -141,6 +138,31 @@ sqlite.exec(`
     value_json TEXT NOT NULL
   );
 `);
+
+function resolveSessionSecret(): string {
+  const fromEnv = (process.env.TEMP_SESSION_SECRET || '').trim();
+  if (fromEnv) return fromEnv;
+  const existingRow = sqlite
+    .prepare('SELECT value_json FROM app_kv WHERE key = ?')
+    .get('session_secret') as { value_json: string } | undefined;
+  if (existingRow?.value_json) {
+    try {
+      const parsed = JSON.parse(existingRow.value_json);
+      if (typeof parsed === 'string' && parsed.length >= 32) {
+        return parsed;
+      }
+    } catch {
+      // Regenerate below if corrupted
+    }
+  }
+  const generated = randomBytes(32).toString('hex');
+  sqlite
+    .prepare('INSERT OR REPLACE INTO app_kv (key, value_json) VALUES (?, ?)')
+    .run('session_secret', JSON.stringify(generated));
+  return generated;
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 function seedWorkspaceTablesIfEmpty(): void {
   const countRow = sqlite
@@ -916,7 +938,7 @@ export function createApiApp(): Express {
       if (!envCreds && !hasActiveTeamItAccount()) {
         res.status(401).json({
           error:
-            'Akun belum tersedia di server ini. Pada Vercel, isi TEMP_TEAMIT_USERNAME & TEMP_TEAMIT_PASSCODE di Environment Variables atau aktifkan akun pertama.',
+            'Belum ada akun Team IT aktif di server ini. Klik "Aktivasi akun pertama Team IT" untuk mengaktifkan akun.',
         });
         return;
       }
