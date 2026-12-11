@@ -180,6 +180,8 @@ function seedWorkspaceTablesIfEmpty(): void {
         nid: s.nid,
         registrationOrder: s.registrationOrder,
         registeredAtIso: s.registeredAtIso,
+        branchId: s.branchId,
+        branchName: s.branchName,
         gender: s.gender,
         program: s.program,
         batch: s.batch,
@@ -193,6 +195,25 @@ function seedWorkspaceTablesIfEmpty(): void {
         targetAcademy: s.targetAcademy,
       };
       insertStu.run(s.id, JSON.stringify(stu), JSON.stringify(pii));
+    }
+  } else {
+    // Idempotent backfill for pre-existing seeded students missing branchId/branchName
+    const seedStudentById = new Map(SEED_STUDENTS.map((s) => [s.id, s]));
+    const existingRows = sqlite
+      .prepare('SELECT id, data_json FROM students')
+      .all() as { id: string; data_json: string }[];
+    const updateStuStmt = sqlite.prepare('UPDATE students SET data_json = ? WHERE id = ?');
+    for (const row of existingRows) {
+      const stu = JSON.parse(row.data_json) as Student;
+      if (!stu.branchId) {
+        const seedMatch = seedStudentById.get(stu.id);
+        const nextStu: Student = {
+          ...stu,
+          branchId: seedMatch?.branchId || 'pusat',
+          branchName: seedMatch?.branchName || 'Sekretariat Pusat',
+        };
+        updateStuStmt.run(JSON.stringify(nextStu), row.id);
+      }
     }
   }
 
@@ -211,6 +232,35 @@ function seedWorkspaceTablesIfEmpty(): void {
         updatedBy: 'system',
       };
       insertAss.run(a.id, JSON.stringify(ass));
+    }
+  } else {
+    // Idempotent backfill for pre-existing assessments missing branchId/branchName
+    const stuBranchMap = new Map<string, { branchId: string; branchName: string }>();
+    const stuRowsForAss = sqlite
+      .prepare('SELECT id, data_json FROM students')
+      .all() as { id: string; data_json: string }[];
+    for (const sr of stuRowsForAss) {
+      const s = JSON.parse(sr.data_json) as Student;
+      stuBranchMap.set(s.id, {
+        branchId: s.branchId || 'pusat',
+        branchName: s.branchName || 'Sekretariat Pusat',
+      });
+    }
+    const existingAssRows = sqlite
+      .prepare('SELECT id, data_json FROM assessments')
+      .all() as { id: string; data_json: string }[];
+    const updateAssStmt = sqlite.prepare('UPDATE assessments SET data_json = ? WHERE id = ?');
+    for (const row of existingAssRows) {
+      const a = JSON.parse(row.data_json) as Assessment;
+      if (!a.branchId) {
+        const stuBranch = stuBranchMap.get(a.studentId);
+        const nextAss: Assessment = {
+          ...a,
+          branchId: stuBranch?.branchId || 'pusat',
+          branchName: stuBranch?.branchName || 'Sekretariat Pusat',
+        };
+        updateAssStmt.run(JSON.stringify(nextAss), row.id);
+      }
     }
   }
 
@@ -263,6 +313,8 @@ function seedWorkspaceTablesIfEmpty(): void {
         nid: '031-11-2026',
         registrationOrder: 31,
         registeredAtIso: '2026-11-18T08:00:00.000Z',
+        branchId: 'pusat',
+        branchName: 'Sekretariat Pusat',
         program: 'POLRI',
         gender: 'PUTRA',
         fullName: 'Muhammad Farhan Al-Rasyid',
@@ -304,6 +356,8 @@ function seedWorkspaceTablesIfEmpty(): void {
         nid: '032-11-2026',
         registrationOrder: 32,
         registeredAtIso: '2026-11-25T09:30:00.000Z',
+        branchId: 'cabang-panam',
+        branchName: 'Cabang Panam (Tampan)',
         program: 'KEDINASAN',
         gender: 'PUTRI',
         fullName: 'Putri Salsabila Ramadhani',
@@ -345,6 +399,23 @@ function seedWorkspaceTablesIfEmpty(): void {
     );
     for (const r of sampleRegs) {
       insertReg.run(r.id, JSON.stringify(r));
+    }
+  } else {
+    const existingRegRows = sqlite
+      .prepare('SELECT id, data_json FROM registrations')
+      .all() as { id: string; data_json: string }[];
+    const updateRegStmt = sqlite.prepare('UPDATE registrations SET data_json = ? WHERE id = ?');
+    for (const row of existingRegRows) {
+      const reg = JSON.parse(row.data_json) as StudentRegistration;
+      if (!reg.branchId) {
+        const isSecondSample = row.id === 'reg-sample-2026-02';
+        const nextReg: StudentRegistration = {
+          ...reg,
+          branchId: isSecondSample ? 'cabang-panam' : 'pusat',
+          branchName: isSecondSample ? 'Cabang Panam (Tampan)' : 'Sekretariat Pusat',
+        };
+        updateRegStmt.run(JSON.stringify(nextReg), row.id);
+      }
     }
   }
 }
@@ -1473,11 +1544,22 @@ export function createApiApp(): Express {
       String(payload.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) ||
       `reg-${Date.now()}`;
 
+    const cleanBranchId =
+      String(payload.branchId || 'pusat')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 80) || 'pusat';
+    const cleanBranchName =
+      String(payload.branchName || (cleanBranchId === 'pusat' ? 'Sekretariat Pusat' : cleanBranchId))
+        .trim()
+        .slice(0, 120) || 'Sekretariat Pusat';
+
     const record: StudentRegistration = {
       id: cleanId,
       nid,
       registrationOrder: nextOrder,
       registeredAtIso: nowIso,
+      branchId: cleanBranchId,
+      branchName: cleanBranchName,
       program:
         payload.program === 'TNI' ||
         payload.program === 'POLRI' ||
@@ -1652,9 +1734,23 @@ export function createApiApp(): Express {
       }
       const id = String(req.params.id || '').slice(0, 128);
       const body = req.body as Assessment;
+      let resolvedBranchId = String(body.branchId || '').trim().slice(0, 80);
+      let resolvedBranchName = String(body.branchName || '').trim().slice(0, 120);
+      if (!resolvedBranchId && body.studentId) {
+        const stuRow = sqlite
+          .prepare('SELECT data_json FROM students WHERE id = ?')
+          .get(body.studentId) as { data_json: string } | undefined;
+        if (stuRow) {
+          const stu = JSON.parse(stuRow.data_json) as Student;
+          resolvedBranchId = stu.branchId || 'pusat';
+          resolvedBranchName = stu.branchName || 'Sekretariat Pusat';
+        }
+      }
       const item: Assessment = {
         ...body,
         id,
+        branchId: resolvedBranchId || 'pusat',
+        branchName: resolvedBranchName || 'Sekretariat Pusat',
         authorizedUids: [actor.uid],
         createdBy: body.createdBy || actor.uid,
         updatedBy: actor.uid,
@@ -1676,12 +1772,24 @@ export function createApiApp(): Express {
         return;
       }
       const items = (req.body as { items?: Assessment[] }).items || [];
+      const stuMap = new Map<string, Student>();
+      const stuRows = sqlite
+        .prepare('SELECT id, data_json FROM students')
+        .all() as { id: string; data_json: string }[];
+      for (const r of stuRows) {
+        stuMap.set(r.id, JSON.parse(r.data_json) as Student);
+      }
       const stmt = sqlite.prepare(
         'INSERT OR REPLACE INTO assessments (id, data_json) VALUES (?, ?)'
       );
       for (const item of items) {
+        const stu = stuMap.get(item.studentId);
         const clean: Assessment = {
           ...item,
+          branchId: String(item.branchId || stu?.branchId || 'pusat').slice(0, 80),
+          branchName: String(
+            item.branchName || stu?.branchName || 'Sekretariat Pusat'
+          ).slice(0, 120),
           authorizedUids: [actor.uid],
           createdBy: item.createdBy || actor.uid,
           updatedBy: actor.uid,
@@ -1933,6 +2041,12 @@ export function createApiApp(): Express {
         ...(updates.adminNotes !== undefined ? { adminNotes: updates.adminNotes } : {}),
         ...(updates.linkedStudentId ? { linkedStudentId: updates.linkedStudentId } : {}),
         ...(updates.nid ? { nid: updates.nid } : {}),
+        ...(updates.branchId
+          ? { branchId: String(updates.branchId).trim().slice(0, 80) }
+          : {}),
+        ...(updates.branchName
+          ? { branchName: String(updates.branchName).trim().slice(0, 120) }
+          : {}),
       };
       sqlite
         .prepare('UPDATE registrations SET data_json = ? WHERE id = ?')
@@ -1979,19 +2093,30 @@ export function createApiApp(): Express {
         student: Student;
         pii: StudentSensitivePii;
       };
+      const finalBranchId = String(student.branchId || reg.branchId || 'pusat').slice(0, 80);
+      const finalBranchName = String(
+        student.branchName || reg.branchName || 'Sekretariat Pusat'
+      ).slice(0, 120);
+      const cleanStudent: Student = {
+        ...student,
+        branchId: finalBranchId,
+        branchName: finalBranchName,
+      };
       sqlite
         .prepare('INSERT OR REPLACE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)')
-        .run(student.id, JSON.stringify(student), JSON.stringify(pii));
+        .run(cleanStudent.id, JSON.stringify(cleanStudent), JSON.stringify(pii));
       const updatedReg: StudentRegistration = {
         ...reg,
         status: 'DITERIMA',
-        linkedStudentId: student.id,
-        nid: student.nid,
+        linkedStudentId: cleanStudent.id,
+        nid: cleanStudent.nid,
+        branchId: finalBranchId,
+        branchName: finalBranchName,
       };
       sqlite
         .prepare('UPDATE registrations SET data_json = ? WHERE id = ?')
         .run(JSON.stringify(updatedReg), regId);
-      res.json({ student, pii, registration: updatedReg });
+      res.json({ student: cleanStudent, pii, registration: updatedReg });
     }
   );
 

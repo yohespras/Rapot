@@ -246,6 +246,7 @@ export function buildAssessmentBackupRows(
     'BATERAI_B',
     'TOTAL_NILAI',
     'CATATAN_PEMBINA',
+    'CABANG',
   ];
   const body = assessments.map((a) => [
     a.id,
@@ -265,6 +266,7 @@ export function buildAssessmentBackupRows(
     a.bateraiB ?? '',
     a.totalNilai,
     a.teacherNotes || '',
+    a.branchName || 'Sekretariat Pusat',
   ]);
   return [header, ...body];
 }
@@ -348,6 +350,7 @@ export async function backupAllWorkspaceDataToSheets(params: {
       'NO_HP_ORANG_TUA',
       'ALAMAT',
       'TARGET_AKADEMI',
+      'CABANG',
     ],
     ...students.map((s) => {
       const pii = piiMap[s.id];
@@ -363,6 +366,7 @@ export async function backupAllWorkspaceDataToSheets(params: {
         pii?.parentPhone || '',
         pii?.address || '',
         pii?.targetAcademy || '',
+        s.branchName || 'Sekretariat Pusat',
       ];
     }),
   ];
@@ -418,6 +422,7 @@ export async function backupAllWorkspaceDataToSheets(params: {
       'ASAL_SEKOLAH',
       'STATUS_PENDAFTARAN',
       'TANGGAL_DAFTAR',
+      'CABANG',
     ],
     ...registrations.map((r) => [
       r.id,
@@ -432,6 +437,7 @@ export async function backupAllWorkspaceDataToSheets(params: {
       r.schoolDetail,
       r.status,
       r.registeredAtIso || '',
+      r.branchName || 'Sekretariat Pusat',
     ]),
   ];
 

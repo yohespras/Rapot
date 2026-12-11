@@ -27,10 +27,12 @@ import {
   Lock,
   Pencil,
   X,
+  Building2,
 } from 'lucide-react';
 import {
   Assessment,
   ConfirmDialogState,
+  SiteConfigData,
   Student,
   StudentSensitivePii,
   UserRole,
@@ -46,6 +48,11 @@ import {
   isTniOrPolriProgram,
   resolveTniOrPolri,
 } from '../lib/categories';
+import {
+  buildBranchFilterOptions,
+  resolveAssessmentBranch,
+  resolveStudentBranch,
+} from '../lib/branches';
 import {
   createEvaluationGoogleDoc,
   uploadPdfToDrive,
@@ -63,6 +70,7 @@ interface RapotViewProps {
   roleView: UserRole;
   students: Student[];
   assessments: Assessment[];
+  siteConfig?: SiteConfigData;
   linkedStudentIds: string[];
   initialStudentId?: string;
   focusSection?: 'directory' | 'top' | 'grafik';
@@ -113,6 +121,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
   roleView,
   students,
   assessments,
+  siteConfig,
   linkedStudentIds,
   initialStudentId,
   focusSection = 'directory',
@@ -172,10 +181,40 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
   // Directory filters (read-only table)
   const [dirSearch, setDirSearch] = useState('');
+  const [dirBranch, setDirBranch] = useState('ALL');
   const [dirMonth, setDirMonth] = useState('ALL');
   const [dirYear, setDirYear] = useState('ALL');
   const [dirCategory, setDirCategory] = useState('ALL');
   const [dirGender, setDirGender] = useState<'ALL' | 'PUTRA' | 'PUTRI'>('ALL');
+
+  const branchOptions = useMemo(() => {
+    const discovered = [
+      ...accessibleStudents.map((s) => ({
+        branchId: s.branchId,
+        branchName: s.branchName,
+      })),
+      ...accessibleAssessments.map((a) => ({
+        branchId: a.branchId,
+        branchName: a.branchName,
+      })),
+    ];
+    return buildBranchFilterOptions(siteConfig, discovered);
+  }, [siteConfig, accessibleStudents, accessibleAssessments]);
+
+  const branchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    accessibleAssessments.forEach((a) => {
+      const stu = studentById.get(a.studentId);
+      const resolved = resolveAssessmentBranch(a, stu, siteConfig);
+      counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
+    });
+    return counts;
+  }, [accessibleAssessments, studentById, siteConfig]);
+
+  const activeBranchLabel = useMemo(() => {
+    if (dirBranch === 'ALL') return 'Semua Cabang';
+    return branchOptions.find((b) => b.id === dirBranch)?.name || dirBranch;
+  }, [dirBranch, branchOptions]);
 
   // NID editing states (Detail header & Directory NID manager)
   const [editingNid, setEditingNid] = useState(false);
@@ -324,6 +363,14 @@ export const RapotView: React.FC<RapotViewProps> = ({
     const q = dirSearch.trim().toLowerCase();
     return directoryMeta.enriched
       .filter((row) => {
+        const resolvedBranch = resolveAssessmentBranch(
+          row.assessment,
+          row.student,
+          siteConfig
+        );
+        if (dirBranch !== 'ALL' && resolvedBranch.branchId !== dirBranch) {
+          return false;
+        }
         if (dirMonth !== 'ALL' && row.monthCode !== dirMonth) return false;
         if (dirYear !== 'ALL' && row.year !== dirYear) return false;
         if (dirCategory !== 'ALL') {
@@ -346,7 +393,11 @@ export const RapotView: React.FC<RapotViewProps> = ({
           const periodMatch = row.assessment.periodLabel
             .toLowerCase()
             .includes(q);
-          if (!nameMatch && !nidMatch && !nisMatch && !periodMatch) return false;
+          const branchMatch = resolvedBranch.branchName
+            .toLowerCase()
+            .includes(q);
+          if (!nameMatch && !nidMatch && !nisMatch && !periodMatch && !branchMatch)
+            return false;
         }
         return true;
       })
@@ -359,7 +410,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
       });
   }, [
     directoryMeta.enriched,
+    siteConfig,
     dirSearch,
+    dirBranch,
     dirMonth,
     dirYear,
     dirCategory,
@@ -659,6 +712,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
   if (viewMode === 'directory') {
     const hasActiveFilters =
       dirSearch.trim() !== '' ||
+      dirBranch !== 'ALL' ||
       dirMonth !== 'ALL' ||
       dirYear !== 'ALL' ||
       dirCategory !== 'ALL' ||
@@ -666,6 +720,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
     const filteredManageStudents = accessibleStudents
       .filter((s) => {
+        if (
+          dirBranch !== 'ALL' &&
+          resolveStudentBranch(s, siteConfig).branchId !== dirBranch
+        ) {
+          return false;
+        }
         if (dirGender !== 'ALL' && s.gender !== dirGender) return false;
         const q = dirSearch.trim().toLowerCase();
         if (!q) return true;
@@ -673,7 +733,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
           s.name.toLowerCase().includes(q) ||
           (s.nid || '').toLowerCase().includes(q) ||
           (s.nis || '').toLowerCase().includes(q) ||
-          s.program.toLowerCase().includes(q)
+          s.program.toLowerCase().includes(q) ||
+          resolveStudentBranch(s, siteConfig).branchName.toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -791,8 +852,13 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                     <td className="py-2 px-3 font-mono text-slate-500 dark:text-slate-400">
                                       #{stu.registrationOrder ?? idx + 1}
                                     </td>
-                                    <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
-                                      {stu.name}
+                                    <td className="py-2 px-3">
+                                      <p className="font-semibold text-slate-900 dark:text-slate-100">
+                                        {stu.name}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        {resolveStudentBranch(stu, siteConfig).branchName}
+                                      </p>
                                     </td>
                                     <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
                                       {stu.program}
@@ -853,6 +919,59 @@ export const RapotView: React.FC<RapotViewProps> = ({
                     </div>
                   );
                 })}
+            </div>
+          </div>
+        )}
+
+        {/* Pemisahan Penilaian & Rapot per Cabang Bimbel */}
+        {!isLearnerSide && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                <span>Pemisahan Penilaian &amp; Rapot per Cabang Bimbel</span>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Aktif:{' '}
+                <strong className="text-[#0F4C81] dark:text-sky-300">
+                  {activeBranchLabel}
+                </strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDirBranch('ALL')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  dirBranch === 'ALL'
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>Semua Cabang</span>
+                <span className="font-mono opacity-85">
+                  ({accessibleAssessments.length})
+                </span>
+              </button>
+              {branchOptions.map((branch) => {
+                const count = branchCounts.get(branch.id) || 0;
+                const isSelected = dirBranch === branch.id;
+                return (
+                  <button
+                    key={branch.id}
+                    type="button"
+                    onClick={() => setDirBranch(branch.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <span>{branch.name}</span>
+                    <span className="font-mono opacity-85">({count})</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -965,6 +1084,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 type="button"
                 onClick={() => {
                   setDirSearch('');
+                  setDirBranch('ALL');
                   setDirMonth('ALL');
                   setDirYear('ALL');
                   setDirCategory('ALL');
@@ -1069,7 +1189,14 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                       ? ` · NIS ${row.student.nis}`
                                       : ''}{' '}
                                     · {item.gender} ·{' '}
-                                    {row.student?.program || item.category}
+                                    {row.student?.program || item.category} ·{' '}
+                                    {
+                                      resolveAssessmentBranch(
+                                        item,
+                                        row.student,
+                                        siteConfig
+                                      ).branchName
+                                    }
                                   </p>
                                 </td>
                                 <td className="py-3.5 px-3 whitespace-nowrap">
@@ -1426,6 +1553,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
               <span>{selectedStudent.program}</span>
               <span aria-hidden="true">·</span>
               <span>{selectedStudent.batch}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-[#0F4C81] dark:text-sky-300">
+                {resolveStudentBranch(selectedStudent, siteConfig).branchName}
+              </span>
             </div>
           </div>
 

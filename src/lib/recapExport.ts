@@ -11,6 +11,7 @@ import {
 import { renderBrandAssetsForPdf } from './pdfExport';
 import { sha256Hex } from './crypto';
 import { getStudentNid } from './nid';
+import { resolveAssessmentBranch } from './branches';
 
 export type RecapCategoryFilter =
   | 'ALL'
@@ -68,6 +69,7 @@ export function downloadAllRecapExcel(params: {
       'Nama Peserta',
       'Gender',
       'Program',
+      'Cabang',
       'Jenis Rekapan',
       'Periode',
       'Rank',
@@ -87,6 +89,7 @@ export function downloadAllRecapExcel(params: {
         stu?.program === 'TNI/POLRI'
           ? resolveTniOrPolri(stu.program) || 'TNI/POLRI'
           : stu?.program || '-';
+      const branchLabel = resolveAssessmentBranch(a, stu).branchName;
 
       return [
         idx + 1,
@@ -94,6 +97,7 @@ export function downloadAllRecapExcel(params: {
         a.studentName,
         a.gender,
         progLabel,
+        branchLabel,
         getRecapGroupLabel(group),
         a.periodLabel,
         a.ranking,
@@ -121,6 +125,7 @@ export function downloadAllRecapExcel(params: {
       { wch: 28 },
       { wch: 8 },
       { wch: 13 },
+      { wch: 22 },
       { wch: 28 },
       { wch: 16 },
       { wch: 7 },
@@ -149,6 +154,7 @@ export function downloadAllRecapExcel(params: {
       'NID / No. Peserta',
       'Nama Peserta',
       'Program',
+      'Cabang',
       'Gender',
       'Periode',
       'Rank',
@@ -169,6 +175,7 @@ export function downloadAllRecapExcel(params: {
         getStudentNid(stu),
         a.studentName,
         stu?.program || '-',
+        resolveAssessmentBranch(a, stu).branchName,
         a.gender,
         a.periodLabel,
         a.ranking,
@@ -189,6 +196,7 @@ export function downloadAllRecapExcel(params: {
       { wch: 22 },
       { wch: 28 },
       { wch: 13 },
+      { wch: 22 },
       { wch: 8 },
       { wch: 16 },
       { wch: 7 },
@@ -217,6 +225,7 @@ export function downloadAllRecapExcel(params: {
       'NID / No. Peserta',
       'Nama Peserta',
       'Program',
+      'Cabang',
       'Gender',
       'Periode',
       'Rank',
@@ -239,6 +248,7 @@ export function downloadAllRecapExcel(params: {
         getStudentNid(stu),
         a.studentName,
         stu?.program || fallbackCat,
+        resolveAssessmentBranch(a, stu).branchName,
         a.gender,
         a.periodLabel,
         a.ranking,
@@ -261,6 +271,7 @@ export function downloadAllRecapExcel(params: {
       { wch: 22 },
       { wch: 28 },
       { wch: 13 },
+      { wch: 22 },
       { wch: 8 },
       { wch: 16 },
       { wch: 7 },
@@ -445,6 +456,7 @@ export async function generateMasterRecapPdf(params: {
           'NID',
           'Nama Peserta',
           'Program',
+          'Cabang',
           'Periode',
           'Rank',
           'Lari',
@@ -464,6 +476,7 @@ export async function generateMasterRecapPdf(params: {
           getStudentNid(stu),
           r.studentName,
           stu?.program || '-',
+          resolveAssessmentBranch(r, stu).branchName,
           r.periodLabel,
           `#${r.ranking}`,
           String(r.lari ?? '-'),
@@ -478,8 +491,8 @@ export async function generateMasterRecapPdf(params: {
       }),
       theme: 'grid',
       styles: {
-        fontSize: 7.5,
-        cellPadding: 2,
+        fontSize: 7.2,
+        cellPadding: 1.8,
         halign: 'center',
         lineColor: [226, 232, 240],
         lineWidth: 0.2,
@@ -489,7 +502,8 @@ export async function generateMasterRecapPdf(params: {
       columnStyles: {
         1: { halign: 'left' },
         2: { halign: 'left', fontStyle: 'bold' },
-        13: {
+        4: { halign: 'left' },
+        14: {
           fontStyle: 'bold',
           textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
         },
@@ -577,6 +591,7 @@ export async function generateMasterRecapPdf(params: {
             'No',
             'NID / No. Peserta',
             'Nama Peserta',
+            'Cabang',
             'Periode',
             'Rank',
             'TWK',
@@ -597,6 +612,7 @@ export async function generateMasterRecapPdf(params: {
             String(idx + 1),
             getStudentNid(stu),
             r.studentName,
+            resolveAssessmentBranch(r, stu).branchName,
             r.periodLabel,
             `#${r.ranking}`,
             String(r.twk ?? '-'),
@@ -613,8 +629,8 @@ export async function generateMasterRecapPdf(params: {
         }),
         theme: 'grid',
         styles: {
-          fontSize: 7.5,
-          cellPadding: 2,
+          fontSize: 7.2,
+          cellPadding: 1.8,
           halign: 'center',
           lineColor: [226, 232, 240],
           lineWidth: 0.2,
@@ -624,7 +640,8 @@ export async function generateMasterRecapPdf(params: {
         columnStyles: {
           1: { halign: 'left' },
           2: { halign: 'left', fontStyle: 'bold' },
-          13: {
+          3: { halign: 'left' },
+          14: {
             fontStyle: 'bold',
             textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
           },

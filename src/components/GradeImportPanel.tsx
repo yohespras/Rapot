@@ -11,12 +11,14 @@ import {
   Assessment,
   AssessmentCategory,
   GraduationStatus,
+  SiteConfigData,
   Student,
 } from '../types';
 import {
   getCompetencyShortLabel,
   isTniOrPolriProgram,
 } from '../lib/categories';
+import { resolveStudentBranch } from '../lib/branches';
 import {
   downloadImportTemplate,
   ParsedImportRow,
@@ -28,6 +30,9 @@ interface GradeImportPanelProps {
   kesamaptaanScope?: 'TNI_POLRI' | 'KEDINASAN';
   students: Student[];
   assessments: Assessment[];
+  branchFilter?: string;
+  branchLabel?: string;
+  siteConfig?: SiteConfigData;
   onImportBatch: (
     payloads: Omit<
       Assessment,
@@ -42,6 +47,9 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
   kesamaptaanScope = 'TNI_POLRI',
   students,
   assessments,
+  branchFilter = 'ALL',
+  branchLabel = 'Semua Cabang',
+  siteConfig,
   onImportBatch,
   onClose,
 }) => {
@@ -86,6 +94,13 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
     MONTHS_LIST.find((m) => m.num === selectedMonth)?.label || 'Desember'
   } ${selectedYear}`;
 
+  const branchStudents = useMemo(() => {
+    if (!branchFilter || branchFilter === 'ALL') return students;
+    return students.filter(
+      (s) => resolveStudentBranch(s, siteConfig).branchId === branchFilter
+    );
+  }, [students, branchFilter, siteConfig]);
+
   const { primaryStudents, secondaryStudents } = useMemo(() => {
     const primary: Student[] = [];
     const secondary: Student[] = [];
@@ -95,7 +110,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       PPPK: 2,
       BUMN: 3,
     };
-    students.forEach((s) => {
+    branchStudents.forEach((s) => {
       if (isKesamaptaan) {
         const isPrimary =
           kesamaptaanScope === 'KEDINASAN'
@@ -119,7 +134,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       });
     }
     return { primaryStudents: primary, secondaryStudents: secondary };
-  }, [students, isKesamaptaan, kesamaptaanScope, mode]);
+  }, [branchStudents, isKesamaptaan, kesamaptaanScope, mode]);
 
   const kedinasanTemplateCount = useMemo(() => {
     if (!(isKesamaptaan && kesamaptaanScope === 'KEDINASAN')) {
@@ -137,18 +152,19 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       ? kedinasanTemplateCount
       : primaryStudents.length
     : templateScope === 'ALL'
-    ? students.length
-    : primaryStudents.length || students.length;
+    ? branchStudents.length
+    : primaryStudents.length || branchStudents.length;
 
   const handleProcessFile = async (file: File) => {
     setParsing(true);
     setFileName(file.name);
     setWarnings([]);
     try {
+      const matchPool = branchStudents.length > 0 ? branchStudents : students;
       const result = await parseGradeImportFile(
         file,
         mode,
-        students,
+        matchPool,
         assessments,
         defaultPeriod,
         defaultPeriodLabel,
@@ -305,6 +321,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
         const cleanPeriod = r.period.replace(/[^a-zA-Z0-9]/g, '') || '202612';
         const catSlug = isKesamaptaan ? '' : `-${mode.toLowerCase()}`;
         const docId = `ass-${cleanPeriod}${catSlug}-${stu.id}`;
+        const stuBranch = resolveStudentBranch(stu, siteConfig);
 
         if (isKesamaptaan) {
           payloads.push({
@@ -312,6 +329,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             studentId: stu.id,
             studentName: stu.name,
             gender: stu.gender,
+            branchId: stuBranch.branchId,
+            branchName: stuBranch.branchName,
             period: r.period,
             periodLabel: r.periodLabel,
             category: 'KESAMAPTAAN',
@@ -335,6 +354,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             studentId: stu.id,
             studentName: stu.name,
             gender: stu.gender,
+            branchId: stuBranch.branchId,
+            branchName: stuBranch.branchName,
             period: r.period,
             periodLabel: r.periodLabel,
             category: mode,
@@ -372,7 +393,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Impor Nilai dari Excel / PDF ({modeLabel})
+            Impor Nilai dari Excel / PDF ({modeLabel}
+            {branchFilter && branchFilter !== 'ALL' ? ` · ${branchLabel}` : ''})
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Unggah file <span className="font-mono">.xlsx</span>,{' '}
@@ -388,13 +410,14 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             onClick={() =>
               downloadImportTemplate(
                 mode,
-                students,
+                branchStudents,
                 defaultPeriodLabel,
                 templateScope === 'ALL',
                 assessments,
                 defaultPeriod,
                 kesamaptaanScope,
-                kedinasanTrackScope
+                kedinasanTrackScope,
+                branchFilter !== 'ALL' ? branchLabel : ''
               )
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap"
@@ -507,7 +530,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                 className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
               >
                 <option value="ALL">
-                  Semua Peserta Terdaftar ({students.length} Siswa · Nama, NIS
+                  Semua Peserta Cabang Ini ({branchStudents.length} Siswa · Nama, NIS
                   &amp; Periode Terisi)
                 </option>
                 <option value="CATEGORY">

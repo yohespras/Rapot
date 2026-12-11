@@ -123,6 +123,12 @@ import {
   updateWorkspaceStudentNid,
 } from './lib/tempAuthApi';
 import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
+import {
+  resolveAssessmentBranch,
+  resolveBranchSelection,
+  resolveRegistrationBranch,
+  resolveStudentBranch,
+} from './lib/branches';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { PublicPortalScreen } from './components/PublicPortalScreen';
@@ -507,6 +513,8 @@ function MainApp() {
                   gender: stu.gender,
                   program: stu.program,
                   batch: stu.batch,
+                  branchId: stu.branchId || 'pusat',
+                  branchName: stu.branchName || 'Sekretariat Pusat',
                   authorizedUids: [uid],
                   createdBy: uid,
                   createdAt: serverTimestamp(),
@@ -693,11 +701,20 @@ function MainApp() {
             (raw.nid || '').trim() ||
             seedMatch?.nid ||
             formatNid(fallbackOrder, fallbackIso);
+          const resolvedBranch = resolveStudentBranch(
+            {
+              branchId: raw.branchId || seedMatch?.branchId,
+              branchName: raw.branchName || seedMatch?.branchName,
+            },
+            siteConfig
+          );
           return {
             ...raw,
             nid: fallbackNid,
             registrationOrder: fallbackOrder,
             registeredAtIso: fallbackIso,
+            branchId: resolvedBranch.branchId,
+            branchName: resolvedBranch.branchName,
           };
         });
         setStudents(list);
@@ -735,7 +752,16 @@ function MainApp() {
     const unsubAssessments = onSnapshot(
       assessmentsQuery,
       (snapshot) => {
-        const list = snapshot.docs.map((d) => d.data() as Assessment);
+        const list = snapshot.docs.map((d) => {
+          const raw = d.data() as Assessment;
+          const seedStu = SEED_STUDENT_MAP.get(raw.studentId);
+          const resolved = resolveAssessmentBranch(raw, seedStu, siteConfig);
+          return {
+            ...raw,
+            branchId: resolved.branchId,
+            branchName: resolved.branchName,
+          };
+        });
         setAssessments(list);
       },
       (error) => handleFirestoreError(error, OperationType.LIST, 'assessments')
@@ -882,7 +908,15 @@ function MainApp() {
         regsQuery,
         (snap) => {
           const list = snap.docs
-            .map((d) => d.data() as StudentRegistration)
+            .map((d) => {
+              const raw = d.data() as StudentRegistration;
+              const resolved = resolveRegistrationBranch(raw, siteConfig);
+              return {
+                ...raw,
+                branchId: resolved.branchId,
+                branchName: resolved.branchName,
+              };
+            })
             .sort((a, b) => b.id.localeCompare(a.id));
           setRegistrations(list);
         },
@@ -942,15 +976,56 @@ function MainApp() {
     });
     setActiveRoleView(user.role);
     setActiveTab('overview');
-    setStudents(boot.students);
+    const mergedCfg = boot.siteConfig
+      ? mergeSiteConfig(boot.siteConfig)
+      : siteConfig;
+    const bootStudents = boot.students.map((s) => {
+      const seedMatch = SEED_STUDENT_MAP.get(s.id);
+      const resolved = resolveStudentBranch(
+        {
+          branchId: s.branchId || seedMatch?.branchId,
+          branchName: s.branchName || seedMatch?.branchName,
+        },
+        mergedCfg
+      );
+      return {
+        ...s,
+        branchId: resolved.branchId,
+        branchName: resolved.branchName,
+      };
+    });
+    const bootStuMap = new Map(bootStudents.map((s) => [s.id, s]));
+    setStudents(bootStudents);
     setPiiMap(boot.piiMap);
-    setAssessments(boot.assessments);
+    setAssessments(
+      boot.assessments.map((a) => {
+        const resolved = resolveAssessmentBranch(
+          a,
+          bootStuMap.get(a.studentId) || SEED_STUDENT_MAP.get(a.studentId),
+          mergedCfg
+        );
+        return {
+          ...a,
+          branchId: resolved.branchId,
+          branchName: resolved.branchName,
+        };
+      })
+    );
     setPayments(boot.payments);
-    setRegistrations(boot.registrations);
+    setRegistrations(
+      boot.registrations.map((r) => {
+        const resolved = resolveRegistrationBranch(r, mergedCfg);
+        return {
+          ...r,
+          branchId: resolved.branchId,
+          branchName: resolved.branchName,
+        };
+      })
+    );
     setAttendanceSession(boot.attendanceSession || DEFAULT_ATTENDANCE_SESSION);
     setAttendanceRecords(boot.attendanceRecords);
     if (boot.siteConfig) {
-      setSiteConfig(mergeSiteConfig(boot.siteConfig));
+      setSiteConfig(mergedCfg);
     }
     setSyncConfig(boot.syncConfig || null);
     setTempAccounts(tempList);
@@ -1120,27 +1195,42 @@ function MainApp() {
       'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
     >
   ) => {
+    const studentMatch = students.find((s) => s.id === payload.studentId);
+    const resolvedBranch = resolveAssessmentBranch(
+      payload,
+      studentMatch,
+      siteConfig
+    );
+    const normalizedPayload: Omit<
+      Assessment,
+      'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+    > = {
+      ...payload,
+      branchId: resolvedBranch.branchId,
+      branchName: resolvedBranch.branchName,
+    };
+
     if (authMode === 'temp' && tempToken) {
       const actorUid = userAccount?.uid || 'temp-staff';
       const nextItem: Assessment = {
-        ...payload,
+        ...normalizedPayload,
         authorizedUids: [actorUid],
         createdBy: actorUid,
         updatedBy: actorUid,
       };
       const saved = await saveWorkspaceAssessment(tempToken, nextItem);
       setAssessments((prev) => {
-        const exists = prev.some((a) => a.id === payload.id);
+        const exists = prev.some((a) => a.id === normalizedPayload.id);
         const updatedList = exists
-          ? prev.map((a) => (a.id === payload.id ? saved : a))
+          ? prev.map((a) => (a.id === normalizedPayload.id ? saved : a))
           : [saved, ...prev];
         const groupSorted = updatedList
           .filter(
             (a) =>
-              a.period === payload.period &&
-              a.category === payload.category &&
-              (isCompetencyCategory(payload.category) ||
-                a.gender === payload.gender)
+              a.period === normalizedPayload.period &&
+              a.category === normalizedPayload.category &&
+              (isCompetencyCategory(normalizedPayload.category) ||
+                a.gender === normalizedPayload.gender)
           )
           .sort((a, b) => b.totalNilai - a.totalNilai);
         const rankMap = new Map<string, number>();
@@ -1154,27 +1244,26 @@ function MainApp() {
     }
 
     if (!firebaseUser) return;
-    const ref = doc(db, 'assessments', payload.id);
+    const ref = doc(db, 'assessments', normalizedPayload.id);
     try {
       const existing = await getDoc(ref);
-      const studentDoc = students.find((s) => s.id === payload.studentId);
       const authUids = Array.from(
         new Set([
-          ...(studentDoc?.authorizedUids || []),
+          ...(studentMatch?.authorizedUids || []),
           firebaseUser.uid,
         ])
       ).slice(0, 50);
 
       if (existing.exists()) {
         await updateDoc(ref, {
-          ...payload,
+          ...normalizedPayload,
           authorizedUids: authUids,
           updatedBy: firebaseUser.uid,
           updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(ref, {
-          ...payload,
+          ...normalizedPayload,
           authorizedUids: authUids,
           createdBy: firebaseUser.uid,
           updatedBy: firebaseUser.uid,
@@ -1184,7 +1273,11 @@ function MainApp() {
       }
       showToast('Data nilai berhasil disimpan.', 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `assessments/${payload.id}`);
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `assessments/${normalizedPayload.id}`
+      );
     }
   };
 
@@ -1197,15 +1290,21 @@ function MainApp() {
     if (payloads.length === 0) return;
 
     // Sanitize all fields strictly to match firebase-blueprint.json & firestore.rules
-    const sanitizedPayloads = payloads.map((p) => ({
-      ...p,
-      studentName: p.studentName.trim().slice(0, 120) || 'Peserta',
-      period: p.period.trim().slice(0, 20) || '2026-12',
-      periodLabel: p.periodLabel.trim().slice(0, 60) || 'Desember 2026',
-      ...(p.teacherNotes !== undefined
-        ? { teacherNotes: p.teacherNotes.slice(0, 1500) }
-        : {}),
-    }));
+    const sanitizedPayloads = payloads.map((p) => {
+      const studentMatch = students.find((s) => s.id === p.studentId);
+      const resolvedBranch = resolveAssessmentBranch(p, studentMatch, siteConfig);
+      return {
+        ...p,
+        studentName: p.studentName.trim().slice(0, 120) || 'Peserta',
+        period: p.period.trim().slice(0, 20) || '2026-12',
+        periodLabel: p.periodLabel.trim().slice(0, 60) || 'Desember 2026',
+        branchId: resolvedBranch.branchId.slice(0, 80),
+        branchName: resolvedBranch.branchName.slice(0, 120),
+        ...(p.teacherNotes !== undefined
+          ? { teacherNotes: p.teacherNotes.slice(0, 1500) }
+          : {}),
+      };
+    });
 
     const computeRankings = (list: Assessment[]): Assessment[] => {
       const groupKeys = new Set(
@@ -1328,7 +1427,8 @@ function MainApp() {
 
   const handleSeedDemoBatch = async (
     targetCategory: AssessmentCategory,
-    kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+    kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
+    branchIdFilter: string = 'ALL'
   ) => {
     const actorUid =
       authMode === 'temp'
@@ -1338,6 +1438,13 @@ function MainApp() {
 
     const randInt = (min: number, max: number) =>
       Math.floor(Math.random() * (max - min + 1)) + min;
+
+    const scopedStudents =
+      branchIdFilter && branchIdFilter !== 'ALL'
+        ? students.filter(
+            (s) => resolveStudentBranch(s, siteConfig).branchId === branchIdFilter
+          )
+        : students;
 
     const buildKesamaptaanGroup = (group: Student[]): Assessment[] => {
       const raw = group.map((stu, idx) => {
@@ -1349,11 +1456,14 @@ function MainApp() {
         const batA = lari;
         const batB = Number(((pull + push + sit + shuttle) / 4).toFixed(2));
         const total = Number(((batA + batB) / 2).toFixed(3));
+        const stuBranch = resolveStudentBranch(stu, siteConfig);
         return {
           id: `ass-202612-${stu.id}`,
           studentId: stu.id,
           studentName: stu.name,
           gender: stu.gender,
+          branchId: stuBranch.branchId,
+          branchName: stuBranch.branchName,
           period: '2026-12',
           periodLabel: 'Desember 2026',
           category: 'KESAMAPTAAN' as const,
@@ -1404,11 +1514,14 @@ function MainApp() {
             (0.15 * kebugaran + 0.15 * wawancara)
           ).toFixed(3)
         );
+        const stuBranch = resolveStudentBranch(stu, siteConfig);
         return {
           id: `ass-202612-${cat.toLowerCase()}-${stu.id}`,
           studentId: stu.id,
           studentName: stu.name,
           gender: stu.gender,
+          branchId: stuBranch.branchId,
+          branchName: stuBranch.branchName,
           period: '2026-12',
           periodLabel: 'Desember 2026',
           category: cat,
@@ -1444,10 +1557,10 @@ function MainApp() {
     let generated: Assessment[] = [];
     if (targetCategory === 'KESAMAPTAAN') {
       if (kesamaptaanScope === 'KEDINASAN') {
-        const kedinasanPutra = students.filter(
+        const kedinasanPutra = scopedStudents.filter(
           (s) => !isTniOrPolriProgram(s.program) && s.gender === 'PUTRA'
         );
-        const kedinasanPutri = students.filter(
+        const kedinasanPutri = scopedStudents.filter(
           (s) => !isTniOrPolriProgram(s.program) && s.gender === 'PUTRI'
         );
         generated = [
@@ -1455,10 +1568,10 @@ function MainApp() {
           ...buildKesamaptaanGroup(kedinasanPutri),
         ];
       } else {
-        const putraStudents = students
+        const putraStudents = scopedStudents
           .filter((s) => isTniOrPolriProgram(s.program) && s.gender === 'PUTRA')
           .slice(0, 6);
-        const putriStudents = students
+        const putriStudents = scopedStudents
           .filter((s) => isTniOrPolriProgram(s.program) && s.gender === 'PUTRI')
           .slice(0, 4);
         generated = [
@@ -1467,11 +1580,13 @@ function MainApp() {
         ];
       }
     } else {
-      const matchingStudents = students.filter(
+      const matchingStudents = scopedStudents.filter(
         (s) => s.program === targetCategory
       );
       const fallbackStudents =
-        matchingStudents.length > 0 ? matchingStudents : students.slice(0, 2);
+        matchingStudents.length > 0
+          ? matchingStudents
+          : scopedStudents.slice(0, 2);
       generated = buildCompetencyGroup(fallbackStudents, targetCategory);
     }
 
@@ -2481,10 +2596,25 @@ function MainApp() {
   const handleUpdateRegistration = async (
     id: string,
     updates: Partial<
-      Pick<StudentRegistration, 'status' | 'adminNotes' | 'linkedStudentId' | 'nid'>
+      Pick<
+        StudentRegistration,
+        'status' | 'adminNotes' | 'linkedStudentId' | 'nid' | 'branchId' | 'branchName'
+      >
     >
   ) => {
     const sanitizedUpdates = { ...updates };
+    if (
+      typeof updates.branchId === 'string' ||
+      typeof updates.branchName === 'string'
+    ) {
+      const resolvedBranch = resolveBranchSelection(
+        siteConfig,
+        updates.branchId,
+        updates.branchName
+      );
+      sanitizedUpdates.branchId = resolvedBranch.branchId.slice(0, 80);
+      sanitizedUpdates.branchName = resolvedBranch.branchName.slice(0, 120);
+    }
     if (typeof updates.nid === 'string') {
       const cleanNid = sanitizeNidInput(updates.nid);
       if (!cleanNid) {
@@ -2569,6 +2699,7 @@ function MainApp() {
     const finalNid = sanitizeNidInput(reg.nid || '') || formatNid(order, regIso);
     const nis = finalNid;
     const batchLabel = `Gelombang ${regDate.getFullYear()}`;
+    const resolvedBranch = resolveRegistrationBranch(reg, siteConfig);
 
     if (authMode === 'temp' && tempToken) {
       const actorUid = userAccount?.uid || 'temp-staff';
@@ -2582,6 +2713,8 @@ function MainApp() {
         gender: reg.gender,
         program: reg.program,
         batch: batchLabel,
+        branchId: resolvedBranch.branchId,
+        branchName: resolvedBranch.branchName,
         authorizedUids: [actorUid],
         createdBy: actorUid,
       };
@@ -2606,7 +2739,7 @@ function MainApp() {
         prev.map((r) => (r.id === reg.id ? result.registration : r))
       );
       showToast(
-        `${reg.fullName} ditambahkan ke Data Siswa Aktif (NID: ${finalNid}).`,
+        `${reg.fullName} ditambahkan ke Data Siswa Aktif (${resolvedBranch.branchName} · NID: ${finalNid}).`,
         'success'
       );
       return;
@@ -2635,6 +2768,8 @@ function MainApp() {
         gender: reg.gender,
         program: reg.program,
         batch: batchLabel,
+        branchId: resolvedBranch.branchId.slice(0, 80),
+        branchName: resolvedBranch.branchName.slice(0, 120),
         authorizedUids: [firebaseUser.uid],
         createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
@@ -2651,11 +2786,13 @@ function MainApp() {
         status: 'DITERIMA',
         linkedStudentId: newStudentId,
         nid: finalNid,
+        branchId: resolvedBranch.branchId.slice(0, 80),
+        branchName: resolvedBranch.branchName.slice(0, 120),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
       showToast(
-        `${reg.fullName} resmi masuk ke Daftar Siswa Aktif (NID: ${finalNid}).`,
+        `${reg.fullName} resmi masuk ke Daftar Siswa Aktif (${resolvedBranch.branchName} · NID: ${finalNid}).`,
         'success'
       );
     } catch (err) {
@@ -3605,6 +3742,7 @@ function MainApp() {
                 roleView={effectiveRoleView}
                 students={students}
                 assessments={assessments}
+                siteConfig={siteConfig}
                 linkedStudentIds={effectiveLinkedIds}
                 initialStudentId={rapotFocusStudentId}
                 focusSection={rapotFocusSection}
@@ -3625,6 +3763,7 @@ function MainApp() {
                 <RecapDownloadPanel
                   students={students}
                   assessments={assessments}
+                  siteConfig={siteConfig}
                   onOpenRapot={(sid) => handleNavigate('rapot', sid, 'top')}
                   onStatusToast={showToast}
                 />
@@ -3657,6 +3796,7 @@ function MainApp() {
                   kesamaptaanScope={activeKesamaptaanScope}
                   students={students}
                   assessments={assessments}
+                  siteConfig={siteConfig}
                   readOnly={effectiveRoleView === 'admin'}
                   onOpenRapot={(sid, section = 'top') =>
                     handleNavigate('rapot', sid, section)

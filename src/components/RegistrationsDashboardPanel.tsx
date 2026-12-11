@@ -26,6 +26,7 @@ import {
   ArrowUp,
   ArrowDown,
   BarChart2,
+  Building2,
 } from 'lucide-react';
 import {
   RegistrationFieldConfig,
@@ -38,6 +39,12 @@ import {
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { formatNid, parseRegistrationDate, sanitizeNidInput } from '../lib/nid';
 import { generateRegistrationBiodataPdf } from '../lib/pdfExport';
+import {
+  buildBranchFilterOptions,
+  PRIMARY_BRANCH_ID,
+  resolveBranchSelection,
+  resolveRegistrationBranch,
+} from '../lib/branches';
 
 interface RegistrationsDashboardPanelProps {
   roleView: UserRole;
@@ -48,7 +55,7 @@ interface RegistrationsDashboardPanelProps {
     updates: Partial<
       Pick<
         StudentRegistration,
-        'status' | 'adminNotes' | 'linkedStudentId' | 'nid'
+        'status' | 'adminNotes' | 'linkedStudentId' | 'nid' | 'branchId' | 'branchName'
       >
     >
   ) => Promise<void>;
@@ -108,6 +115,7 @@ export const RegistrationsDashboardPanel: React.FC<
   const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
 
   // Filter states
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [programFilter, setProgramFilter] = useState('ALL');
   const [genderFilter, setGenderFilter] = useState('ALL');
@@ -117,6 +125,7 @@ export const RegistrationsDashboardPanel: React.FC<
   const [selectedReg, setSelectedReg] = useState<StudentRegistration | null>(null);
   const [modalStatus, setModalStatus] = useState<RegistrationStatus>('BARU');
   const [modalNid, setModalNid] = useState('');
+  const [modalBranchId, setModalBranchId] = useState<string>(PRIMARY_BRANCH_ID);
   const [modalNotes, setModalNotes] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [downloadingBiodataId, setDownloadingBiodataId] = useState<string | null>(
@@ -148,35 +157,72 @@ export const RegistrationsDashboardPanel: React.FC<
     }
   }, [canManageForm, activeTab]);
 
+  const branchOptions = useMemo(
+    () => buildBranchFilterOptions(siteConfig, registrations),
+    [siteConfig, registrations]
+  );
+
+  const branchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    registrations.forEach((reg) => {
+      const resolved = resolveRegistrationBranch(reg, siteConfig);
+      counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
+    });
+    return counts;
+  }, [registrations, siteConfig]);
+
+  const activeBranchLabel = useMemo(() => {
+    if (branchFilter === 'ALL') return 'Semua Cabang';
+    return (
+      branchOptions.find((b) => b.id === branchFilter)?.name || branchFilter
+    );
+  }, [branchFilter, branchOptions]);
+
+  const branchScopedRegistrations = useMemo(() => {
+    if (branchFilter === 'ALL') return registrations;
+    return registrations.filter(
+      (reg) => resolveRegistrationBranch(reg, siteConfig).branchId === branchFilter
+    );
+  }, [registrations, branchFilter, siteConfig]);
+
   const filteredRegistrations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return registrations.filter((reg) => {
+    return branchScopedRegistrations.filter((reg) => {
       if (programFilter !== 'ALL' && reg.program !== programFilter) return false;
       if (genderFilter !== 'ALL' && reg.gender !== genderFilter) return false;
       if (statusFilter !== 'ALL' && reg.status !== statusFilter) return false;
       if (!q) return true;
+      const regBranch = resolveRegistrationBranch(reg, siteConfig).branchName;
       return (
         reg.fullName.toLowerCase().includes(q) ||
         (reg.nid || '').toLowerCase().includes(q) ||
         reg.phone.toLowerCase().includes(q) ||
         reg.parentPhone.toLowerCase().includes(q) ||
         reg.schoolDetail.toLowerCase().includes(q) ||
+        regBranch.toLowerCase().includes(q) ||
         reg.id.toLowerCase().includes(q)
       );
     });
-  }, [registrations, searchQuery, programFilter, genderFilter, statusFilter]);
+  }, [
+    branchScopedRegistrations,
+    searchQuery,
+    programFilter,
+    genderFilter,
+    statusFilter,
+    siteConfig,
+  ]);
 
   const stats = useMemo(() => {
     return {
-      total: registrations.length,
-      baru: registrations.filter((r) => r.status === 'BARU').length,
-      diterima: registrations.filter((r) => r.status === 'DITERIMA').length,
-      cadangan: registrations.filter((r) => r.status === 'CADANGAN').length,
-      ditolak: registrations.filter((r) => r.status === 'DITOLAK').length,
-      putra: registrations.filter((r) => r.gender === 'PUTRA').length,
-      putri: registrations.filter((r) => r.gender === 'PUTRI').length,
+      total: branchScopedRegistrations.length,
+      baru: branchScopedRegistrations.filter((r) => r.status === 'BARU').length,
+      diterima: branchScopedRegistrations.filter((r) => r.status === 'DITERIMA').length,
+      cadangan: branchScopedRegistrations.filter((r) => r.status === 'CADANGAN').length,
+      ditolak: branchScopedRegistrations.filter((r) => r.status === 'DITOLAK').length,
+      putra: branchScopedRegistrations.filter((r) => r.gender === 'PUTRA').length,
+      putri: branchScopedRegistrations.filter((r) => r.gender === 'PUTRI').length,
     };
-  }, [registrations]);
+  }, [branchScopedRegistrations]);
 
   const programChartData = useMemo(() => {
     const basePrograms = ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'];
@@ -187,7 +233,7 @@ export const RegistrationsDashboardPanel: React.FC<
     basePrograms.forEach((p) =>
       map.set(p, { program: p, Putra: 0, Putri: 0, Total: 0 })
     );
-    registrations.forEach((r) => {
+    branchScopedRegistrations.forEach((r) => {
       const prog = (r.program || 'LAINNYA').toUpperCase();
       const entry = map.get(prog) || {
         program: prog,
@@ -201,14 +247,14 @@ export const RegistrationsDashboardPanel: React.FC<
       map.set(prog, entry);
     });
     return Array.from(map.values());
-  }, [registrations]);
+  }, [branchScopedRegistrations]);
 
   const monthlyChartData = useMemo(() => {
     const map = new Map<
       string,
       { key: string; periode: string; Putra: number; Putri: number; Total: number }
     >();
-    registrations.forEach((r) => {
+    branchScopedRegistrations.forEach((r) => {
       const regDate = parseRegistrationDate(r.registeredAtIso || r.createdAt);
       const month = String(regDate.getMonth() + 1).padStart(2, '0');
       const year = String(regDate.getFullYear());
@@ -227,7 +273,7 @@ export const RegistrationsDashboardPanel: React.FC<
       map.set(key, entry);
     });
     return Array.from(map.values()).sort((a, b) => a.key.localeCompare(b.key));
-  }, [registrations]);
+  }, [branchScopedRegistrations]);
 
   const triggerBlobDownload = (href: string, filename: string) => {
     const link = document.createElement('a');
@@ -322,6 +368,7 @@ export const RegistrationsDashboardPanel: React.FC<
       reg.nid ||
         formatNid(reg.registrationOrder || 1, reg.registeredAtIso || reg.createdAt)
     );
+    setModalBranchId(resolveRegistrationBranch(reg, siteConfig).branchId);
     setModalNotes(reg.adminNotes || '');
   };
 
@@ -335,11 +382,14 @@ export const RegistrationsDashboardPanel: React.FC<
       );
       return;
     }
+    const resolvedBranch = resolveBranchSelection(siteConfig, modalBranchId);
     setBusyAction(true);
     try {
       await onUpdateRegistration(selectedReg.id, {
         status: modalStatus,
         nid: cleanNid,
+        branchId: resolvedBranch.branchId,
+        branchName: resolvedBranch.branchName,
         adminNotes: modalNotes.trim().slice(0, 1000),
       });
       setModalNid(cleanNid);
@@ -349,11 +399,13 @@ export const RegistrationsDashboardPanel: React.FC<
               ...prev,
               status: modalStatus,
               nid: cleanNid,
+              branchId: resolvedBranch.branchId,
+              branchName: resolvedBranch.branchName,
               adminNotes: modalNotes.trim(),
             }
           : null
       );
-      onStatusToast('Status, NID & catatan pendaftaran berhasil diperbarui.', 'success');
+      onStatusToast('Status, cabang, NID & catatan pendaftaran berhasil diperbarui.', 'success');
     } catch (err) {
       onStatusToast(
         err instanceof Error ? err.message : 'Gagal memperbarui status.',
@@ -366,9 +418,17 @@ export const RegistrationsDashboardPanel: React.FC<
 
   const handlePromoteClick = async (reg: StudentRegistration) => {
     const cleanModalNid = sanitizeNidInput(modalNid);
-    const regToPromote: StudentRegistration = cleanModalNid
-      ? { ...reg, nid: cleanModalNid }
-      : reg;
+    const resolvedBranch = resolveBranchSelection(
+      siteConfig,
+      modalBranchId || reg.branchId,
+      reg.branchName
+    );
+    const regToPromote: StudentRegistration = {
+      ...reg,
+      ...(cleanModalNid ? { nid: cleanModalNid } : {}),
+      branchId: resolvedBranch.branchId,
+      branchName: resolvedBranch.branchName,
+    };
     setBusyAction(true);
     try {
       await onPromoteToStudent(regToPromote);
@@ -390,42 +450,46 @@ export const RegistrationsDashboardPanel: React.FC<
     }
 
     const toRows = (list: StudentRegistration[]) =>
-      list.map((r, idx) => ({
-        No: idx + 1,
-        NID: r.nid || '-',
-        'Pendaftaran Ke-': r.registrationOrder ?? '-',
-        'No. Registrasi': r.id,
-        Program: r.program,
-        Kategori: r.gender,
-        'Nama Lengkap': r.fullName,
-        'Tempat/Tgl Lahir': r.birthPlaceDate,
-        Suku: r.ethnicity,
-        Agama: r.religion,
-        Alamat: r.address,
-        'No. HP Siswa': r.phone,
-        'No. Telp Orang Tua': r.parentPhone,
-        Email: r.email,
-        'Nama Ayah': r.fatherName,
-        'Pekerjaan Ayah': r.fatherJob,
-        'Nama Ibu': r.motherName,
-        'Pekerjaan Ibu': r.motherJob,
-        'Nama Saudara': r.siblingNames,
-        'Status Pendidikan':
-          r.schoolStatus === 'LULUS'
-            ? 'Lulus'
-            : r.schoolStatus === 'MASIH_SEKOLAH'
-            ? 'Masih Sekolah'
-            : '-',
-        'Asal Sekolah / Kelas': r.schoolDetail,
-        SD: `${r.educationHistory.sd} (${r.educationHistory.sdYear})`,
-        SMP: `${r.educationHistory.smp} (${r.educationHistory.smpYear})`,
-        SMA: `${r.educationHistory.sma} (${r.educationHistory.smaYear})`,
-        PT: `${r.educationHistory.pt} (${r.educationHistory.ptYear})`,
-        'Kursus/Pelatihan': r.courses.join('; '),
-        Prestasi: r.achievements.join('; '),
-        'Foto 4x6': r.photoDataUrl ? 'Terlampir' : 'Belum ada',
-        Status: STATUS_LABELS[r.status],
-      }));
+      list.map((r, idx) => {
+        const resolvedBranch = resolveRegistrationBranch(r, siteConfig);
+        return {
+          No: idx + 1,
+          NID: r.nid || '-',
+          'Pendaftaran Ke-': r.registrationOrder ?? '-',
+          'No. Registrasi': r.id,
+          Cabang: resolvedBranch.branchName,
+          Program: r.program,
+          Kategori: r.gender,
+          'Nama Lengkap': r.fullName,
+          'Tempat/Tgl Lahir': r.birthPlaceDate,
+          Suku: r.ethnicity,
+          Agama: r.religion,
+          Alamat: r.address,
+          'No. HP Siswa': r.phone,
+          'No. Telp Orang Tua': r.parentPhone,
+          Email: r.email,
+          'Nama Ayah': r.fatherName,
+          'Pekerjaan Ayah': r.fatherJob,
+          'Nama Ibu': r.motherName,
+          'Pekerjaan Ibu': r.motherJob,
+          'Nama Saudara': r.siblingNames,
+          'Status Pendidikan':
+            r.schoolStatus === 'LULUS'
+              ? 'Lulus'
+              : r.schoolStatus === 'MASIH_SEKOLAH'
+              ? 'Masih Sekolah'
+              : '-',
+          'Asal Sekolah / Kelas': r.schoolDetail,
+          SD: `${r.educationHistory.sd} (${r.educationHistory.sdYear})`,
+          SMP: `${r.educationHistory.smp} (${r.educationHistory.smpYear})`,
+          SMA: `${r.educationHistory.sma} (${r.educationHistory.smaYear})`,
+          PT: `${r.educationHistory.pt} (${r.educationHistory.ptYear})`,
+          'Kursus/Pelatihan': r.courses.join('; '),
+          Prestasi: r.achievements.join('; '),
+          'Foto 4x6': r.photoDataUrl ? 'Terlampir' : 'Belum ada',
+          Status: STATUS_LABELS[r.status],
+        };
+      });
 
     const wb = XLSX.utils.book_new();
     const putraRows = toRows(
@@ -449,11 +513,18 @@ export const RegistrationsDashboardPanel: React.FC<
         'Pendaftar Putri'
       );
     }
+    const branchSlug =
+      branchFilter === 'ALL'
+        ? 'Semua_Cabang'
+        : activeBranchLabel.replace(/[^a-zA-Z0-9_-]+/g, '_');
     XLSX.writeFile(
       wb,
-      `Rekap_Pendaftar_Bintang_Cendekia_${new Date().toISOString().slice(0, 10)}.xlsx`
+      `Rekap_Pendaftar_${branchSlug}_${new Date().toISOString().slice(0, 10)}.xlsx`
     );
-    onStatusToast('Rekap pendaftar (Putra & Putri) berhasil diunduh.', 'success');
+    onStatusToast(
+      `Rekap pendaftar ${activeBranchLabel} (Putra & Putri) berhasil diunduh.`,
+      'success'
+    );
   };
 
   // Form Settings Handlers
@@ -636,6 +707,55 @@ export const RegistrationsDashboardPanel: React.FC<
       {/* Tab 1: Daftar Pendaftar */}
       {activeTab === 'list' && (
         <div className="space-y-5">
+          {/* Pemisahan Pendaftaran per Cabang Bimbel */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                <span>Pemisahan Pendaftaran per Cabang Bimbel</span>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Aktif:{' '}
+                <strong className="text-[#0F4C81] dark:text-sky-300">
+                  {activeBranchLabel}
+                </strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBranchFilter('ALL')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  branchFilter === 'ALL'
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>Semua Cabang</span>
+                <span className="font-mono opacity-85">({registrations.length})</span>
+              </button>
+              {branchOptions.map((branch) => {
+                const count = branchCounts.get(branch.id) || 0;
+                const isSelected = branchFilter === branch.id;
+                return (
+                  <button
+                    key={branch.id}
+                    type="button"
+                    onClick={() => setBranchFilter(branch.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <span>{branch.name}</span>
+                    <span className="font-mono opacity-85">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Stats Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -947,10 +1067,13 @@ export const RegistrationsDashboardPanel: React.FC<
                         </td>
                         <td className="px-4 py-3">
                           <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
-                            {reg.program}
+                            {reg.program} · {reg.gender}
                           </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {reg.gender}
+                          <p className="text-xs font-medium text-teal-700 dark:text-teal-400 mt-0.5 flex items-center gap-1">
+                            <Building2 className="w-3 h-3 shrink-0" />
+                            <span>
+                              {resolveRegistrationBranch(reg, siteConfig).branchName}
+                            </span>
                           </p>
                         </td>
                         <td className="px-4 py-3 text-xs font-mono">
@@ -1295,7 +1418,8 @@ export const RegistrationsDashboardPanel: React.FC<
                     BIODATA SISWA · {selectedReg.fullName}
                   </h3>
                   <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                    NID: {sanitizeNidInput(modalNid) || selectedReg.nid || '-'} · {selectedReg.id} · {selectedReg.program} · {selectedReg.gender}
+                    NID: {sanitizeNidInput(modalNid) || selectedReg.nid || '-'} · {selectedReg.id} · {selectedReg.program} · {selectedReg.gender} ·{' '}
+                    {resolveBranchSelection(siteConfig, modalBranchId, selectedReg.branchName).branchName}
                   </p>
                 </div>
               </div>
@@ -1303,14 +1427,21 @@ export const RegistrationsDashboardPanel: React.FC<
                 <button
                   type="button"
                   disabled={downloadingBiodataId === selectedReg.id}
-                  onClick={() =>
+                  onClick={() => {
+                    const resolvedBranch = resolveBranchSelection(
+                      siteConfig,
+                      modalBranchId,
+                      selectedReg.branchName
+                    );
                     handleDownloadBiodataPdf({
                       ...selectedReg,
                       nid: sanitizeNidInput(modalNid) || selectedReg.nid,
+                      branchId: resolvedBranch.branchId,
+                      branchName: resolvedBranch.branchName,
                       status: modalStatus,
                       adminNotes: modalNotes.trim() || selectedReg.adminNotes,
-                    })
-                  }
+                    });
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1343,6 +1474,12 @@ export const RegistrationsDashboardPanel: React.FC<
               {/* Top: Biodata + 4x6 Photo */}
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                 <div className="md:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Cabang Bimbel</p>
+                    <p className="font-semibold text-teal-700 dark:text-teal-400">
+                      {resolveRegistrationBranch(selectedReg, siteConfig).branchName}
+                    </p>
+                  </div>
                   <div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">Program / Kategori</p>
                     <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
@@ -1517,7 +1654,24 @@ export const RegistrationsDashboardPanel: React.FC<
 
               {/* Staff Decision Box */}
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4 print:hidden">
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Cabang Bimbel
+                    </label>
+                    <select
+                      value={modalBranchId}
+                      disabled={!canMutate}
+                      onChange={(e) => setModalBranchId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
+                    >
+                      {branchOptions.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                       NID Siswa (Otomatis · Dapat Diedit)
@@ -1550,7 +1704,7 @@ export const RegistrationsDashboardPanel: React.FC<
                       <option value="DITOLAK">Ditolak</option>
                     </select>
                   </div>
-                  <div className="sm:col-span-2">
+                  <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                       Catatan Admin / Pembina
                     </label>
@@ -1578,7 +1732,7 @@ export const RegistrationsDashboardPanel: React.FC<
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      <span>Simpan Status, NID &amp; Catatan</span>
+                      <span>Simpan Status, Cabang &amp; Catatan</span>
                     </button>
 
                     {!selectedReg.linkedStudentId && (

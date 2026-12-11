@@ -69,6 +69,8 @@ export interface Student {
   gender: GenderType;
   program: ProgramType;
   batch: string;
+  branchId?: string;
+  branchName?: string;
   authorizedUids: string[];
   createdBy: string;
   createdAt?: unknown;
@@ -113,6 +115,8 @@ export interface Assessment {
   finalScore?: number;
   statusKelulusan?: GraduationStatus;
   teacherNotes?: string;
+  branchId?: string;
+  branchName?: string;
   published: boolean;
   authorizedUids: string[];
   createdBy: string;
@@ -307,6 +311,8 @@ export interface StudentRegistration {
   nid?: string;
   registrationOrder?: number;
   registeredAtIso?: string;
+  branchId?: string;
+  branchName?: string;
   program: Exclude<ProgramType, 'TNI/POLRI'>;
   gender: GenderType;
   fullName: string;

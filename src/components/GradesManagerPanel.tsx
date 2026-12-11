@@ -9,12 +9,14 @@ import {
   Wand2,
   Layers,
   BarChart2,
+  Building2,
 } from 'lucide-react';
 import {
   Assessment,
   AssessmentCategory,
   GenderType,
   GraduationStatus,
+  SiteConfigData,
   Student,
 } from '../types';
 import {
@@ -22,6 +24,11 @@ import {
   isTniOrPolriProgram,
   resolveTniOrPolri,
 } from '../lib/categories';
+import {
+  buildBranchFilterOptions,
+  resolveAssessmentBranch,
+  resolveStudentBranch,
+} from '../lib/branches';
 import { GradeImportPanel } from './GradeImportPanel';
 
 interface GradesManagerPanelProps {
@@ -29,6 +36,7 @@ interface GradesManagerPanelProps {
   kesamaptaanScope?: 'TNI_POLRI' | 'KEDINASAN';
   students: Student[];
   assessments: Assessment[];
+  siteConfig?: SiteConfigData;
   onOpenRapot: (studentId: string, section?: 'top' | 'grafik') => void;
   onOpenKebugaranInput?: () => void;
   onSaveAssessment: (
@@ -45,7 +53,8 @@ interface GradesManagerPanelProps {
   ) => Promise<void>;
   onSeedDemoBatch: (
     category: AssessmentCategory,
-    scope?: 'TNI_POLRI' | 'KEDINASAN'
+    scope?: 'TNI_POLRI' | 'KEDINASAN',
+    branchIdFilter?: string
   ) => Promise<void>;
   readOnly?: boolean;
 }
@@ -55,6 +64,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   kesamaptaanScope = 'TNI_POLRI',
   students,
   assessments,
+  siteConfig,
   onOpenRapot,
   onOpenKebugaranInput,
   onSaveAssessment,
@@ -86,12 +96,37 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [showRefImage, setShowRefImage] = useState(false);
   const [saving, setSaving] = useState(false);
   const [seedingBatch, setSeedingBatch] = useState(false);
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
 
   const studentById = useMemo(() => {
     const map = new Map<string, Student>();
     students.forEach((s) => map.set(s.id, s));
     return map;
   }, [students]);
+
+  const branchOptions = useMemo(() => {
+    const discovered = [
+      ...students.map((s) => ({ branchId: s.branchId, branchName: s.branchName })),
+      ...assessments.map((a) => ({ branchId: a.branchId, branchName: a.branchName })),
+    ];
+    return buildBranchFilterOptions(siteConfig, discovered);
+  }, [siteConfig, students, assessments]);
+
+  const activeBranchLabel = useMemo(() => {
+    if (branchFilter === 'ALL') return 'Semua Cabang';
+    return (
+      branchOptions.find((b) => b.id === branchFilter)?.name || branchFilter
+    );
+  }, [branchFilter, branchOptions]);
+
+  const branchScopedStudents = useMemo(() => {
+    if (branchFilter === 'ALL') return students;
+    return students.filter(
+      (s) =>
+        resolveStudentBranch(s, siteConfig).branchId === branchFilter ||
+        (editing && editing.studentId === s.id)
+    );
+  }, [students, branchFilter, siteConfig, editing]);
 
   const { primaryStudents, secondaryStudents } = useMemo(() => {
     const primary: Student[] = [];
@@ -102,7 +137,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       PPPK: 2,
       BUMN: 3,
     };
-    students.forEach((s) => {
+    branchScopedStudents.forEach((s) => {
       if (isKesamaptaanMode) {
         const isPrimary = isKedinasanSamaptaan
           ? !isTniOrPolriProgram(s.program)
@@ -125,7 +160,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       });
     }
     return { primaryStudents: primary, secondaryStudents: secondary };
-  }, [students, isKesamaptaanMode, isKedinasanSamaptaan, mode]);
+  }, [branchScopedStudents, isKesamaptaanMode, isKedinasanSamaptaan, mode]);
 
   const defaultStudentId =
     primaryStudents[0]?.id || secondaryStudents[0]?.id || '';
@@ -178,14 +213,32 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     [assessments, formStudentId]
   );
 
+  const branchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    modeAssessments.forEach((a) => {
+      const stu = studentById.get(a.studentId);
+      const resolved = resolveAssessmentBranch(a, stu, siteConfig);
+      counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
+    });
+    return counts;
+  }, [modeAssessments, studentById, siteConfig]);
+
+  const modeBranchAssessments = useMemo(() => {
+    if (branchFilter === 'ALL') return modeAssessments;
+    return modeAssessments.filter((a) => {
+      const stu = studentById.get(a.studentId);
+      return resolveAssessmentBranch(a, stu, siteConfig).branchId === branchFilter;
+    });
+  }, [modeAssessments, branchFilter, studentById, siteConfig]);
+
   const availablePeriods = useMemo(() => {
     const map = new Map<string, string>();
-    modeAssessments.forEach((a) => map.set(a.period, a.periodLabel));
+    modeBranchAssessments.forEach((a) => map.set(a.period, a.periodLabel));
     return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
-  }, [modeAssessments]);
+  }, [modeBranchAssessments]);
 
   const filtered = useMemo(() => {
-    return modeAssessments
+    return modeBranchAssessments
       .filter((a) => {
         if (periodFilter !== 'ALL' && a.period !== periodFilter) return false;
         if (genderFilter !== 'ALL' && a.gender !== genderFilter) return false;
@@ -216,7 +269,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         return a.ranking - b.ranking;
       });
   }, [
-    modeAssessments,
+    modeBranchAssessments,
     periodFilter,
     genderFilter,
     isKesamaptaanMode,
@@ -348,6 +401,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       const docId =
         editing?.id ||
         `ass-${formPeriod.replace(/[^a-zA-Z0-9]/g, '')}${catSlug}-${stu.id}`;
+      const stuBranch = resolveStudentBranch(stu, siteConfig);
 
       if (isKesamaptaanMode) {
         const batA = formLari;
@@ -361,6 +415,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           studentId: stu.id,
           studentName: stu.name,
           gender: stu.gender,
+          branchId: stuBranch.branchId,
+          branchName: stuBranch.branchName,
           period: formPeriod,
           periodLabel: formPeriodLabel,
           category: 'KESAMAPTAAN',
@@ -390,6 +446,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           studentId: stu.id,
           studentName: stu.name,
           gender: stu.gender,
+          branchId: stuBranch.branchId,
+          branchName: stuBranch.branchName,
           period: formPeriod,
           periodLabel: formPeriodLabel,
           category: mode,
@@ -419,7 +477,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const handleRunBatchDemo = async () => {
     setSeedingBatch(true);
     try {
-      await onSeedDemoBatch(mode, kesamaptaanScope);
+      await onSeedDemoBatch(mode, kesamaptaanScope, branchFilter);
       setPeriodFilter('2026-12');
     } finally {
       setSeedingBatch(false);
@@ -536,6 +594,55 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         </div>
       )}
 
+      {/* Pemisahan Penilaian per Cabang Bimbel */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <span>Pemisahan Penilaian per Cabang Bimbel</span>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Aktif:{' '}
+            <strong className="text-[#0F4C81] dark:text-sky-300">
+              {activeBranchLabel}
+            </strong>
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBranchFilter('ALL')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              branchFilter === 'ALL'
+                ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            <span>Semua Cabang</span>
+            <span className="font-mono opacity-85">({modeAssessments.length})</span>
+          </button>
+          {branchOptions.map((branch) => {
+            const count = branchCounts.get(branch.id) || 0;
+            const isSelected = branchFilter === branch.id;
+            return (
+              <button
+                key={branch.id}
+                type="button"
+                onClick={() => setBranchFilter(branch.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  isSelected
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>{branch.name}</span>
+                <span className="font-mono opacity-85">({count})</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Filter Toolbar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
         <div className="relative flex-1">
@@ -631,6 +738,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           kesamaptaanScope={kesamaptaanScope}
           students={students}
           assessments={assessments}
+          branchFilter={branchFilter}
+          branchLabel={activeBranchLabel}
+          siteConfig={siteConfig}
           onImportBatch={onImportAssessmentsBatch}
           onClose={() => setShowImportPanel(false)}
         />
@@ -1118,6 +1228,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
                       {genderRows.map((item) => {
                         const stu = studentById.get(item.studentId);
+                        const branchInfo = resolveAssessmentBranch(
+                          item,
+                          stu,
+                          siteConfig
+                        );
                         const resolvedProg = isKesamaptaanMode
                           ? resolveTniOrPolri(stu?.program) ||
                             stu?.program ||
@@ -1136,7 +1251,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                 {item.studentName}
                               </p>
                               <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {item.gender}
+                                {item.gender} · {branchInfo.branchName}
                               </p>
                             </td>
                             <td className="py-3 px-3 text-xs font-medium text-[#0F4C81] dark:text-sky-400">

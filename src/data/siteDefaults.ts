@@ -29,6 +29,16 @@ export function resolveSiteImageUrl(url?: string): string {
 
 export const DEFAULT_FORM_FIELDS: RegistrationFieldConfig[] = [
   {
+    key: 'branchId',
+    label: 'Pilihan Cabang Bimbel',
+    type: 'select',
+    section: 'identitas',
+    enabled: true,
+    required: true,
+    isCustom: false,
+    helperText: 'Pilih lokasi Sekretariat Pusat atau Cabang Bintang Cendekia tempat pembinaan.',
+  },
+  {
     key: 'program',
     label: 'Program Bimbingan',
     type: 'select',
@@ -525,6 +535,8 @@ export const DEMO_SAMPLE_REGISTRATIONS: StudentRegistration[] = [
     nid: '032-11-2026',
     registrationOrder: 32,
     registeredAtIso: '2026-11-28T09:15:00Z',
+    branchId: 'pusat',
+    branchName: 'Sekretariat Pusat',
     program: 'POLRI',
     gender: 'PUTRA',
     fullName: 'Muhammad Farhan Al-Rasyid',
@@ -565,6 +577,8 @@ export const DEMO_SAMPLE_REGISTRATIONS: StudentRegistration[] = [
     nid: '031-11-2026',
     registrationOrder: 31,
     registeredAtIso: '2026-11-25T14:20:00Z',
+    branchId: 'cabang-panam',
+    branchName: 'Cabang Panam (Tampan)',
     program: 'KEDINASAN',
     gender: 'PUTRI',
     fullName: 'Putri Salsabila Ramadhani',

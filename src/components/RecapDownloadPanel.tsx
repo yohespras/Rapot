@@ -8,8 +8,9 @@ import {
   Eye,
   Users,
   Layers,
+  Building2,
 } from 'lucide-react';
-import { Assessment, GenderType, Student } from '../types';
+import { Assessment, GenderType, SiteConfigData, Student } from '../types';
 import {
   downloadAllRecapExcel,
   generateMasterRecapPdf,
@@ -19,10 +20,15 @@ import {
 } from '../lib/recapExport';
 import { generateBulkStudentReportsPdf } from '../lib/pdfExport';
 import { getStudentNid } from '../lib/nid';
+import {
+  buildBranchFilterOptions,
+  resolveAssessmentBranch,
+} from '../lib/branches';
 
 interface RecapDownloadPanelProps {
   students: Student[];
   assessments: Assessment[];
+  siteConfig?: SiteConfigData;
   onOpenRapot: (studentId: string) => void;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
 }
@@ -45,10 +51,12 @@ const MONTHS_OPTIONS = [
 export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
   students,
   assessments,
+  siteConfig,
   onOpenRapot,
   onStatusToast,
 }) => {
   const [search, setSearch] = useState('');
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] =
@@ -62,6 +70,31 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
     students.forEach((s) => map.set(s.id, s));
     return map;
   }, [students]);
+
+  const branchOptions = useMemo(() => {
+    const discovered = [
+      ...students.map((s) => ({ branchId: s.branchId, branchName: s.branchName })),
+      ...assessments.map((a) => ({ branchId: a.branchId, branchName: a.branchName })),
+    ];
+    return buildBranchFilterOptions(siteConfig, discovered);
+  }, [siteConfig, students, assessments]);
+
+  const branchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    assessments.forEach((a) => {
+      const stu = studentById.get(a.studentId);
+      const resolved = resolveAssessmentBranch(a, stu, siteConfig);
+      counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
+    });
+    return counts;
+  }, [assessments, studentById, siteConfig]);
+
+  const activeBranchLabel = useMemo(() => {
+    if (branchFilter === 'ALL') return 'Semua Cabang';
+    return (
+      branchOptions.find((b) => b.id === branchFilter)?.name || branchFilter
+    );
+  }, [branchFilter, branchOptions]);
 
   const availableYears = useMemo(() => {
     const set = new Set<string>();
@@ -78,7 +111,11 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
       .filter((a) => {
         const stu = studentById.get(a.studentId);
         const group = getRecapGroupForAssessment(a, stu);
+        const resolvedBranch = resolveAssessmentBranch(a, stu, siteConfig);
 
+        if (branchFilter !== 'ALL' && resolvedBranch.branchId !== branchFilter) {
+          return false;
+        }
         if (categoryFilter !== 'ALL' && group !== categoryFilter) {
           return false;
         }
@@ -101,7 +138,8 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
             !a.studentName.toLowerCase().includes(q) &&
             !nid.includes(q) &&
             !nis.includes(q) &&
-            !prog.includes(q)
+            !prog.includes(q) &&
+            !resolvedBranch.branchName.toLowerCase().includes(q)
           ) {
             return false;
           }
@@ -116,6 +154,8 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
   }, [
     assessments,
     studentById,
+    siteConfig,
+    branchFilter,
     categoryFilter,
     genderFilter,
     yearFilter,
@@ -150,6 +190,7 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
 
   const filterSummaryText = useMemo(() => {
     const parts: string[] = [];
+    if (branchFilter !== 'ALL') parts.push(activeBranchLabel);
     parts.push(
       categoryFilter === 'ALL'
         ? 'Semua Kategori'
@@ -164,9 +205,20 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
     if (monthFilter === 'ALL' && yearFilter === 'ALL') parts.push('Semua Periode');
     if (genderFilter !== 'ALL') parts.push(genderFilter);
     return parts.join(' · ');
-  }, [categoryFilter, monthFilter, yearFilter, genderFilter]);
+  }, [
+    branchFilter,
+    activeBranchLabel,
+    categoryFilter,
+    monthFilter,
+    yearFilter,
+    genderFilter,
+  ]);
 
   const buildFilterSlug = (genderOverride?: GenderType) => {
+    const branchSlug =
+      branchFilter === 'ALL'
+        ? ''
+        : `${activeBranchLabel.replace(/[^a-zA-Z0-9]+/g, '_')}_`;
     const catSlug = categoryFilter === 'ALL' ? 'Semua' : categoryFilter;
     const periodSlug =
       yearFilter !== 'ALL' && monthFilter !== 'ALL'
@@ -177,7 +229,7 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
         ? `Bulan_${monthFilter}`
         : 'Semua_Periode';
     const g = genderOverride || (genderFilter === 'ALL' ? '' : genderFilter);
-    return `${catSlug}_${periodSlug}${g ? `_${g}` : ''}`;
+    return `${branchSlug}${catSlug}_${periodSlug}${g ? `_${g}` : ''}`;
   };
 
   const handleDownloadExcel = (
@@ -302,6 +354,7 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
 
   const resetFilters = () => {
     setSearch('');
+    setBranchFilter('ALL');
     setMonthFilter('ALL');
     setYearFilter('ALL');
     setCategoryFilter('ALL');
@@ -417,6 +470,9 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
                         {stu?.nis && stu.nis !== getStudentNid(stu)
                           ? ` · NIS ${stu.nis}`
                           : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {resolveAssessmentBranch(item, stu, siteConfig).branchName}
                       </p>
                     </td>
                     <td className="py-2.5 px-3 text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -575,6 +631,55 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
               ({stats.uniquePutri} siswi)
             </span>
           </p>
+        </div>
+      </div>
+
+      {/* Pemisahan Rekapan Nilai per Cabang Bimbel */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <span>Pemisahan Rekapan Nilai per Cabang Bimbel</span>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Aktif:{' '}
+            <strong className="text-[#0F4C81] dark:text-sky-300">
+              {activeBranchLabel}
+            </strong>
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBranchFilter('ALL')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              branchFilter === 'ALL'
+                ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            <span>Semua Cabang</span>
+            <span className="font-mono opacity-85">({assessments.length})</span>
+          </button>
+          {branchOptions.map((branch) => {
+            const count = branchCounts.get(branch.id) || 0;
+            const isSelected = branchFilter === branch.id;
+            return (
+              <button
+                key={branch.id}
+                type="button"
+                onClick={() => setBranchFilter(branch.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  isSelected
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>{branch.name}</span>
+                <span className="font-mono opacity-85">({count})</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 

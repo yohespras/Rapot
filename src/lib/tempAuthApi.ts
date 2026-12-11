@@ -392,7 +392,10 @@ export async function updateWorkspaceRegistration(
   bearerToken: string,
   id: string,
   updates: Partial<
-    Pick<StudentRegistration, 'status' | 'adminNotes' | 'linkedStudentId' | 'nid'>
+    Pick<
+      StudentRegistration,
+      'status' | 'adminNotes' | 'linkedStudentId' | 'nid' | 'branchId' | 'branchName'
+    >
   >
 ): Promise<StudentRegistration> {
   const data = await apiJson<{ registration: StudentRegistration }>(

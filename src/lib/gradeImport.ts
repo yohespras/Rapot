@@ -8,6 +8,7 @@ import {
   Student,
 } from '../types';
 import { getCompetencyShortLabel, isTniOrPolriProgram } from './categories';
+import { PRIMARY_BRANCH_LABEL } from './branches';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -907,7 +908,8 @@ export function downloadImportTemplate(
   assessments: Assessment[] = [],
   defaultPeriodCode = '',
   kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
-  competencyTrackFilter: 'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN' = 'ALL'
+  competencyTrackFilter: 'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN' = 'ALL',
+  branchLabel = ''
 ): void {
   const isTargetProgram = (s: Student) => {
     if (mode === 'KESAMAPTAAN') {
@@ -962,6 +964,7 @@ export function downloadImportTemplate(
         'NIS',
         'Nama Peserta',
         'Program',
+        'Cabang',
         'Periode',
         'Lari',
         'Pull Up',
@@ -974,6 +977,7 @@ export function downloadImportTemplate(
         'NIS',
         'Nama Peserta',
         'Program',
+        'Cabang',
         'Periode',
         'TWK',
         'TIU',
@@ -998,11 +1002,24 @@ export function downloadImportTemplate(
 
   const rows = sortedStudents.map((s) =>
     isKes
-      ? [s.nis, s.name, s.program, defaultPeriodLabel, '', '', '', '', '', '']
+      ? [
+          s.nis,
+          s.name,
+          s.program,
+          s.branchName || PRIMARY_BRANCH_LABEL,
+          defaultPeriodLabel,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+        ]
       : [
           s.nis,
           s.name,
           s.program,
+          s.branchName || PRIMARY_BRANCH_LABEL,
           defaultPeriodLabel,
           '',
           '',
@@ -1019,8 +1036,9 @@ export function downloadImportTemplate(
     { wch: 24 }, // NIS
     { wch: 30 }, // Nama Peserta
     { wch: 14 }, // Program
+    { wch: 24 }, // Cabang
     { wch: 18 }, // Periode
-    ...headers.slice(4).map((h) => ({ wch: Math.max(h.length + 4, 14) })),
+    ...headers.slice(5).map((h) => ({ wch: Math.max(h.length + 4, 14) })),
   ];
   const wb = XLSX.utils.book_new();
   const sheetName = isKes
@@ -1034,6 +1052,13 @@ export function downloadImportTemplate(
       ? 'Samaptaan_Kebugaran_Kedinasan'
       : 'Kesamaptaan_TNI_POLRI'
     : getCompetencyShortLabel(mode);
-  const filename = `Template_Nilai_${labelSlug}_${defaultPeriodLabel.replace(/\s+/g, '_')}.xlsx`;
+  const cleanBranchSlug =
+    branchLabel && branchLabel !== 'Semua Cabang'
+      ? `_${branchLabel.replace(/[^a-zA-Z0-9]+/g, '_')}`
+      : '';
+  const filename = `Template_Nilai_${labelSlug}${cleanBranchSlug}_${defaultPeriodLabel.replace(
+    /\s+/g,
+    '_'
+  )}.xlsx`;
   XLSX.writeFile(wb, filename);
 }

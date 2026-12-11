@@ -143,7 +143,7 @@ service cloud.firestore {
 
     function isValidStudent(data) {
       return data.keys().hasAll(['id', 'name', 'nis', 'gender', 'program', 'batch', 'authorizedUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'nis', 'nid', 'registrationOrder', 'registeredAtIso', 'gender', 'program', 'batch', 'authorizedUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'nis', 'nid', 'registrationOrder', 'registeredAtIso', 'gender', 'program', 'batch', 'branchId', 'branchName', 'authorizedUids', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 40 &&
@@ -153,6 +153,8 @@ service cloud.firestore {
         data.gender in ['PUTRA', 'PUTRI'] &&
         data.program in ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN', 'TNI/POLRI'] &&
         data.batch is string && data.batch.size() >= 1 && data.batch.size() <= 40 &&
+        (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 80)) &&
+        (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
         isValidStringArray(data.authorizedUids, 50) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -180,8 +182,8 @@ service cloud.firestore {
           'category', 'ranking', 'lari', 'pullUpOrChinning', 'pushUp', 'sitUp',
           'shuttleRun', 'bateraiA', 'bateraiB', 'totalNilai', 'twk', 'tiu', 'tkp',
           'skdTotal', 'kesehatan', 'psikotes', 'kebugaran', 'wawancara', 'prestasi',
-          'finalScore', 'statusKelulusan', 'teacherNotes', 'published',
-          'authorizedUids', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          'finalScore', 'statusKelulusan', 'teacherNotes', 'branchId', 'branchName',
+          'published', 'authorizedUids', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.studentId) &&
@@ -216,7 +218,9 @@ service cloud.firestore {
         (!('prestasi' in data) || data.prestasi is number) &&
         (!('finalScore' in data) || data.finalScore is number) &&
         (!('statusKelulusan' in data) || data.statusKelulusan in ['P/L', 'TL', 'MS', 'PROSES']) &&
-        (!('teacherNotes' in data) || (data.teacherNotes is string && data.teacherNotes.size() <= 1500));
+        (!('teacherNotes' in data) || (data.teacherNotes is string && data.teacherNotes.size() <= 1500)) &&
+        (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 80)) &&
+        (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120));
     }
 
     function isValidRoleInvite(data) {
@@ -303,7 +307,8 @@ service cloud.firestore {
           'status', 'authorizedUids', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'nid', 'registrationOrder', 'registeredAtIso', 'program', 'gender', 'fullName',
+          'id', 'nid', 'registrationOrder', 'registeredAtIso', 'branchId', 'branchName',
+          'program', 'gender', 'fullName',
           'birthPlaceDate', 'ethnicity', 'religion', 'address', 'phone', 'parentPhone', 'email',
           'fatherName', 'fatherJob', 'motherName', 'motherJob', 'siblingNames', 'schoolStatus',
           'schoolDetail', 'educationHistory', 'courses', 'achievements', 'photoDataUrl', 'customFields',
@@ -313,6 +318,8 @@ service cloud.firestore {
         (!('nid' in data) || (data.nid is string && data.nid.size() >= 1 && data.nid.size() <= 40)) &&
         (!('registrationOrder' in data) || (data.registrationOrder is number && data.registrationOrder >= 1 && data.registrationOrder <= 1000000)) &&
         (!('registeredAtIso' in data) || (data.registeredAtIso is string && data.registeredAtIso.size() <= 40)) &&
+        (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 80)) &&
+        (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
         data.program in ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] &&
         data.gender in ['PUTRA', 'PUTRI'] &&
         data.fullName is string && data.fullName.size() <= 120 &&
@@ -561,7 +568,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isTeamIt() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nis', 'nid', 'gender', 'program', 'batch', 'authorizedUids', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nis', 'nid', 'gender', 'program', 'batch', 'branchId', 'branchName', 'authorizedUids', 'updatedAt'])
         );
       allow delete: if isValidId(studentId) && isTeamIt();
 
@@ -622,7 +629,7 @@ service cloud.firestore {
             'lari', 'pullUpOrChinning', 'pushUp', 'sitUp', 'shuttleRun',
             'bateraiA', 'bateraiB', 'totalNilai', 'twk', 'tiu', 'tkp', 'skdTotal',
             'kesehatan', 'psikotes', 'kebugaran', 'wawancara', 'prestasi',
-            'finalScore', 'statusKelulusan', 'teacherNotes', 'published',
+            'finalScore', 'statusKelulusan', 'teacherNotes', 'branchId', 'branchName', 'published',
             'authorizedUids', 'updatedBy', 'updatedAt'
           ])
         );
@@ -718,7 +725,7 @@ service cloud.firestore {
         (
           isTeamIt() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'nid', 'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'updatedAt'
+            'nid', 'branchId', 'branchName', 'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'updatedAt'
           ])
         );
       allow delete: if isValidId(registrationId) && isTeamIt();

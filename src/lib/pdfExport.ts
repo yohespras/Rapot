@@ -296,9 +296,10 @@ async function appendStudentReportToDoc(
       ? `: ${displayNid} (${student.nis})`
       : `: ${displayNid}`;
   const idLine = doc.splitTextToSize(idRawValue, maxLeftValW)[0] || idRawValue;
+  const branchLabel = student.branchName || 'Sekretariat Pusat';
   const programLine =
     doc.splitTextToSize(
-      `: ${student.gender} · ${student.program} (${student.batch})`,
+      `: ${student.gender} · ${student.program} (${branchLabel})`,
       maxLeftValW
     )[0] || `: ${student.gender} · ${student.program}`;
   doc.text(studentNameLine, 51, 47);
@@ -1105,7 +1106,7 @@ export async function generateRegistrationBiodataPdf(
   doc.setTextColor(51, 65, 85);
   doc.text(`No. Registrasi : ${reg.id}`, 19, metaTopY + 5.5);
   doc.text(
-    `Program / Kat. : ${reg.program} · ${reg.gender}`,
+    `Program / Kat. : ${reg.program} · ${reg.gender} · ${reg.branchName || 'Sekretariat Pusat'}`,
     19,
     metaTopY + 10.5
   );
@@ -1151,6 +1152,7 @@ export async function generateRegistrationBiodataPdf(
       1: { cellWidth: 'auto' },
     },
     body: [
+      ['Cabang Bimbel', reg.branchName || 'Sekretariat Pusat'],
       ['Nama Lengkap', reg.fullName || '-'],
       ['Tempat / Tanggal Lahir', reg.birthPlaceDate || '-'],
       ['Suku / Agama', `${reg.ethnicity || '-'} / ${reg.religion || '-'}`],

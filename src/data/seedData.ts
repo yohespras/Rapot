@@ -17,11 +17,13 @@ export interface SeedStudentRecord {
   parentName: string;
   parentPhone: string;
   targetAcademy: string;
+  branchId: string;
+  branchName: string;
 }
 
 type RawSeedStudentRecord = Omit<
   SeedStudentRecord,
-  'nid' | 'registrationOrder' | 'registeredAtIso'
+  'nid' | 'registrationOrder' | 'registeredAtIso' | 'branchId' | 'branchName'
 >;
 
 const RAW_SEED_STUDENTS: RawSeedStudentRecord[] = [
@@ -363,17 +365,26 @@ const RAW_SEED_STUDENTS: RawSeedStudentRecord[] = [
   },
 ];
 
+const SEED_BRANCH_ROTATION = [
+  { id: 'pusat', name: 'Sekretariat Pusat' },
+  { id: 'cabang-panam', name: 'Cabang Panam (Tampan)' },
+  { id: 'cabang-marpoyan', name: 'Cabang Marpoyan (Sudirman Selatan)' },
+] as const;
+
 export const SEED_STUDENTS: SeedStudentRecord[] = RAW_SEED_STUDENTS.map(
   (stu, idx) => {
     const order = idx + 1;
     const month = order <= 18 ? '09' : order <= 24 ? '10' : '11';
     const registeredAtIso = `2026-${month}-01T08:00:00.000Z`;
     const nid = `${String(order).padStart(3, '0')}-${month}-2026`;
+    const branch = SEED_BRANCH_ROTATION[idx % SEED_BRANCH_ROTATION.length];
     return {
       ...stu,
       nid,
       registrationOrder: order,
       registeredAtIso,
+      branchId: branch.id,
+      branchName: branch.name,
     };
   }
 );
@@ -383,7 +394,7 @@ export type SeedAssessmentInput = Omit<
   'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
 >;
 
-export const SEED_ASSESSMENTS: SeedAssessmentInput[] = [
+const RAW_SEED_ASSESSMENTS: SeedAssessmentInput[] = [
   // --- SADEWA M. A. (Sept -> Oct -> Nov) ---
   {
     id: 'ass-202609-sadewa',
@@ -1631,6 +1642,27 @@ export const SEED_ASSESSMENTS: SeedAssessmentInput[] = [
     published: true,
   },
 ];
+
+const SEED_STUDENT_BRANCH_MAP = new Map(
+  SEED_STUDENTS.map((s) => [
+    s.id,
+    { branchId: s.branchId, branchName: s.branchName },
+  ])
+);
+
+export const SEED_ASSESSMENTS: SeedAssessmentInput[] = RAW_SEED_ASSESSMENTS.map(
+  (a) => {
+    const branch = SEED_STUDENT_BRANCH_MAP.get(a.studentId) || {
+      branchId: 'pusat',
+      branchName: 'Sekretariat Pusat',
+    };
+    return {
+      ...a,
+      branchId: branch.branchId,
+      branchName: branch.branchName,
+    };
+  }
+);
 
 export const SEED_PAYMENTS: StudentPayment[] = [
   {

@@ -39,7 +39,7 @@ interface SiteSettingsPanelProps {
   readOnly?: boolean;
 }
 
-type SettingsTab = 'profil' | 'cabang' | 'jadwal' | 'latihan' | 'alumni';
+type SettingsTab = 'profil' | 'cabang' | 'jadwal' | 'galeri';
 
 const PRESET_OPTIONS = [
   { value: 'preset:hero', label: 'Foto Hero Pelatihan' },
@@ -57,6 +57,7 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
   readOnly = false,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('profil');
+  const [gallerySubTab, setGallerySubTab] = useState<'latihan' | 'alumni'>('latihan');
   const [draft, setDraft] = useState<SiteConfigData>(siteConfig);
   const [saving, setSaving] = useState(false);
 
@@ -469,14 +470,9 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
             icon: CalendarClock,
           },
           {
-            id: 'latihan' as const,
-            label: `Galeri Latihan (${draft.trainingGallery.length})`,
+            id: 'galeri' as const,
+            label: `Galeri & Alumni (${draft.trainingGallery.length + draft.alumniGallery.length})`,
             icon: ImageIcon,
-          },
-          {
-            id: 'alumni' as const,
-            label: `Galeri Alumni (${draft.alumniGallery.length})`,
-            icon: Award,
           },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1075,9 +1071,43 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
         </div>
       )}
 
-      {/* Tab 2: Galeri Latihan */}
-      {activeTab === 'latihan' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Tab 2: Galeri Latihan & Alumni (Unified Menu) */}
+      {activeTab === 'galeri' && (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setGallerySubTab('latihan')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  gallerySubTab === 'latihan'
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>Galeri Latihan ({draft.trainingGallery.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGallerySubTab('alumni')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  gallerySubTab === 'alumni'
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Galeri Alumni ({draft.alumniGallery.length})</span>
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Kelola foto dokumentasi latihan fisik/akademik dan profil kelulusan alumni dalam satu menu.
+            </p>
+          </div>
+
+          {gallerySubTab === 'latihan' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleSaveTrainingItem}
             className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
@@ -1261,11 +1291,10 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
             ))}
           </div>
         </div>
-      )}
+          )}
 
-      {/* Tab 3: Galeri Alumni */}
-      {activeTab === 'alumni' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {gallerySubTab === 'alumni' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleSaveAlumniItem}
             className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
@@ -1465,6 +1494,8 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
               </div>
             ))}
           </div>
+        </div>
+          )}
         </div>
       )}
 
