@@ -489,8 +489,14 @@ service cloud.firestore {
       allow update: if isValidId(uid) &&
         isVerifiedEmail() &&
         isValidUserAccount(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        (
+          incoming().uid == existing().uid ||
+          (isBootstrapAdmin() && request.auth.uid == uid && incoming().uid == uid)
+        ) &&
+        (
+          incoming().createdAt == existing().createdAt ||
+          (isBootstrapAdmin() && !('createdAt' in existing()) && incoming().createdAt == request.time)
+        ) &&
         incoming().updatedAt == request.time &&
         (
           isTeamIt() ||
@@ -531,7 +537,7 @@ service cloud.firestore {
           (isTeamIt() || isReadOnlyAdmin() || (isVerifiedEmail() && request.auth.uid == uid));
         allow list: if isBootstrapAdmin() || (isVerifiedEmail() && existing().uid == request.auth.uid);
         allow create, update: if isValidId(uid) && isValidId(docId) &&
-          exists(/databases/$(database)/documents/users/$(uid)) &&
+          existsAfter(/databases/$(database)/documents/users/$(uid)) &&
           isVerifiedEmail() &&
           isValidUserPrivateInfo(incoming()) &&
           incoming().uid == uid &&
@@ -583,7 +589,7 @@ service cloud.firestore {
           );
         allow list: if isBootstrapAdmin();
         allow create, update: if isValidId(studentId) && isValidId(docId) &&
-          exists(/databases/$(database)/documents/students/$(studentId)) &&
+          existsAfter(/databases/$(database)/documents/students/$(studentId)) &&
           canMutateOperational() &&
           isValidStudentPrivatePii(incoming()) &&
           incoming().studentId == studentId &&
@@ -609,7 +615,7 @@ service cloud.firestore {
         canMutateOperational() &&
         isValidAssessment(incoming()) &&
         incoming().id == assessmentId &&
-        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        existsAfter(/databases/$(database)/documents/students/$(incoming().studentId)) &&
         incoming().createdBy == request.auth.uid &&
         incoming().updatedBy == request.auth.uid &&
         incoming().createdAt == request.time &&
@@ -764,7 +770,7 @@ service cloud.firestore {
         hasFinanceManage() &&
         isValidStudentPayment(incoming()) &&
         incoming().id == paymentId &&
-        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        existsAfter(/databases/$(database)/documents/students/$(incoming().studentId)) &&
         incoming().createdBy == request.auth.uid &&
         incoming().updatedBy == request.auth.uid &&
         incoming().createdAt == request.time &&
@@ -820,8 +826,8 @@ service cloud.firestore {
         isVerifiedEmail() &&
         isValidAttendanceRecord(incoming()) &&
         incoming().id == recordId &&
-        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
-        exists(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)) &&
+        existsAfter(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        existsAfter(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&

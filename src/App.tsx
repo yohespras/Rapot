@@ -421,17 +421,27 @@ function MainApp() {
       const email = firebaseUser.email || '';
       const isBootAdmin = email === BOOTSTRAP_ADMIN_EMAIL;
       const userRef = doc(db, 'users', uid);
+      let activeOp: OperationType = OperationType.GET;
+      let activePath = `users/${uid}`;
 
       try {
+        activeOp = OperationType.GET;
+        activePath = `users/${uid}`;
         const snap = await getDoc(userRef);
         const fingerprint = await sha256Hex(`${uid}:${email}`);
 
         if (!snap.exists()) {
           const initialRole: UserRole = isBootAdmin ? 'team_it' : 'murid';
           const initialStatus = isBootAdmin ? 'active' : 'pending';
+          activeOp = OperationType.CREATE;
+          activePath = `users/${uid}`;
           await setDoc(userRef, {
             uid,
-            displayName: firebaseUser.displayName || email.split('@')[0] || 'Pengguna',
+            displayName: (
+              firebaseUser.displayName ||
+              email.split('@')[0] ||
+              'Pengguna'
+            ).slice(0, 120),
             role: initialRole,
             financeAccess: isBootAdmin ? 'manage' : 'none',
             linkedStudentIds: [],
@@ -440,6 +450,8 @@ function MainApp() {
             updatedAt: serverTimestamp(),
           });
 
+          activeOp = OperationType.CREATE;
+          activePath = `users/${uid}/private/info`;
           await setDoc(doc(db, 'users', uid, 'private', 'info'), {
             uid,
             email,
@@ -448,6 +460,8 @@ function MainApp() {
           });
 
           if (isBootAdmin) {
+            activeOp = OperationType.CREATE;
+            activePath = `admins/${uid}`;
             await setDoc(doc(db, 'admins', uid), {
               uid,
               email,
@@ -455,18 +469,71 @@ function MainApp() {
             });
           }
         } else if (isBootAdmin) {
-          const existingAcc = snap.data() as UserAccount;
-          if (existingAcc.role !== 'team_it' || existingAcc.status !== 'active') {
-            await updateDoc(userRef, {
+          const rawData = snap.data() as Record<string, unknown>;
+          const allowedKeys = new Set([
+            'uid',
+            'displayName',
+            'role',
+            'financeAccess',
+            'linkedStudentIds',
+            'status',
+            'claimedInviteCode',
+            'createdAt',
+            'updatedAt',
+          ]);
+          const hasExtraKeys = Object.keys(rawData).some(
+            (k) => !allowedKeys.has(k)
+          );
+          const needsBootstrapRepair =
+            rawData.role !== 'team_it' ||
+            rawData.status !== 'active' ||
+            rawData.financeAccess !== 'manage' ||
+            typeof rawData.displayName !== 'string' ||
+            !rawData.displayName.trim() ||
+            !Array.isArray(rawData.linkedStudentIds) ||
+            !rawData.createdAt ||
+            hasExtraKeys;
+
+          if (needsBootstrapRepair) {
+            activeOp = OperationType.UPDATE;
+            activePath = `users/${uid}`;
+            const safeDisplayName =
+              typeof rawData.displayName === 'string' &&
+              rawData.displayName.trim()
+                ? rawData.displayName.trim().slice(0, 120)
+                : (
+                    firebaseUser.displayName ||
+                    email.split('@')[0] ||
+                    'Team IT'
+                  ).slice(0, 120);
+            const safeLinkedIds = Array.isArray(rawData.linkedStudentIds)
+              ? rawData.linkedStudentIds
+                  .filter((id): id is string => typeof id === 'string')
+                  .slice(0, 10)
+              : [];
+            await setDoc(userRef, {
+              uid,
+              displayName: safeDisplayName,
               role: 'team_it',
               financeAccess: 'manage',
+              linkedStudentIds: safeLinkedIds,
               status: 'active',
+              ...(typeof rawData.claimedInviteCode === 'string' &&
+              rawData.claimedInviteCode.trim()
+                ? { claimedInviteCode: rawData.claimedInviteCode.trim() }
+                : {}),
+              createdAt: rawData.createdAt || serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           }
+
           const adminMarkerRef = doc(db, 'admins', uid);
+          activeOp = OperationType.GET;
+          activePath = `admins/${uid}`;
           const adminMarker = await getDoc(adminMarkerRef);
           if (!adminMarker.exists()) {
+            activeOp = OperationType.CREATE;
+            activePath = `admins/${uid}`;
             await setDoc(adminMarkerRef, {
               uid,
               email,
@@ -475,6 +542,8 @@ function MainApp() {
           }
         }
 
+        activeOp = OperationType.GET;
+        activePath = `users/${uid}`;
         const freshSnap = await getDoc(userRef);
         if (freshSnap.exists()) {
           const acc = freshSnap.data() as UserAccount;
@@ -484,8 +553,12 @@ function MainApp() {
           // If Team IT, ensure authentic Bintang Cendekia seed data & attendance session exist
           if (acc.role === 'team_it' && acc.status === 'active') {
             const sessRef = doc(db, 'attendanceSessions', 'main');
+            activeOp = OperationType.GET;
+            activePath = 'attendanceSessions/main';
             const sessSnap = await getDoc(sessRef);
             if (!sessSnap.exists()) {
+              activeOp = OperationType.CREATE;
+              activePath = 'attendanceSessions/main';
               await setDoc(sessRef, {
                 id: 'main',
                 isActive: false,
@@ -501,13 +574,18 @@ function MainApp() {
               });
             }
 
+            activeOp = OperationType.LIST;
+            activePath = 'students';
             const existingStudents = await getDocs(
               query(collection(db, 'students'))
             );
             if (existingStudents.empty) {
-              const batch = writeBatch(db);
+              // Step 1: Commit parent student documents first so dependent writes always pass parent checks
+              activeOp = OperationType.WRITE;
+              activePath = 'students';
+              const studentsBatch = writeBatch(db);
               for (const stu of SEED_STUDENTS) {
-                batch.set(doc(db, 'students', stu.id), {
+                studentsBatch.set(doc(db, 'students', stu.id), {
                   id: stu.id,
                   name: stu.name,
                   nis: stu.nis,
@@ -524,7 +602,14 @@ function MainApp() {
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
+              }
+              await studentsBatch.commit();
 
+              // Step 2: Commit dependent PII, assessments, payments, and registration counter
+              activeOp = OperationType.WRITE;
+              activePath = 'assessments';
+              const dependentBatch = writeBatch(db);
+              for (const stu of SEED_STUDENTS) {
                 const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
                   {
                     parentName: stu.parentName,
@@ -535,7 +620,7 @@ function MainApp() {
                   INSTITUTION_CRYPTO_SEED
                 );
 
-                batch.set(doc(db, 'students', stu.id, 'private', 'pii'), {
+                dependentBatch.set(doc(db, 'students', stu.id, 'private', 'pii'), {
                   studentId: stu.id,
                   encryptedPayload: encrypted.encryptedPayload,
                   iv: encrypted.iv,
@@ -571,7 +656,7 @@ function MainApp() {
                 siteConfig
               );
               for (const ass of rankedSeedAssessments) {
-                batch.set(doc(db, 'assessments', ass.id), {
+                dependentBatch.set(doc(db, 'assessments', ass.id), {
                   ...ass,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
@@ -580,7 +665,7 @@ function MainApp() {
 
               for (const pay of SEED_PAYMENTS) {
                 const { paidDate, paymentNotes, ...restPay } = pay;
-                batch.set(doc(db, 'payments', pay.id), {
+                dependentBatch.set(doc(db, 'payments', pay.id), {
                   ...restPay,
                   ...(paidDate ? { paidDate } : {}),
                   ...(paymentNotes ? { paymentNotes } : {}),
@@ -592,25 +677,33 @@ function MainApp() {
                 });
               }
 
-              batch.set(doc(db, 'registrationCounters', 'global'), {
+              dependentBatch.set(doc(db, 'registrationCounters', 'global'), {
                 totalCount: SEED_STUDENTS.length,
                 updatedAt: serverTimestamp(),
               });
 
-              await batch.commit();
+              await dependentBatch.commit();
             } else {
               const counterRef = doc(db, 'registrationCounters', 'global');
+              activeOp = OperationType.GET;
+              activePath = 'registrationCounters/global';
               const counterSnap = await getDoc(counterRef);
               if (!counterSnap.exists()) {
+                activeOp = OperationType.CREATE;
+                activePath = 'registrationCounters/global';
                 await setDoc(counterRef, {
                   totalCount: Math.max(SEED_STUDENTS.length, existingStudents.size),
                   updatedAt: serverTimestamp(),
                 });
               }
+              activeOp = OperationType.LIST;
+              activePath = 'payments';
               const existingPayments = await getDocs(
                 query(collection(db, 'payments'))
               );
               if (existingPayments.empty) {
+                activeOp = OperationType.WRITE;
+                activePath = 'payments';
                 const payBatch = writeBatch(db);
                 for (const pay of SEED_PAYMENTS) {
                   const { paidDate, paymentNotes, ...restPay } = pay;
@@ -631,7 +724,7 @@ function MainApp() {
           }
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+        handleFirestoreError(err, activeOp, activePath);
       }
     };
 
