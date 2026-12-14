@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -26,12 +26,17 @@ import {
 } from 'lucide-react';
 import {
   Assessment,
+  SiteConfigData,
   Student,
   StudentPayment,
   StudentRegistration,
   UserRole,
 } from '../types';
 import { isCompetencyCategory, isTniOrPolriProgram } from '../lib/categories';
+import {
+  buildBranchFilterOptions,
+  resolveAssessmentBranch,
+} from '../lib/branches';
 import { formatRupiah } from '../lib/financeAccess';
 import { NavTab } from './Sidebar';
 
@@ -39,6 +44,7 @@ interface OverviewDashboardProps {
   roleView: UserRole;
   students: Student[];
   assessments: Assessment[];
+  siteConfig?: SiteConfigData;
   registrations?: StudentRegistration[];
   payments?: StudentPayment[];
   canViewFinance?: boolean;
@@ -53,6 +59,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   roleView,
   students,
   assessments,
+  siteConfig,
   registrations = [],
   payments = [],
   canViewFinance = false,
@@ -62,6 +69,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   lastSyncedAt,
   isDark,
 }) => {
+  const [rankBranchFilter, setRankBranchFilter] = useState<string>('ALL');
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
   const canInputGrades = roleView === 'team_it' || roleView === 'pengajar';
   const canOpenAttendance =
@@ -92,6 +100,29 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       : assessments;
   }, [isLearnerSide, scopedStudents, assessments]);
 
+  const studentById = useMemo(() => {
+    const map = new Map<string, Student>();
+    scopedStudents.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [scopedStudents]);
+
+  const branchOptions = useMemo(() => {
+    const discovered = [
+      ...students.map((s) => ({ branchId: s.branchId, branchName: s.branchName })),
+      ...assessments.map((a) => ({ branchId: a.branchId, branchName: a.branchName })),
+    ];
+    return buildBranchFilterOptions(siteConfig, discovered);
+  }, [siteConfig, students, assessments]);
+
+  const rankScopedAssessments = useMemo(() => {
+    if (isLearnerSide || rankBranchFilter === 'ALL') return scopedAssessments;
+    return scopedAssessments.filter(
+      (a) =>
+        resolveAssessmentBranch(a, studentById.get(a.studentId), siteConfig)
+          .branchId === rankBranchFilter
+    );
+  }, [isLearnerSide, rankBranchFilter, scopedAssessments, studentById, siteConfig]);
+
   const latestPeriodKey = useMemo(() => {
     const kesPeriods = Array.from(
       new Set(
@@ -105,20 +136,28 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
   const latestAssessments = useMemo(
     () =>
-      scopedAssessments
+      rankScopedAssessments
         .filter(
           (a) => a.period === latestPeriodKey && a.category === 'KESAMAPTAAN'
         )
-        .sort((a, b) => a.ranking - b.ranking),
-    [scopedAssessments, latestPeriodKey]
+        .sort((a, b) =>
+          rankBranchFilter !== 'ALL'
+            ? (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking)
+            : a.ranking - b.ranking
+        ),
+    [rankScopedAssessments, latestPeriodKey, rankBranchFilter]
   );
 
   const competencyAssessments = useMemo(
     () =>
-      scopedAssessments
+      rankScopedAssessments
         .filter((a) => isCompetencyCategory(a.category))
-        .sort((a, b) => a.ranking - b.ranking),
-    [scopedAssessments]
+        .sort((a, b) =>
+          rankBranchFilter !== 'ALL'
+            ? (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking)
+            : a.ranking - b.ranking
+        ),
+    [rankScopedAssessments, rankBranchFilter]
   );
 
   const monthlyTrendData = useMemo(() => {
@@ -443,7 +482,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 truncate">
             {topStudent
-              ? `${topStudent.studentName} · Rank #${topStudent.ranking}`
+              ? `${topStudent.studentName} · Cabang #${
+                  topStudent.branchRanking ?? topStudent.ranking
+                } · Semua #${topStudent.ranking}`
               : 'Belum ada data nilai'}
           </p>
         </div>
@@ -551,7 +592,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
         {/* Ranking / Latest Assessments List */}
         <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               {isLearnerSide
                 ? 'Rekap Nilai Terbaru'
@@ -566,32 +607,59 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             </button>
           </div>
 
+          {!isLearnerSide && branchOptions.length > 0 && (
+            <div className="mb-3">
+              <select
+                value={rankBranchFilter}
+                onChange={(e) => setRankBranchFilter(e.target.value)}
+                aria-label="Filter cabang peringkat terkini"
+                className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg"
+              >
+                <option value="ALL">Semua Cabang (Peringkat Keseluruhan)</option>
+                {branchOptions.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    Cabang: {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex-1 divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto custom-scrollbar max-h-72 pr-1">
             {(latestAssessments.length > 0
               ? latestAssessments
               : competencyAssessments
             )
               .slice(0, 7)
-              .map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onNavigate('rapot', item.studentId)}
-                  className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 px-2 rounded-lg transition-colors"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                      {item.studentName}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {item.gender} · Rank #{item.ranking} · {item.periodLabel}
-                    </p>
-                  </div>
-                  <span className="text-sm font-semibold font-mono tabular-nums text-[#0F4C81] dark:text-sky-400 shrink-0">
-                    {item.totalNilai.toFixed(2)}
-                  </span>
-                </button>
-              ))}
+              .map((item) => {
+                const branchName = resolveAssessmentBranch(
+                  item,
+                  studentById.get(item.studentId),
+                  siteConfig
+                ).branchName;
+                const branchRank = item.branchRanking ?? item.ranking;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate('rapot', item.studentId)}
+                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 px-2 rounded-lg transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {item.studentName}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Cabang #{branchRank} · Semua #{item.ranking} · {branchName} ·{' '}
+                        {item.periodLabel}
+                      </p>
+                    </div>
+                    <span className="text-sm font-semibold font-mono tabular-nums text-[#0F4C81] dark:text-sky-400 shrink-0">
+                      {item.totalNilai.toFixed(2)}
+                    </span>
+                  </button>
+                );
+              })}
           </div>
         </div>
       </div>

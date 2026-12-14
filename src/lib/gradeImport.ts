@@ -35,6 +35,8 @@ export interface ParsedImportRow {
   tiu: number;
   tkp: number;
   skdTotal: number;
+  kesehatan: string;
+  psikotes: string;
   kebugaran: number;
   kebugaranFromKesamaptaan: boolean;
   wawancara: number;
@@ -162,6 +164,16 @@ function normalizeStatus(raw: unknown): GraduationStatus {
   return 'P/L';
 }
 
+function normalizeCheckField(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s || s === '-' || s === '--') return '';
+  const upper = s.toUpperCase();
+  if (upper === 'MS' || upper === 'MEMENUHI SYARAT') return 'MS';
+  if (upper === 'TMS' || upper === 'TIDAK MEMENUHI SYARAT') return 'TMS';
+  if (upper === 'PROSES') return 'PROSES';
+  return s.slice(0, 20);
+}
+
 function matchStudent(
   rawName: string,
   rawNis: string,
@@ -264,6 +276,8 @@ type ColumnKey =
   | 'tiu'
   | 'tkp'
   | 'skdTotal'
+  | 'kesehatan'
+  | 'psikotes'
   | 'kebugaran'
   | 'wawancara'
   | 'totalNilai'
@@ -336,6 +350,17 @@ function classifyHeaderCell(cell: string): ColumnKey | null {
   }
   if (norm.includes('total skd') || norm === 'skd' || norm.includes('jumlah skd')) {
     return 'skdTotal';
+  }
+  if (norm.includes('kesehatan') || norm === 'rikkes' || norm === 'kes') {
+    return 'kesehatan';
+  }
+  if (
+    norm.includes('psikotes') ||
+    norm.includes('pesikotes') ||
+    norm.includes('psikologi') ||
+    norm === 'psi'
+  ) {
+    return 'psikotes';
   }
   if (norm.includes('kebugaran') || norm === 'jasmani') {
     return 'kebugaran';
@@ -472,6 +497,8 @@ function buildParsedRow(
       tiu: 0,
       tkp: 0,
       skdTotal: 0,
+      kesehatan: '',
+      psikotes: '',
       kebugaran: 0,
       kebugaranFromKesamaptaan: false,
       wawancara: 0,
@@ -486,6 +513,8 @@ function buildParsedRow(
   const tiuParsed = parseNumericCell(rawValues.tiu);
   const tkpParsed = parseNumericCell(rawValues.tkp);
   const skdParsed = parseNumericCell(rawValues.skdTotal);
+  const kesehatan = normalizeCheckField(rawValues.kesehatan);
+  const psikotes = normalizeCheckField(rawValues.psikotes);
   const kebParsed = parseNumericCell(rawValues.kebugaran);
   const wawParsed = parseNumericCell(rawValues.wawancara);
   const totalParsed = parseNumericCell(rawValues.totalNilai);
@@ -495,6 +524,8 @@ function buildParsedRow(
     tiuParsed !== null ||
     tkpParsed !== null ||
     skdParsed !== null ||
+    kesehatan !== '' ||
+    psikotes !== '' ||
     kebParsed !== null ||
     wawParsed !== null ||
     totalParsed !== null;
@@ -550,6 +581,8 @@ function buildParsedRow(
     tiu,
     tkp,
     skdTotal,
+    kesehatan,
+    psikotes,
     kebugaran,
     kebugaranFromKesamaptaan,
     wawancara,
@@ -982,6 +1015,8 @@ export function downloadImportTemplate(
         'TWK',
         'TIU',
         'TKP',
+        'Kesehatan',
+        'Psikotes',
         'Kebugaran',
         'Wawancara',
         'Status',
@@ -1021,6 +1056,8 @@ export function downloadImportTemplate(
           s.program,
           s.branchName || PRIMARY_BRANCH_LABEL,
           defaultPeriodLabel,
+          '',
+          '',
           '',
           '',
           '',

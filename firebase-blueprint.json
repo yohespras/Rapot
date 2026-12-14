@@ -90,6 +90,7 @@
         "periodLabel": { "type": "string", "minLength": 2, "maxLength": 60 },
         "category": { "type": "string", "enum": ["KESAMAPTAAN", "KEDINASAN", "CPNS", "PPPK", "BUMN"] },
         "ranking": { "type": "number" },
+        "branchRanking": { "type": "number" },
         "lari": { "type": "number" },
         "pullUpOrChinning": { "type": "number" },
         "pushUp": { "type": "number" },

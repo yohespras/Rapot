@@ -1643,25 +1643,76 @@ const RAW_SEED_ASSESSMENTS: SeedAssessmentInput[] = [
   },
 ];
 
-const SEED_STUDENT_BRANCH_MAP = new Map(
+const SEED_STUDENT_META_MAP = new Map(
   SEED_STUDENTS.map((s) => [
     s.id,
-    { branchId: s.branchId, branchName: s.branchName },
+    { branchId: s.branchId, branchName: s.branchName, program: s.program },
   ])
 );
 
-export const SEED_ASSESSMENTS: SeedAssessmentInput[] = RAW_SEED_ASSESSMENTS.map(
+const BASE_SEED_ASSESSMENTS: SeedAssessmentInput[] = RAW_SEED_ASSESSMENTS.map(
   (a) => {
-    const branch = SEED_STUDENT_BRANCH_MAP.get(a.studentId) || {
-      branchId: 'pusat',
-      branchName: 'Sekretariat Pusat',
-    };
+    const meta = SEED_STUDENT_META_MAP.get(a.studentId);
     return {
       ...a,
-      branchId: branch.branchId,
-      branchName: branch.branchName,
+      branchId: meta?.branchId || 'pusat',
+      branchName: meta?.branchName || 'Sekretariat Pusat',
     };
   }
+);
+
+function getSeedGroupKey(a: SeedAssessmentInput): string {
+  if (a.category !== 'KESAMAPTAAN') {
+    return `${a.period}::${a.category}`;
+  }
+  const prog = SEED_STUDENT_META_MAP.get(a.studentId)?.program;
+  const isTniPolri = prog === 'TNI' || prog === 'POLRI' || prog === 'TNI/POLRI';
+  return `${a.period}::KESAMAPTAAN::${isTniPolri ? 'TNI_POLRI' : 'KEDINASAN'}::${a.gender}`;
+}
+
+const seedOverallRankMap = new Map<string, number>();
+const seedBranchRankMap = new Map<string, number>();
+const seedOverallGroups = new Map<string, SeedAssessmentInput[]>();
+const seedBranchGroups = new Map<string, SeedAssessmentInput[]>();
+
+for (const item of BASE_SEED_ASSESSMENTS) {
+  const gKey = getSeedGroupKey(item);
+  const oList = seedOverallGroups.get(gKey);
+  if (oList) oList.push(item);
+  else seedOverallGroups.set(gKey, [item]);
+
+  const bKey = `${gKey}::BRANCH::${item.branchId || 'pusat'}`;
+  const bList = seedBranchGroups.get(bKey);
+  if (bList) bList.push(item);
+  else seedBranchGroups.set(bKey, [item]);
+}
+
+const sortSeedRankItems = (items: SeedAssessmentInput[]) =>
+  [...items].sort((a, b) => {
+    const scoreDiff =
+      (b.finalScore ?? b.totalNilai ?? 0) - (a.finalScore ?? a.totalNilai ?? 0);
+    if (Math.abs(scoreDiff) > 1e-6) return scoreDiff;
+    return a.studentName.localeCompare(b.studentName);
+  });
+
+seedOverallGroups.forEach((items) => {
+  sortSeedRankItems(items).forEach((item, idx) =>
+    seedOverallRankMap.set(item.id, idx + 1)
+  );
+});
+
+seedBranchGroups.forEach((items) => {
+  sortSeedRankItems(items).forEach((item, idx) =>
+    seedBranchRankMap.set(item.id, idx + 1)
+  );
+});
+
+export const SEED_ASSESSMENTS: SeedAssessmentInput[] = BASE_SEED_ASSESSMENTS.map(
+  (a) => ({
+    ...a,
+    ranking: seedOverallRankMap.get(a.id) ?? a.ranking,
+    branchRanking: seedBranchRankMap.get(a.id) ?? a.ranking,
+  })
 );
 
 export const SEED_PAYMENTS: StudentPayment[] = [

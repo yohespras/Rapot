@@ -149,6 +149,11 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
       .sort((a, b) => {
         if (a.period !== b.period) return b.period.localeCompare(a.period);
         if (a.category !== b.category) return a.category.localeCompare(b.category);
+        if (branchFilter !== 'ALL') {
+          const bDiff =
+            (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking);
+          if (bDiff !== 0) return bDiff;
+        }
         return a.ranking - b.ranking;
       });
   }, [
@@ -435,7 +440,7 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
                 <th className="py-3 px-3">Program</th>
                 <th className="py-3 px-3">Jenis Rekapan</th>
                 <th className="py-3 px-3">Periode</th>
-                <th className="py-3 px-3 text-center">Rank</th>
+                <th className="py-3 px-3 text-center">Peringkat</th>
                 <th className="py-3 px-3 text-right">Rincian Utama</th>
                 <th className="py-3 px-3 text-right">Nilai Akhir</th>
                 <th className="py-3 px-3 text-center">Status</th>
@@ -484,8 +489,13 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
                     <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {item.periodLabel}
                     </td>
-                    <td className="py-2.5 px-3 text-center font-mono tabular-nums text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      #{item.ranking}
+                    <td className="py-2.5 px-3 text-center font-mono tabular-nums whitespace-nowrap">
+                      <div className="text-xs font-bold text-[#0F4C81] dark:text-sky-400">
+                        Cabang #{item.branchRanking ?? item.ranking}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Semua #{item.ranking}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {detailText}

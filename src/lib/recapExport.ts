@@ -8,7 +8,7 @@ import {
   isTniOrPolriProgram,
   resolveTniOrPolri,
 } from './categories';
-import { renderBrandAssetsForPdf } from './pdfExport';
+import { drawPdfHeaderLogoBadge, renderBrandAssetsForPdf } from './pdfExport';
 import { sha256Hex } from './crypto';
 import { getStudentNid } from './nid';
 import { resolveAssessmentBranch } from './branches';
@@ -72,7 +72,8 @@ export function downloadAllRecapExcel(params: {
       'Cabang',
       'Jenis Rekapan',
       'Periode',
-      'Rank',
+      'Rank Cabang',
+      'Rank Keseluruhan',
       'Total SKD / Bat. A',
       'Kebugaran / Bat. B',
       'Wawancara',
@@ -100,6 +101,7 @@ export function downloadAllRecapExcel(params: {
         branchLabel,
         getRecapGroupLabel(group),
         a.periodLabel,
+        a.branchRanking ?? a.ranking,
         a.ranking,
         isKes ? a.bateraiA ?? '-' : a.skdTotal ?? '-',
         isKes
@@ -128,7 +130,8 @@ export function downloadAllRecapExcel(params: {
       { wch: 22 },
       { wch: 28 },
       { wch: 16 },
-      { wch: 7 },
+      { wch: 12 },
+      { wch: 16 },
       { wch: 17 },
       { wch: 17 },
       { wch: 12 },
@@ -157,7 +160,8 @@ export function downloadAllRecapExcel(params: {
       'Cabang',
       'Gender',
       'Periode',
-      'Rank',
+      'Rank Cabang',
+      'Rank Keseluruhan',
       'Lari',
       gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
       'Push Up',
@@ -178,6 +182,7 @@ export function downloadAllRecapExcel(params: {
         resolveAssessmentBranch(a, stu).branchName,
         a.gender,
         a.periodLabel,
+        a.branchRanking ?? a.ranking,
         a.ranking,
         a.lari ?? '',
         a.pullUpOrChinning ?? '',
@@ -199,7 +204,8 @@ export function downloadAllRecapExcel(params: {
       { wch: 22 },
       { wch: 8 },
       { wch: 16 },
-      { wch: 7 },
+      { wch: 12 },
+      { wch: 16 },
       { wch: 9 },
       { wch: 12 },
       { wch: 10 },
@@ -228,7 +234,8 @@ export function downloadAllRecapExcel(params: {
       'Cabang',
       'Gender',
       'Periode',
-      'Rank',
+      'Rank Cabang',
+      'Rank Keseluruhan',
       'TWK',
       'TIU',
       'TKP',
@@ -251,13 +258,14 @@ export function downloadAllRecapExcel(params: {
         resolveAssessmentBranch(a, stu).branchName,
         a.gender,
         a.periodLabel,
+        a.branchRanking ?? a.ranking,
         a.ranking,
         a.twk ?? '',
         a.tiu ?? '',
         a.tkp ?? '',
         a.skdTotal ?? '',
-        a.kesehatan || 'MS',
-        a.psikotes || 'MS',
+        a.kesehatan || '-',
+        a.psikotes || '-',
         a.kebugaran !== undefined ? Number(a.kebugaran.toFixed(2)) : '',
         a.wawancara !== undefined ? Number(a.wawancara.toFixed(2)) : '',
         Number((a.finalScore ?? a.totalNilai).toFixed(3)),
@@ -274,7 +282,8 @@ export function downloadAllRecapExcel(params: {
       { wch: 22 },
       { wch: 8 },
       { wch: 16 },
-      { wch: 7 },
+      { wch: 12 },
+      { wch: 16 },
       { wch: 8 },
       { wch: 8 },
       { wch: 8 },
@@ -395,30 +404,28 @@ export async function generateMasterRecapPdf(params: {
   doc.setFillColor(15, 76, 129);
   doc.rect(0, 0, pageWidth, 30, 'F');
 
-  doc.setFillColor(255, 255, 255);
-  doc.circle(20, 15, 9, 'F');
-  doc.setDrawColor(217, 119, 6);
-  doc.setLineWidth(0.6);
-  doc.circle(20, 15, 8.4, 'S');
-  if (headerLogoPng) {
-    doc.addImage(headerLogoPng, 'PNG', 12.2, 7.2, 15.6, 15.6);
-  }
+  drawPdfHeaderLogoBadge(doc, headerLogoPng, {
+    x: 13,
+    y: 5.5,
+    boxSize: 19,
+    imgPadding: 2.0,
+  });
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text('REKAPITULASI MASTER NILAI PESERTA DIDIK (PUTRA & PUTRI)', 34, 12);
+  doc.text('REKAPITULASI MASTER NILAI PESERTA DIDIK (PUTRA & PUTRI)', 36, 12);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(
     'Lembaga Bimbingan Belajar Bintang Cendikia · TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN',
-    34,
+    36,
     18.2
   );
   doc.setFontSize(8.5);
   doc.text(
     `Cakupan: ${filterSummary}  |  Putra: ${putraCount} Data · Putri: ${putriCount} Data (${uniqueStudents} Peserta)  |  SHA-256: ${digest}`,
-    34,
+    36,
     24.2
   );
 
@@ -458,7 +465,8 @@ export async function generateMasterRecapPdf(params: {
           'Program',
           'Cabang',
           'Periode',
-          'Rank',
+          'Rank Cabang',
+          'Rank Semua',
           'Lari',
           gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
           'Push Up',
@@ -478,6 +486,7 @@ export async function generateMasterRecapPdf(params: {
           stu?.program || '-',
           resolveAssessmentBranch(r, stu).branchName,
           r.periodLabel,
+          `#${r.branchRanking ?? r.ranking}`,
           `#${r.ranking}`,
           String(r.lari ?? '-'),
           String(r.pullUpOrChinning ?? '-'),
@@ -503,7 +512,7 @@ export async function generateMasterRecapPdf(params: {
         1: { halign: 'left' },
         2: { halign: 'left', fontStyle: 'bold' },
         4: { halign: 'left' },
-        14: {
+        15: {
           fontStyle: 'bold',
           textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
         },
@@ -593,7 +602,8 @@ export async function generateMasterRecapPdf(params: {
             'Nama Peserta',
             'Cabang',
             'Periode',
-            'Rank',
+            'Rank Cabang',
+            'Rank Semua',
             'TWK',
             'TIU',
             'TKP',
@@ -614,13 +624,14 @@ export async function generateMasterRecapPdf(params: {
             r.studentName,
             resolveAssessmentBranch(r, stu).branchName,
             r.periodLabel,
+            `#${r.branchRanking ?? r.ranking}`,
             `#${r.ranking}`,
             String(r.twk ?? '-'),
             String(r.tiu ?? '-'),
             String(r.tkp ?? '-'),
             String(r.skdTotal ?? '-'),
-            r.kesehatan || 'MS',
-            r.psikotes || 'MS',
+            r.kesehatan || '-',
+            r.psikotes || '-',
             r.kebugaran !== undefined ? r.kebugaran.toFixed(2) : '-',
             r.wawancara !== undefined ? r.wawancara.toFixed(2) : '-',
             (r.finalScore ?? r.totalNilai).toFixed(3),
@@ -641,7 +652,7 @@ export async function generateMasterRecapPdf(params: {
           1: { halign: 'left' },
           2: { halign: 'left', fontStyle: 'bold' },
           3: { halign: 'left' },
-          14: {
+          15: {
             fontStyle: 'bold',
             textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
           },
@@ -684,23 +695,15 @@ export async function generateMasterRecapPdf(params: {
   );
   doc.text('Kepala Lembaga Bintang Cendekia', sigLeftX, currentY + 4.5);
 
-  doc.setDrawColor(15, 76, 129);
-  doc.setLineWidth(0.5);
-  doc.circle(sigLeftX + 10, currentY + 15.5, 7.5, 'S');
-  doc.setFontSize(4.8);
-  doc.setTextColor(15, 76, 129);
-  doc.text('BINTANG', sigLeftX + 10, currentY + 14.6, { align: 'center' });
-  doc.text('CENDEKIA', sigLeftX + 10, currentY + 17.4, { align: 'center' });
-
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
   const headmasterName = 'KRT. WIJANARKO YUDHA PRADANA, S.Psi., M.Pd.';
-  doc.text(headmasterName, sigRightX, currentY + 28, { align: 'right' });
+  doc.text(headmasterName, sigRightX, currentY + 23, { align: 'right' });
   const nameW = doc.getTextWidth(headmasterName);
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.35);
-  doc.line(sigRightX - nameW, currentY + 29.2, sigRightX, currentY + 29.2);
+  doc.line(sigRightX - nameW, currentY + 24.2, sigRightX, currentY + 24.2);
 
   // Page Footers
   const totalPages = doc.getNumberOfPages();

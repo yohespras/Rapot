@@ -92,7 +92,8 @@ export interface Assessment {
   period: string; // e.g., '2026-09', '2026-10', '2026-11', '2026-SKD'
   periodLabel: string; // e.g., 'September 2026'
   category: AssessmentCategory;
-  ranking: number;
+  ranking: number; // Overall ranking across all branches
+  branchRanking?: number; // Ranking within the student's/assessment's branch
   // Kesamaptaan fields
   lari?: number;
   pullUpOrChinning?: number;

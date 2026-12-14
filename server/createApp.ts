@@ -234,32 +234,88 @@ function seedWorkspaceTablesIfEmpty(): void {
       insertAss.run(a.id, JSON.stringify(ass));
     }
   } else {
-    // Idempotent backfill for pre-existing assessments missing branchId/branchName
-    const stuBranchMap = new Map<string, { branchId: string; branchName: string }>();
+    // Idempotent backfill for pre-existing assessments missing branchId/branchName or branchRanking
+    const stuMetaMap = new Map<
+      string,
+      { branchId: string; branchName: string; program: string }
+    >();
     const stuRowsForAss = sqlite
       .prepare('SELECT id, data_json FROM students')
       .all() as { id: string; data_json: string }[];
     for (const sr of stuRowsForAss) {
       const s = JSON.parse(sr.data_json) as Student;
-      stuBranchMap.set(s.id, {
+      stuMetaMap.set(s.id, {
         branchId: s.branchId || 'pusat',
         branchName: s.branchName || 'Sekretariat Pusat',
+        program: s.program || 'TNI',
       });
     }
     const existingAssRows = sqlite
       .prepare('SELECT id, data_json FROM assessments')
       .all() as { id: string; data_json: string }[];
-    const updateAssStmt = sqlite.prepare('UPDATE assessments SET data_json = ? WHERE id = ?');
-    for (const row of existingAssRows) {
+    const parsedAss = existingAssRows.map((row) => {
       const a = JSON.parse(row.data_json) as Assessment;
-      if (!a.branchId) {
-        const stuBranch = stuBranchMap.get(a.studentId);
+      const stuMeta = stuMetaMap.get(a.studentId);
+      return {
+        ...a,
+        branchId: a.branchId || stuMeta?.branchId || 'pusat',
+        branchName: a.branchName || stuMeta?.branchName || 'Sekretariat Pusat',
+      };
+    });
+
+    const needsRankBackfill = parsedAss.some(
+      (a, idx) =>
+        !JSON.parse(existingAssRows[idx].data_json).branchId ||
+        typeof a.branchRanking !== 'number'
+    );
+
+    if (needsRankBackfill) {
+      const overallGroups = new Map<string, Assessment[]>();
+      const branchGroups = new Map<string, Assessment[]>();
+      for (const a of parsedAss) {
+        const prog = stuMetaMap.get(a.studentId)?.program;
+        const isTniPolri =
+          prog === 'TNI' || prog === 'POLRI' || prog === 'TNI/POLRI';
+        const gKey =
+          a.category !== 'KESAMAPTAAN'
+            ? `${a.period}::${a.category}`
+            : `${a.period}::KESAMAPTAAN::${isTniPolri ? 'TNI_POLRI' : 'KEDINASAN'}::${a.gender}`;
+        const oList = overallGroups.get(gKey);
+        if (oList) oList.push(a);
+        else overallGroups.set(gKey, [a]);
+
+        const bKey = `${gKey}::BRANCH::${a.branchId || 'pusat'}`;
+        const bList = branchGroups.get(bKey);
+        if (bList) bList.push(a);
+        else branchGroups.set(bKey, [a]);
+      }
+      const sortItems = (items: Assessment[]) =>
+        [...items].sort((x, y) => {
+          const diff =
+            (y.finalScore ?? y.totalNilai ?? 0) -
+            (x.finalScore ?? x.totalNilai ?? 0);
+          if (Math.abs(diff) > 1e-6) return diff;
+          return x.studentName.localeCompare(y.studentName);
+        });
+      const oRank = new Map<string, number>();
+      const bRank = new Map<string, number>();
+      overallGroups.forEach((items) =>
+        sortItems(items).forEach((item, idx) => oRank.set(item.id, idx + 1))
+      );
+      branchGroups.forEach((items) =>
+        sortItems(items).forEach((item, idx) => bRank.set(item.id, idx + 1))
+      );
+
+      const updateAssStmt = sqlite.prepare(
+        'UPDATE assessments SET data_json = ? WHERE id = ?'
+      );
+      for (const a of parsedAss) {
         const nextAss: Assessment = {
           ...a,
-          branchId: stuBranch?.branchId || 'pusat',
-          branchName: stuBranch?.branchName || 'Sekretariat Pusat',
+          ranking: oRank.get(a.id) ?? a.ranking ?? 1,
+          branchRanking: bRank.get(a.id) ?? a.branchRanking ?? a.ranking ?? 1,
         };
-        updateAssStmt.run(JSON.stringify(nextAss), row.id);
+        updateAssStmt.run(JSON.stringify(nextAss), a.id);
       }
     }
   }

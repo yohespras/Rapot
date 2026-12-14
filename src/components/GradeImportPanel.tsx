@@ -364,8 +364,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             tiu: r.tiu,
             tkp: r.tkp,
             skdTotal: r.skdTotal,
-            kesehatan: 'MS',
-            psikotes: 'MS',
+            kesehatan: r.kesehatan.trim().slice(0, 20),
+            psikotes: r.psikotes.trim().slice(0, 20),
             kebugaran: r.kebugaran,
             wawancara: r.wawancara,
             prestasi: 0,
@@ -682,6 +682,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                         <th className="py-2.5 px-2 text-right">TWK</th>
                         <th className="py-2.5 px-2 text-right">TIU</th>
                         <th className="py-2.5 px-2 text-right">TKP</th>
+                        <th className="py-2.5 px-2">Kesehatan</th>
+                        <th className="py-2.5 px-2">Psikotes</th>
                         <th className="py-2.5 px-2 text-right">Kebugaran</th>
                         <th className="py-2.5 px-2 text-right">Wawancara</th>
                         <th className="py-2.5 px-2">Status</th>
@@ -813,6 +815,23 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                                   )
                                 }
                                 className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              />
+                            </td>
+                          ))}
+                          {(['kesehatan', 'psikotes'] as const).map((field) => (
+                            <td key={field} className="py-2 px-1.5">
+                              <input
+                                type="text"
+                                maxLength={20}
+                                value={row[field]}
+                                placeholder="MS / TMS / Skor"
+                                onChange={(e) =>
+                                  updateRow(row.rowKey, (r) => ({
+                                    ...r,
+                                    [field]: e.target.value,
+                                  }))
+                                }
+                                className="w-20 px-1.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
                               />
                             </td>
                           ))}

@@ -182,6 +182,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [formKebugaran, setFormKebugaran] = useState(84);
   const [formKesamaptaanSourceId, setFormKesamaptaanSourceId] =
     useState<string>('MANUAL');
+  const [formKesehatan, setFormKesehatan] = useState('');
+  const [kesehatanCustomMode, setKesehatanCustomMode] = useState(false);
+  const [formPsikotes, setFormPsikotes] = useState('');
+  const [psikotesCustomMode, setPsikotesCustomMode] = useState(false);
   const [formWawancara, setFormWawancara] = useState(81);
   const [formStatus, setFormStatus] = useState<GraduationStatus>('P/L');
   const [formNotes, setFormNotes] = useState('');
@@ -266,10 +270,16 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       })
       .sort((a, b) => {
         if (a.period !== b.period) return b.period.localeCompare(a.period);
+        if (branchFilter !== 'ALL') {
+          const branchDiff =
+            (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking);
+          if (branchDiff !== 0) return branchDiff;
+        }
         return a.ranking - b.ranking;
       });
   }, [
     modeBranchAssessments,
+    branchFilter,
     periodFilter,
     genderFilter,
     isKesamaptaanMode,
@@ -297,6 +307,16 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormTwk(row.twk ?? 110);
     setFormTiu(row.tiu ?? 130);
     setFormTkp(row.tkp ?? 198);
+    const existingKes = row.kesehatan ?? '';
+    const existingPsi = row.psikotes ?? '';
+    setFormKesehatan(existingKes);
+    setKesehatanCustomMode(
+      existingKes !== '' && !['MS', 'TMS', 'PROSES'].includes(existingKes)
+    );
+    setFormPsikotes(existingPsi);
+    setPsikotesCustomMode(
+      existingPsi !== '' && !['MS', 'TMS', 'PROSES'].includes(existingPsi)
+    );
     if (!isKesamaptaanMode && matchingKes) {
       setFormKesamaptaanSourceId(matchingKes.id);
       setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
@@ -329,6 +349,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormTwk(120);
     setFormTiu(140);
     setFormTkp(204);
+    setFormKesehatan('');
+    setKesehatanCustomMode(false);
+    setFormPsikotes('');
+    setPsikotesCustomMode(false);
     if (!isKesamaptaanMode && matchingPeriodKes) {
       setFormKesamaptaanSourceId(matchingPeriodKes.id);
       setFormKebugaran(Number(matchingPeriodKes.totalNilai.toFixed(2)));
@@ -379,6 +403,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       setFormTwk(twk);
       setFormTiu(tiu);
       setFormTkp(tkp);
+      setFormKesehatan('MS');
+      setKesehatanCustomMode(false);
+      setFormPsikotes('MS');
+      setPsikotesCustomMode(false);
       setFormKesamaptaanSourceId(latestKes ? latestKes.id : 'MANUAL');
       setFormKebugaran(keb);
       setFormWawancara(waw);
@@ -456,8 +484,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           tiu: formTiu,
           tkp: formTkp,
           skdTotal,
-          kesehatan: 'MS',
-          psikotes: 'MS',
+          kesehatan: formKesehatan.trim().slice(0, 20),
+          psikotes: formPsikotes.trim().slice(0, 20),
           kebugaran: formKebugaran,
           wawancara: formWawancara,
           prestasi: 0,
@@ -1034,7 +1062,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     TWK
@@ -1092,6 +1120,76 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                     }`}
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Kesehatan
+                  </label>
+                  <select
+                    value={kesehatanCustomMode ? '__CUSTOM__' : formKesehatan}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__CUSTOM__') {
+                        setKesehatanCustomMode(true);
+                        setFormKesehatan('');
+                      } else {
+                        setKesehatanCustomMode(false);
+                        setFormKesehatan(val);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  >
+                    <option value="">-- Belum Diisi --</option>
+                    <option value="MS">MS (Memenuhi Syarat)</option>
+                    <option value="TMS">TMS (Tidak Memenuhi Syarat)</option>
+                    <option value="PROSES">PROSES</option>
+                    <option value="__CUSTOM__">Isi Nilai / Ket. Manual</option>
+                  </select>
+                  {kesehatanCustomMode && (
+                    <input
+                      type="text"
+                      maxLength={20}
+                      value={formKesehatan}
+                      onChange={(e) => setFormKesehatan(e.target.value)}
+                      placeholder="Contoh: 85 / Baik"
+                      className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Psikotes
+                  </label>
+                  <select
+                    value={psikotesCustomMode ? '__CUSTOM__' : formPsikotes}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__CUSTOM__') {
+                        setPsikotesCustomMode(true);
+                        setFormPsikotes('');
+                      } else {
+                        setPsikotesCustomMode(false);
+                        setFormPsikotes(val);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  >
+                    <option value="">-- Belum Diisi --</option>
+                    <option value="MS">MS (Memenuhi Syarat)</option>
+                    <option value="TMS">TMS (Tidak Memenuhi Syarat)</option>
+                    <option value="PROSES">PROSES</option>
+                    <option value="__CUSTOM__">Isi Nilai / Ket. Manual</option>
+                  </select>
+                  {psikotesCustomMode && (
+                    <input
+                      type="text"
+                      maxLength={20}
+                      value={formPsikotes}
+                      onChange={(e) => setFormPsikotes(e.target.value)}
+                      placeholder="Contoh: 82 / Baik"
+                      className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1200,7 +1298,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                   <table className="w-full text-left border-collapse min-w-[920px]">
                     <thead>
                       <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        <th className="py-3 px-4">Rank</th>
+                        <th className="py-3 px-4">Peringkat</th>
                         <th className="py-3 px-4">Nama Peserta</th>
                         <th className="py-3 px-3">
                           {isKesamaptaanMode ? 'Program' : 'Kategori'}
@@ -1214,6 +1312,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         ) : (
                           <>
                             <th className="py-3 px-3 text-right">Total SKD</th>
+                            <th className="py-3 px-3 text-center">Kesehatan</th>
+                            <th className="py-3 px-3 text-center">Psikotes</th>
                             <th className="py-3 px-3 text-right">Kebugaran</th>
                             <th className="py-3 px-3 text-right">Wawancara</th>
                           </>
@@ -1243,8 +1343,17 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                             key={item.id}
                             className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
                           >
-                            <td className="py-3 px-4 font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
-                              #{item.ranking}
+                            <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                              <div className="text-xs font-bold text-[#0F4C81] dark:text-sky-400">
+                                {branchFilter !== 'ALL'
+                                  ? `Cabang #${item.branchRanking ?? item.ranking}`
+                                  : `Semua #${item.ranking}`}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {branchFilter !== 'ALL'
+                                  ? `Semua #${item.ranking}`
+                                  : `Cabang #${item.branchRanking ?? item.ranking}`}
+                              </div>
                             </td>
                             <td className="py-3 px-4">
                               <p className="font-medium text-slate-900 dark:text-slate-100">
@@ -1273,6 +1382,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                               <>
                                 <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                                   {item.skdTotal ?? '-'}
+                                </td>
+                                <td className="py-3 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                  {item.kesehatan || '-'}
+                                </td>
+                                <td className="py-3 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                  {item.psikotes || '-'}
                                 </td>
                                 <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                                   {item.kebugaran?.toFixed(2) ?? '-'}
@@ -1333,7 +1448,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                       {genderRows.length === 0 && (
                         <tr>
                           <td
-                            colSpan={isKesamaptaanMode ? 8 : 10}
+                            colSpan={isKesamaptaanMode ? 8 : 12}
                             className="py-10 text-center text-sm text-slate-500 dark:text-slate-400"
                           >
                             Belum ada data nilai {modeLabel} ({g}) yang cocok

@@ -19,136 +19,427 @@ import type { GuideSection } from '../data/teamItGuideData';
 
 export type ReportExportScope = 'monthly' | 'all';
 
-async function renderLogoPng(alpha: number, sizePx = 360): Promise<string | null> {
+function stripOuterWhiteBackdrop(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): void {
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const stack: number[] = [];
+
+  const isNearWhite = (idx: number) => {
+    const off = idx * 4;
+    const a = data[off + 3];
+    if (a === 0) return true;
+    const r = data[off];
+    const g = data[off + 1];
+    const b = data[off + 2];
+    return r >= 238 && g >= 238 && b >= 238;
+  };
+
+  const pushIfBackdrop = (x: number, y: number) => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return;
+    const idx = y * width + x;
+    if (visited[idx]) return;
+    if (!isNearWhite(idx)) return;
+    visited[idx] = 1;
+    stack.push(idx);
+  };
+
+  for (let x = 0; x < width; x++) {
+    pushIfBackdrop(x, 0);
+    pushIfBackdrop(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    pushIfBackdrop(0, y);
+    pushIfBackdrop(width - 1, y);
+  }
+
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    const off = idx * 4;
+    data[off + 3] = 0;
+    const x = idx % width;
+    const y = (idx - x) / width;
+    pushIfBackdrop(x - 1, y);
+    pushIfBackdrop(x + 1, y);
+    pushIfBackdrop(x, y - 1);
+    pushIfBackdrop(x, y + 1);
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+async function loadImageForCanvas(srcUrl: string): Promise<HTMLImageElement | null> {
+  const tryLoad = (url: string, withCors: boolean) =>
+    new Promise<HTMLImageElement | null>((resolve) => {
+      try {
+        const img = new Image();
+        if (withCors && /^https?:\/\//i.test(url)) {
+          img.crossOrigin = 'anonymous';
+        }
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+      } catch {
+        resolve(null);
+      }
+    });
+
+  const direct = await tryLoad(srcUrl, true);
+  if (direct) return direct;
+
+  if (/^https?:\/\//i.test(srcUrl)) {
+    try {
+      const resp = await fetch(srcUrl);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const loaded = await tryLoad(objUrl, false);
+        URL.revokeObjectURL(objUrl);
+        if (loaded) return loaded;
+      }
+    } catch {
+      // Ignore fetch/CORS fallback errors and fall back to default emblem
+    }
+  }
+  return null;
+}
+
+async function renderLogoPng(
+  alpha: number,
+  sizePx = 360,
+  options?: {
+    logoUrlOverride?: string;
+    backgroundColor?: string;
+    stripWhiteBackdrop?: boolean;
+    paddingRatio?: number;
+  }
+): Promise<string | null> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
     return null;
   }
-  const customLogo = getActiveBrandLogoUrl();
-  return new Promise((resolve) => {
-    let objectUrl: string | null = null;
-    try {
-      let srcUrl: string;
-      if (customLogo) {
-        srcUrl = customLogo;
-      } else {
-        const svgBlob = new Blob([DEFAULT_LOGO_SVG_SOURCE], {
-          type: 'image/svg+xml;charset=utf-8',
-        });
-        objectUrl = URL.createObjectURL(svgBlob);
-        srcUrl = objectUrl;
-      }
-      const img = new Image();
-      if (/^https?:\/\//i.test(srcUrl)) {
-        img.crossOrigin = 'anonymous';
-      }
-      img.onload = () => {
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = sizePx;
-          canvas.height = sizePx;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            if (objectUrl) URL.revokeObjectURL(objectUrl);
-            resolve(null);
-            return;
-          }
-          ctx.clearRect(0, 0, sizePx, sizePx);
-          ctx.globalAlpha = alpha;
-          const ratio = Math.min(sizePx / (img.width || sizePx), sizePx / (img.height || sizePx));
-          const drawW = Math.max(1, (img.width || sizePx) * ratio);
-          const drawH = Math.max(1, (img.height || sizePx) * ratio);
-          const offsetX = (sizePx - drawW) / 2;
-          const offsetY = (sizePx - drawH) / 2;
-          ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
-          const dataUrl = canvas.toDataURL('image/png');
-          if (objectUrl) URL.revokeObjectURL(objectUrl);
-          resolve(dataUrl);
-        } catch {
-          if (objectUrl) URL.revokeObjectURL(objectUrl);
-          resolve(null);
-        }
-      };
-      img.onerror = () => {
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        resolve(null);
-      };
-      img.src = srcUrl;
-    } catch {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-      resolve(null);
+  const customLogo = options?.logoUrlOverride || getActiveBrandLogoUrl();
+  const buildDefaultSvgUrl = () => {
+    const tightSvg = DEFAULT_LOGO_SVG_SOURCE.replace(
+      'viewBox="0 0 120 120"',
+      'viewBox="9 12.5 102 102"'
+    );
+    const svgBlob = new Blob([tightSvg], {
+      type: 'image/svg+xml;charset=utf-8',
+    });
+    return URL.createObjectURL(svgBlob);
+  };
+
+  let objectUrl: string | null = null;
+  try {
+    let img: HTMLImageElement | null = null;
+    if (customLogo) {
+      img = await loadImageForCanvas(customLogo);
     }
-  });
+    if (!img) {
+      objectUrl = buildDefaultSvgUrl();
+      img = await loadImageForCanvas(objectUrl);
+    }
+    if (!img) {
+      return null;
+    }
+
+    const natW = img.naturalWidth || img.width || sizePx;
+    const natH = img.naturalHeight || img.height || sizePx;
+    const padRatio = options?.paddingRatio ?? 0.04;
+    const avail = sizePx * (1 - padRatio * 2);
+    const ratio = Math.min(avail / natW, avail / natH);
+    const drawW = Math.max(1, natW * ratio);
+    const drawH = Math.max(1, natH * ratio);
+    const offsetX = (sizePx - drawW) / 2;
+    const offsetY = (sizePx - drawH) / 2;
+
+    if (options?.stripWhiteBackdrop) {
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = sizePx;
+      workCanvas.height = sizePx;
+      const workCtx = workCanvas.getContext('2d');
+      if (!workCtx) return null;
+      workCtx.clearRect(0, 0, sizePx, sizePx);
+      workCtx.drawImage(img, offsetX, offsetY, drawW, drawH);
+      if (customLogo) {
+        stripOuterWhiteBackdrop(workCtx, sizePx, sizePx);
+      }
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = sizePx;
+      outCanvas.height = sizePx;
+      const outCtx = outCanvas.getContext('2d');
+      if (!outCtx) return null;
+      outCtx.clearRect(0, 0, sizePx, sizePx);
+      outCtx.globalAlpha = alpha;
+      outCtx.drawImage(workCanvas, 0, 0);
+      return outCanvas.toDataURL('image/png');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = sizePx;
+    canvas.height = sizePx;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    if (options?.backgroundColor) {
+      ctx.fillStyle = options.backgroundColor;
+      ctx.fillRect(0, 0, sizePx, sizePx);
+    } else {
+      ctx.clearRect(0, 0, sizePx, sizePx);
+    }
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
-interface PdfBarRow {
-  label: string;
-  value: number;
-  max: number;
-  displayValue: string;
+export function drawPdfHeaderLogoBadge(
+  doc: jsPDF,
+  headerLogoPng: string | null,
+  options?: { x?: number; y?: number; boxSize?: number; imgPadding?: number }
+): void {
+  const x = options?.x ?? 13.5;
+  const y = options?.y ?? 6.5;
+  const boxSize = options?.boxSize ?? 21;
+  const imgPad = options?.imgPadding ?? 2.2;
+
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(x, y, boxSize, boxSize, 3.2, 3.2, 'F');
+
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.45);
+  doc.roundedRect(x + 0.8, y + 0.8, boxSize - 1.6, boxSize - 1.6, 2.5, 2.5, 'S');
+
+  if (headerLogoPng) {
+    const imgSize = boxSize - imgPad * 2;
+    doc.addImage(
+      headerLogoPng,
+      'PNG',
+      x + imgPad,
+      y + imgPad,
+      imgSize,
+      imgSize
+    );
+  } else {
+    doc.setFillColor(14, 165, 233);
+    doc.roundedRect(x + boxSize * 0.28, y + boxSize * 0.28, boxSize * 0.44, boxSize * 0.44, 1.5, 1.5, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('BC', x + boxSize / 2, y + boxSize / 2 + 1.2, { align: 'center' });
+  }
+}
+
+interface PdfLineSeries {
+  name: string;
   color: [number, number, number];
+  values: number[];
+  dashed?: boolean;
+  decimals?: number;
+  showLabels?: boolean;
 }
 
-function drawBarChartSection(params: {
+function formatLinePointValue(val: number, decimals = 0): string {
+  if (!Number.isFinite(val)) return '0';
+  if (decimals <= 0) {
+    return Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, '');
+  }
+  return val.toFixed(decimals).replace(/\.?0+$/, '');
+}
+
+function drawLineChartSection(params: {
   doc: jsPDF;
   title: string;
-  rows: PdfBarRow[];
+  xLabels: string[];
+  series: PdfLineSeries[];
+  yMax?: number;
   currentY: number;
   pageWidth: number;
   pageHeight: number;
   ensurePageWatermark: (pageNumber: number) => void;
 }): number {
-  const { doc, title, rows, pageWidth, pageHeight, ensurePageWatermark } =
-    params;
-  if (rows.length === 0) return params.currentY;
+  const {
+    doc,
+    title,
+    xLabels,
+    series,
+    yMax: explicitYMax,
+    pageWidth,
+    pageHeight,
+    ensurePageWatermark,
+  } = params;
+  if (xLabels.length === 0 || series.length === 0) return params.currentY;
 
   let currentY = params.currentY;
-  const rowStep = 8.2;
-  const chartH = Math.max(20, 7 + rows.length * rowStep);
+  const chartH = 39;
 
-  if (currentY + chartH + 14 > pageHeight - 20) {
+  if (currentY + chartH + 10 > pageHeight - 16) {
     doc.addPage();
     ensurePageWatermark(doc.getNumberOfPages());
-    currentY = 20;
+    currentY = 18;
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
+  doc.setFontSize(10);
   doc.setTextColor(15, 76, 129);
   doc.text(title, 14, currentY);
-  currentY += 4;
+  currentY += 3.5;
 
   const chartX = 14;
   const chartW = pageWidth - 28;
   doc.setDrawColor(203, 213, 225);
+  doc.setLineDashPattern([], 0);
   doc.setLineWidth(0.35);
   doc.roundedRect(chartX, currentY, chartW, chartH, 2, 2, 'S');
 
-  rows.forEach((item, idx) => {
-    const yPos = currentY + 4.5 + idx * rowStep;
+  // Compute Y scale ceiling
+  const maxDataVal = series.reduce(
+    (maxAcc, s) => Math.max(maxAcc, ...s.values.map((v) => (Number.isFinite(v) ? v : 0))),
+    0
+  );
+  const yMax =
+    explicitYMax ??
+    (maxDataVal <= 100 ? 100 : Math.ceil(maxDataVal / 50) * 50);
+
+  // Legend row (top-right inside box)
+  let legendCursorX = chartX + chartW - 5;
+  const legendY = currentY + 4.3;
+  doc.setFontSize(6.8);
+  for (let sIdx = series.length - 1; sIdx >= 0; sIdx--) {
+    const s = series[sIdx];
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
+    const nameW = doc.getTextWidth(s.name);
+    const textX = legendCursorX - nameW;
     doc.setTextColor(51, 65, 85);
-    const labelText =
-      doc.splitTextToSize(item.label, 40)[0] || item.label;
-    doc.text(labelText, chartX + 4.5, yPos + 3.8);
+    doc.text(s.name, textX, legendY);
 
-    const barAreaX = chartX + 46;
-    const maxBarW = chartW - 72;
-    doc.setFillColor(226, 232, 240);
-    doc.rect(barAreaX, yPos + 0.6, maxBarW, 4.2, 'F');
+    const swatchRight = textX - 1.5;
+    const swatchLeft = swatchRight - 5;
+    doc.setDrawColor(s.color[0], s.color[1], s.color[2]);
+    doc.setLineWidth(0.65);
+    if (s.dashed) {
+      doc.setLineDashPattern([1.2, 1.0], 0);
+    } else {
+      doc.setLineDashPattern([], 0);
+    }
+    doc.line(swatchLeft, legendY - 1.0, swatchRight, legendY - 1.0);
+    doc.setLineDashPattern([], 0);
+    doc.setFillColor(s.color[0], s.color[1], s.color[2]);
+    doc.circle((swatchLeft + swatchRight) / 2, legendY - 1.0, 0.7, 'F');
 
-    const ratio = Math.max(0, Math.min(1, item.value / (item.max || 100)));
-    doc.setFillColor(item.color[0], item.color[1], item.color[2]);
-    doc.rect(barAreaX, yPos + 0.6, maxBarW * ratio, 4.2, 'F');
+    legendCursorX = swatchLeft - 4;
+  }
+
+  // Plot geometry
+  const plotLeft = chartX + 12;
+  const plotRight = chartX + chartW - 8;
+  const plotW = plotRight - plotLeft;
+  const plotTop = currentY + 8.8;
+  const plotBottom = currentY + chartH - 8.2;
+  const plotH = plotBottom - plotTop;
+
+  // Horizontal gridlines & Y ticks
+  const ySteps = yMax === 250 ? 5 : 4;
+  for (let step = 0; step <= ySteps; step++) {
+    const frac = step / ySteps;
+    const tickVal = Math.round(yMax * frac);
+    const yPos = plotBottom - frac * plotH;
+    doc.setDrawColor(step === 0 ? 148 : 226, step === 0 ? 163 : 232, step === 0 ? 184 : 240);
+    doc.setLineWidth(step === 0 ? 0.3 : 0.2);
+    doc.setLineDashPattern([], 0);
+    doc.line(plotLeft, yPos, plotRight, yPos);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(String(tickVal), plotLeft - 2, yPos + 1, { align: 'right' });
+  }
+
+  // X positions
+  const padX = xLabels.length === 1 ? plotW / 2 : Math.min(14, plotW * 0.085);
+  const usableW = plotW - 2 * padX;
+  const getX = (idx: number) =>
+    xLabels.length === 1
+      ? plotLeft + plotW / 2
+      : plotLeft + padX + (idx / (xLabels.length - 1)) * usableW;
+  const getY = (val: number) => {
+    const clamped = Math.max(0, Math.min(yMax, Number.isFinite(val) ? val : 0));
+    return plotBottom - (clamped / yMax) * plotH;
+  };
+
+  // X-axis vertical guide ticks & labels
+  const maxLabelW = xLabels.length > 1 ? Math.max(20, usableW / (xLabels.length - 1) - 2) : 60;
+  xLabels.forEach((lbl, idx) => {
+    const xPos = getX(idx);
+    doc.setDrawColor(241, 245, 249);
+    doc.setLineWidth(0.2);
+    doc.line(xPos, plotTop, xPos, plotBottom);
+
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.25);
+    doc.line(xPos, plotBottom, xPos, plotBottom + 1.2);
 
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(item.displayValue, chartX + chartW - 4.5, yPos + 3.8, {
-      align: 'right',
+    doc.setFontSize(7);
+    doc.setTextColor(51, 65, 85);
+    const fitted = doc.splitTextToSize(lbl, maxLabelW)[0] || lbl;
+    doc.text(fitted, xPos, plotBottom + 4.7, { align: 'center' });
+  });
+
+  // Draw series lines
+  series.forEach((s) => {
+    const points = xLabels.map((_, idx) => ({
+      x: getX(idx),
+      y: getY(s.values[idx] ?? 0),
+      val: s.values[idx] ?? 0,
+    }));
+
+    doc.setDrawColor(s.color[0], s.color[1], s.color[2]);
+    doc.setLineWidth(s.dashed ? 0.55 : 0.78);
+    if (s.dashed) {
+      doc.setLineDashPattern([1.6, 1.2], 0);
+    } else {
+      doc.setLineDashPattern([], 0);
+    }
+
+    if (points.length === 1) {
+      const span = Math.min(26, plotW * 0.25);
+      doc.line(points[0].x - span, points[0].y, points[0].x + span, points[0].y);
+    } else {
+      for (let i = 0; i < points.length - 1; i++) {
+        doc.line(points[i].x, points[i].y, points[i + 1].x, points[i + 1].y);
+      }
+    }
+    doc.setLineDashPattern([], 0);
+
+    // Draw markers & value labels
+    points.forEach((pt) => {
+      doc.setFillColor(255, 255, 255);
+      doc.circle(pt.x, pt.y, 1.45, 'F');
+      doc.setFillColor(s.color[0], s.color[1], s.color[2]);
+      doc.circle(pt.x, pt.y, 1.0, 'F');
+
+      if (s.showLabels !== false) {
+        const labelStr = formatLinePointValue(pt.val, s.decimals ?? 0);
+        const labelY = pt.y < plotTop + 4.5 ? pt.y + 3.8 : pt.y - 2.1;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(15, 23, 42);
+        doc.text(labelStr, pt.x, labelY, { align: 'center' });
+      }
     });
   });
 
-  return currentY + chartH + 8;
+  return currentY + chartH + 5;
 }
 
 interface StudentPdfBuildContext {
@@ -172,13 +463,23 @@ function ensurePageWatermarkOnDoc(
   ctx.doc.addImage(ctx.watermarkPng, 'PNG', wmX, wmY, wmSize, wmSize);
 }
 
-export async function renderBrandAssetsForPdf(): Promise<{
+export async function renderBrandAssetsForPdf(
+  logoUrlOverride?: string
+): Promise<{
   headerLogoPng: string | null;
   watermarkPng: string | null;
 }> {
   const [headerLogoPng, watermarkPng] = await Promise.all([
-    renderLogoPng(1, 240),
-    renderLogoPng(0.085, 420),
+    renderLogoPng(1, 280, {
+      logoUrlOverride,
+      backgroundColor: '#FFFFFF',
+      paddingRatio: 0.04,
+    }),
+    renderLogoPng(0.095, 440, {
+      logoUrlOverride,
+      stripWhiteBackdrop: true,
+      paddingRatio: 0.02,
+    }),
   ]);
   return { headerLogoPng, watermarkPng };
 }
@@ -212,15 +513,29 @@ async function appendStudentReportToDoc(
     isCompetencyCategory(a.category)
   );
 
+  const kesUpToFocus = focusAssessment
+    ? allKesamaptaan.filter((a) => a.period <= focusAssessment.period)
+    : allKesamaptaan;
+  const compUpToFocus = focusAssessment
+    ? allCompetency.filter((a) => a.period <= focusAssessment.period)
+    : allCompetency;
+
   const kesamaptaanRows =
     scope === 'monthly' && focusAssessment
-      ? allKesamaptaan.filter((a) => a.period === focusAssessment.period)
-      : allKesamaptaan.slice(-3);
+      ? kesUpToFocus.filter((a) => a.period === focusAssessment.period)
+      : kesUpToFocus.slice(-3);
 
   const competencyRows =
     scope === 'monthly' && focusAssessment
-      ? allCompetency.filter((a) => a.period === focusAssessment.period)
-      : allCompetency.slice(-3);
+      ? compUpToFocus.filter((a) => a.period === focusAssessment.period)
+      : compUpToFocus.slice(-3);
+
+  const prevKes =
+    kesUpToFocus.length >= 2 ? kesUpToFocus[kesUpToFocus.length - 2] : undefined;
+  const prevComp =
+    compUpToFocus.length >= 2
+      ? compUpToFocus[compUpToFocus.length - 2]
+      : undefined;
 
   const displayedAssessments = [...kesamaptaanRows, ...competencyRows];
 
@@ -234,31 +549,17 @@ async function appendStudentReportToDoc(
   doc.setFillColor(15, 76, 129); // #0F4C81
   doc.rect(0, 0, pageWidth, 34, 'F');
 
-  doc.setFillColor(255, 255, 255);
-  doc.circle(23, 17, 10, 'F');
-  doc.setDrawColor(217, 119, 6);
-  doc.setLineWidth(0.7);
-  doc.circle(23, 17, 9.4, 'S');
-  if (headerLogoPng) {
-    doc.addImage(headerLogoPng, 'PNG', 14.5, 8.5, 17, 17);
-  } else {
-    doc.setFillColor(14, 165, 233);
-    doc.rect(19, 13, 8, 8, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.text('BC', 23, 18.2, { align: 'center' });
-  }
+  drawPdfHeaderLogoBadge(doc, headerLogoPng);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15.5);
-  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 37, 13.5);
+  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 38.5, 13.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(
     'Bimbingan Belajar TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN  |  Telp. 0822 3470 8236',
-    37,
+    38.5,
     20
   );
   doc.setFontSize(8.5);
@@ -266,7 +567,7 @@ async function appendStudentReportToDoc(
     scope === 'monthly'
       ? `LAPORAN HASIL EVALUASI BULANAN (${(focusAssessment?.periodLabel || '-').toUpperCase()})`
       : 'LAPORAN HASIL EVALUASI & REKAP RAPOT (3 BULAN TERAKHIR)',
-    37,
+    38.5,
     26.5
   );
 
@@ -307,24 +608,32 @@ async function appendStudentReportToDoc(
   doc.text(programLine, 51, 61);
 
   doc.setFont('helvetica', 'bold');
-  doc.text(scope === 'monthly' ? 'Periode Laporan' : 'Cakupan Laporan', 122, 47);
-  doc.text('Ranking Terkini', 122, 54);
-  doc.text('Verifikasi SHA-256', 122, 61);
+  doc.text(scope === 'monthly' ? 'Periode Laporan' : 'Cakupan Laporan', 121, 47);
+  doc.text('Peringkat', 121, 54);
+  doc.text('Verifikasi SHA-256', 121, 61);
 
   doc.setFont('helvetica', 'normal');
-  doc.text(
+  const periodSummaryText =
     scope === 'monthly'
       ? `: ${focusAssessment?.periodLabel || '-'}`
-      : ': 3 Bulan Terakhir',
-    157,
-    47
+      : `: s.d. ${focusAssessment?.periodLabel || '3 Bulan Terakhir'}`;
+  doc.text(doc.splitTextToSize(periodSummaryText, 41)[0] || periodSummaryText, 151, 47);
+  const rankValueText = focusAssessment
+    ? `: Cabang #${focusAssessment.branchRanking ?? focusAssessment.ranking} · Semua #${focusAssessment.ranking}`
+    : ': -';
+  const compactRankText = focusAssessment
+    ? `: Cbg #${focusAssessment.branchRanking ?? focusAssessment.ranking} · Semua #${focusAssessment.ranking}`
+    : ': -';
+  doc.text(
+    doc.getTextWidth(rankValueText) <= 41 ? rankValueText : compactRankText,
+    151,
+    54
   );
-  doc.text(`: #${focusAssessment?.ranking ?? '-'}`, 157, 54);
   doc.setFont('courier', 'bold');
   doc.setFontSize(8.5);
-  doc.text(`: ${digest}`, 157, 61);
+  doc.text(`: ${digest}`, 151, 61);
 
-  let currentY = 75;
+  let currentY = 73;
 
   // Section A: Kesamaptaan Jasmani Table + Charts
   if (kesamaptaanRows.length > 0) {
@@ -345,7 +654,7 @@ async function appendStudentReportToDoc(
       head: [
         [
           'Periode',
-          'Rank',
+          'Peringkat',
           'Lari',
           student.gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
           'Push Up',
@@ -358,7 +667,7 @@ async function appendStudentReportToDoc(
       ],
       body: kesamaptaanRows.map((row) => [
         row.periodLabel,
-        `#${row.ranking}`,
+        `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
         String(row.lari ?? '-'),
         String(row.pullUpOrChinning ?? '-'),
         String(row.pushUp ?? '-'),
@@ -373,6 +682,7 @@ async function appendStudentReportToDoc(
         fontSize: 8.5,
         cellPadding: 2.5,
         halign: 'center',
+        valign: 'middle',
         lineColor: [226, 232, 240],
         lineWidth: 0.2,
         textColor: [30, 41, 59],
@@ -382,6 +692,7 @@ async function appendStudentReportToDoc(
       },
       columnStyles: {
         0: { halign: 'left', fontStyle: 'bold', textColor: [15, 23, 42] },
+        1: { fontSize: 7.4, fontStyle: 'bold', textColor: [15, 76, 129] },
         9: { fontStyle: 'bold', textColor: [15, 76, 129] },
       },
       headStyles: {
@@ -397,53 +708,63 @@ async function appendStudentReportToDoc(
 
     currentY =
       ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
-        ?.finalY || currentY + 28) + 8;
+        ?.finalY || currentY + 26) + 5;
 
-    // Chart 1: Multi-month progression OR Monthly Baterai comparison
+    // Chart 1: Multi-month line trend OR Monthly Baterai line chart
     const focusKes = kesamaptaanRows[kesamaptaanRows.length - 1];
     if (kesamaptaanRows.length > 1) {
-      currentY = drawBarChartSection({
+      currentY = drawLineChartSection({
         doc,
-        title: 'B. Grafik Perkembangan Total Nilai Kesamaptaan (3 Bulan Terakhir)',
-        rows: kesamaptaanRows.map((item) => ({
-          label: item.periodLabel,
-          value: item.totalNilai,
-          max: 100,
-          displayValue: item.totalNilai.toFixed(2),
-          color: [13, 148, 136],
-        })),
+        title: `B. Grafik Garis Perkembangan Kesamaptaan (${kesamaptaanRows[0].periodLabel} – ${focusKes.periodLabel})`,
+        xLabels: kesamaptaanRows.map((item) => item.periodLabel),
+        series: [
+          {
+            name: 'Total Nilai',
+            color: [14, 165, 233],
+            values: kesamaptaanRows.map((item) => item.totalNilai),
+            decimals: 2,
+            showLabels: true,
+          },
+          {
+            name: 'Baterai A (Lari)',
+            color: [245, 158, 11],
+            values: kesamaptaanRows.map((item) => item.bateraiA ?? 0),
+            decimals: 2,
+            showLabels: false,
+          },
+          {
+            name: 'Baterai B',
+            color: [20, 184, 166],
+            values: kesamaptaanRows.map((item) => item.bateraiB ?? 0),
+            decimals: 2,
+            showLabels: false,
+          },
+        ],
+        yMax: 100,
         currentY,
         pageWidth,
         pageHeight,
         ensurePageWatermark,
       });
     } else if (focusKes) {
-      currentY = drawBarChartSection({
+      currentY = drawLineChartSection({
         doc,
-        title: `B. Grafik Ringkasan Baterai Kesamaptaan (${focusKes.periodLabel})`,
-        rows: [
+        title: `B. Grafik Garis Ringkasan Baterai Kesamaptaan (${focusKes.periodLabel})`,
+        xLabels: ['Baterai A (Lari)', 'Baterai B (Rata-rata)', 'Total Nilai'],
+        series: [
           {
-            label: 'Baterai A (Lari)',
-            value: focusKes.bateraiA ?? 0,
-            max: 100,
-            displayValue: (focusKes.bateraiA ?? 0).toFixed(2),
-            color: [245, 158, 11],
-          },
-          {
-            label: 'Baterai B (Rata-rata)',
-            value: focusKes.bateraiB ?? 0,
-            max: 100,
-            displayValue: (focusKes.bateraiB ?? 0).toFixed(2),
-            color: [14, 165, 233],
-          },
-          {
-            label: 'Total Nilai',
-            value: focusKes.totalNilai,
-            max: 100,
-            displayValue: focusKes.totalNilai.toFixed(2),
+            name: focusKes.periodLabel,
             color: [13, 148, 136],
+            values: [
+              focusKes.bateraiA ?? 0,
+              focusKes.bateraiB ?? 0,
+              focusKes.totalNilai,
+            ],
+            decimals: 2,
+            showLabels: true,
           },
         ],
+        yMax: 100,
         currentY,
         pageWidth,
         pageHeight,
@@ -451,48 +772,49 @@ async function appendStudentReportToDoc(
       });
     }
 
-    // Chart 2: Component Breakdown for the focus Kesamaptaan month
+    // Chart 2: Component Line Chart for the focus Kesamaptaan month
     if (focusKes) {
-      currentY = drawBarChartSection({
-        doc,
-        title: `Grafik Komponen Tes Kesamaptaan (${focusKes.periodLabel})`,
-        rows: [
-          {
-            label: 'Lari (Baterai A)',
-            value: focusKes.lari ?? 0,
-            max: 100,
-            displayValue: String(focusKes.lari ?? 0),
-            color: [15, 76, 129],
-          },
-          {
-            label: student.gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
-            value: focusKes.pullUpOrChinning ?? 0,
-            max: 100,
-            displayValue: String(focusKes.pullUpOrChinning ?? 0),
-            color: [14, 165, 233],
-          },
-          {
-            label: 'Push Up',
-            value: focusKes.pushUp ?? 0,
-            max: 100,
-            displayValue: String(focusKes.pushUp ?? 0),
-            color: [13, 148, 136],
-          },
-          {
-            label: 'Sit Up',
-            value: focusKes.sitUp ?? 0,
-            max: 100,
-            displayValue: String(focusKes.sitUp ?? 0),
-            color: [13, 148, 136],
-          },
-          {
-            label: 'Shuttle Run',
-            value: focusKes.shuttleRun ?? 0,
-            max: 100,
-            displayValue: String(focusKes.shuttleRun ?? 0),
-            color: [217, 119, 6],
-          },
+      const comparePrev = scope === 'all' ? prevKes : undefined;
+      const pullLabel = student.gender === 'PUTRI' ? 'Chinning' : 'Pull Up';
+      const compSeries: PdfLineSeries[] = [];
+      if (comparePrev) {
+        compSeries.push({
+          name: comparePrev.periodLabel,
+          color: [148, 163, 184],
+          values: [
+            comparePrev.lari ?? 0,
+            comparePrev.pullUpOrChinning ?? 0,
+            comparePrev.pushUp ?? 0,
+            comparePrev.sitUp ?? 0,
+            comparePrev.shuttleRun ?? 0,
+          ],
+          dashed: true,
+          decimals: 0,
+          showLabels: false,
+        });
+      }
+      compSeries.push({
+        name: focusKes.periodLabel,
+        color: [14, 165, 233],
+        values: [
+          focusKes.lari ?? 0,
+          focusKes.pullUpOrChinning ?? 0,
+          focusKes.pushUp ?? 0,
+          focusKes.sitUp ?? 0,
+          focusKes.shuttleRun ?? 0,
         ],
+        decimals: 0,
+        showLabels: true,
+      });
+
+      currentY = drawLineChartSection({
+        doc,
+        title: comparePrev
+          ? `Grafik Garis Komponen Tes (${focusKes.periodLabel} vs ${comparePrev.periodLabel})`
+          : `Grafik Garis Komponen Tes Kesamaptaan (${focusKes.periodLabel})`,
+        xLabels: ['Lari', pullLabel, 'Push Up', 'Sit Up', 'Shuttle Run'],
+        series: compSeries,
+        yMax: 100,
         currentY,
         pageWidth,
         pageHeight,
@@ -529,10 +851,11 @@ async function appendStudentReportToDoc(
     autoTable(doc, {
       startY: currentY,
       head: isLearnerSide
-        ? [['Periode', 'Peringkat', 'Hasil Akhir', 'Status Kelulusan']]
+        ? [['Periode', 'Peringkat Cabang', 'Peringkat Keseluruhan', 'Hasil Akhir', 'Status Kelulusan']]
         : [
             [
               'Periode',
+              'Peringkat',
               'TWK',
               'TIU',
               'TKP',
@@ -548,12 +871,14 @@ async function appendStudentReportToDoc(
       body: isLearnerSide
         ? competencyRows.map((row) => [
             row.periodLabel,
+            `#${row.branchRanking ?? row.ranking}`,
             `#${row.ranking}`,
             (row.finalScore ?? row.totalNilai).toFixed(3),
             row.statusKelulusan || '-',
           ])
         : competencyRows.map((row) => [
             row.periodLabel,
+            `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
             String(row.twk ?? '-'),
             String(row.tiu ?? '-'),
             String(row.tkp ?? '-'),
@@ -567,9 +892,10 @@ async function appendStudentReportToDoc(
           ]),
       theme: 'grid',
       styles: {
-        fontSize: isLearnerSide ? 9 : 8,
-        cellPadding: 2.4,
+        fontSize: isLearnerSide ? 8.8 : 7.4,
+        cellPadding: isLearnerSide ? 2.4 : 1.8,
         halign: 'center',
+        valign: 'middle',
         lineColor: [226, 232, 240],
         lineWidth: 0.2,
         textColor: [30, 41, 59],
@@ -580,11 +906,14 @@ async function appendStudentReportToDoc(
       columnStyles: isLearnerSide
         ? {
             0: { halign: 'left', fontStyle: 'bold' },
+            1: { fontStyle: 'bold', textColor: [13, 148, 136] },
             2: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            3: { fontStyle: 'bold', textColor: [15, 76, 129] },
           }
         : {
             0: { halign: 'left', fontStyle: 'bold' },
-            9: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            1: { fontSize: 6.8, fontStyle: 'bold', textColor: [15, 76, 129] },
+            10: { fontStyle: 'bold', textColor: [15, 76, 129] },
           },
       headStyles: {
         fillColor: [13, 148, 136],
@@ -599,23 +928,27 @@ async function appendStudentReportToDoc(
 
     currentY =
       ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
-        ?.finalY || currentY + 25) + 8;
+        ?.finalY || currentY + 24) + 5;
 
-    // Competency Charts (Always included — role-aware!)
+    // Competency Line Charts (Always included — role-aware!)
     if (isLearnerSide) {
-      currentY = drawBarChartSection({
+      currentY = drawLineChartSection({
         doc,
         title:
           competencyRows.length > 1
-            ? `Grafik Perkembangan Hasil Akhir ${compLabel}`
-            : `Grafik Hasil Akhir ${compLabel} (${focusComp?.periodLabel || '-'})`,
-        rows: competencyRows.map((item) => ({
-          label: item.periodLabel,
-          value: item.finalScore ?? item.totalNilai,
-          max: 100,
-          displayValue: (item.finalScore ?? item.totalNilai).toFixed(3),
-          color: [13, 148, 136],
-        })),
+            ? `Grafik Garis Hasil Akhir ${compLabel} (${competencyRows[0].periodLabel} – ${focusComp?.periodLabel || '-'})`
+            : `Grafik Garis Hasil Akhir ${compLabel} (${focusComp?.periodLabel || '-'})`,
+        xLabels: competencyRows.map((item) => item.periodLabel),
+        series: [
+          {
+            name: 'Hasil Akhir',
+            color: [13, 148, 136],
+            values: competencyRows.map((item) => item.finalScore ?? item.totalNilai),
+            decimals: 3,
+            showLabels: true,
+          },
+        ],
+        yMax: 100,
         currentY,
         pageWidth,
         pageHeight,
@@ -623,16 +956,20 @@ async function appendStudentReportToDoc(
       });
     } else if (focusComp) {
       if (competencyRows.length > 1) {
-        currentY = drawBarChartSection({
+        currentY = drawLineChartSection({
           doc,
-          title: `Grafik Perkembangan Nilai Akhir ${compLabel} (3 Bulan Terakhir)`,
-          rows: competencyRows.map((item) => ({
-            label: item.periodLabel,
-            value: item.finalScore ?? item.totalNilai,
-            max: 100,
-            displayValue: (item.finalScore ?? item.totalNilai).toFixed(3),
-            color: [13, 148, 136],
-          })),
+          title: `Grafik Garis Nilai Akhir ${compLabel} (${competencyRows[0].periodLabel} – ${focusComp.periodLabel})`,
+          xLabels: competencyRows.map((item) => item.periodLabel),
+          series: [
+            {
+              name: 'Hasil Akhir',
+              color: [13, 148, 136],
+              values: competencyRows.map((item) => item.finalScore ?? item.totalNilai),
+              decimals: 3,
+              showLabels: true,
+            },
+          ],
+          yMax: 100,
           currentY,
           pageWidth,
           pageHeight,
@@ -640,53 +977,48 @@ async function appendStudentReportToDoc(
         });
       }
 
-      currentY = drawBarChartSection({
-        doc,
-        title: `Grafik Komponen Seleksi ${compLabel} (${focusComp.periodLabel})`,
-        rows: [
-          {
-            label: 'TWK (Maks 150)',
-            value: focusComp.twk ?? 0,
-            max: 150,
-            displayValue: String(focusComp.twk ?? 0),
-            color: [15, 76, 129],
-          },
-          {
-            label: 'TIU (Maks 175)',
-            value: focusComp.tiu ?? 0,
-            max: 175,
-            displayValue: String(focusComp.tiu ?? 0),
-            color: [14, 165, 233],
-          },
-          {
-            label: 'TKP (Maks 225)',
-            value: focusComp.tkp ?? 0,
-            max: 225,
-            displayValue: String(focusComp.tkp ?? 0),
-            color: [56, 189, 248],
-          },
-          {
-            label: 'Kebugaran (Kesamaptaan)',
-            value: focusComp.kebugaran ?? 0,
-            max: 100,
-            displayValue: (focusComp.kebugaran ?? 0).toFixed(2),
-            color: [13, 148, 136],
-          },
-          {
-            label: 'Wawancara',
-            value: focusComp.wawancara ?? 0,
-            max: 100,
-            displayValue: (focusComp.wawancara ?? 0).toFixed(2),
-            color: [217, 119, 6],
-          },
-          {
-            label: 'Nilai Akhir',
-            value: focusComp.finalScore ?? focusComp.totalNilai,
-            max: 100,
-            displayValue: (focusComp.finalScore ?? focusComp.totalNilai).toFixed(3),
-            color: [15, 118, 110],
-          },
+      const comparePrevComp = scope === 'all' ? prevComp : undefined;
+      const compBreakdownSeries: PdfLineSeries[] = [];
+      if (comparePrevComp) {
+        compBreakdownSeries.push({
+          name: comparePrevComp.periodLabel,
+          color: [148, 163, 184],
+          values: [
+            comparePrevComp.twk ?? 0,
+            comparePrevComp.tiu ?? 0,
+            comparePrevComp.tkp ?? 0,
+            comparePrevComp.kebugaran ?? 0,
+            comparePrevComp.wawancara ?? 0,
+            comparePrevComp.finalScore ?? comparePrevComp.totalNilai,
+          ],
+          dashed: true,
+          decimals: 2,
+          showLabels: false,
+        });
+      }
+      compBreakdownSeries.push({
+        name: focusComp.periodLabel,
+        color: [15, 76, 129],
+        values: [
+          focusComp.twk ?? 0,
+          focusComp.tiu ?? 0,
+          focusComp.tkp ?? 0,
+          focusComp.kebugaran ?? 0,
+          focusComp.wawancara ?? 0,
+          focusComp.finalScore ?? focusComp.totalNilai,
         ],
+        decimals: 2,
+        showLabels: true,
+      });
+
+      currentY = drawLineChartSection({
+        doc,
+        title: comparePrevComp
+          ? `Grafik Garis Komponen Seleksi ${compLabel} (${focusComp.periodLabel} vs ${comparePrevComp.periodLabel})`
+          : `Grafik Garis Komponen Seleksi ${compLabel} (${focusComp.periodLabel})`,
+        xLabels: ['TWK', 'TIU', 'TKP', 'Kebugaran', 'Wawancara', 'Nilai Akhir'],
+        series: compBreakdownSeries,
+        yMax: 250,
         currentY,
         pageWidth,
         pageHeight,
@@ -701,36 +1033,36 @@ async function appendStudentReportToDoc(
     'Pertahankan kedisiplinan latihan fisik rutin dan pemantapan materi tes akademik sesuai target kelulusan.';
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9);
   const splitNotes = doc.splitTextToSize(notes, pageWidth - 36);
-  const notesBoxH = Math.max(17, splitNotes.length * 4.5 + 8);
+  const notesBoxH = Math.max(14, splitNotes.length * 4.2 + 6.5);
 
-  if (currentY + notesBoxH + 42 > pageHeight - 14) {
+  if (currentY + notesBoxH + 38 > pageHeight - 14) {
     doc.addPage();
     ensurePageWatermark(doc.getNumberOfPages());
-    currentY = 20;
+    currentY = 18;
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
+  doc.setFontSize(10);
   doc.setTextColor(15, 76, 129);
   doc.text('Catatan Evaluasi Pembina & Pengajar', 14, currentY);
-  currentY += 4;
+  currentY += 3.5;
 
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.35);
   doc.roundedRect(14, currentY, pageWidth - 28, notesBoxH, 2, 2, 'S');
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9);
   doc.setTextColor(30, 41, 59);
-  doc.text(splitNotes, 18, currentY + 6.2);
-  currentY += notesBoxH + 8;
+  doc.text(splitNotes, 18, currentY + 5.5);
+  currentY += notesBoxH + 6;
 
   // Official Signature Block
-  if (currentY > pageHeight - 46) {
+  if (currentY > pageHeight - 44) {
     doc.addPage();
     ensurePageWatermark(doc.getNumberOfPages());
-    currentY = 25;
+    currentY = 20;
   }
 
   const sigRightX = pageWidth - 14;
@@ -749,23 +1081,15 @@ async function appendStudentReportToDoc(
   );
   doc.text('Kepala Lembaga Bintang Cendekia', sigLeftX, currentY + 5);
 
-  doc.setDrawColor(15, 76, 129);
-  doc.setLineWidth(0.5);
-  doc.circle(sigLeftX + 10, currentY + 17.5, 8.5, 'S');
-  doc.setFontSize(5.2);
-  doc.setTextColor(15, 76, 129);
-  doc.text('BINTANG', sigLeftX + 10, currentY + 16.5, { align: 'center' });
-  doc.text('CENDEKIA', sigLeftX + 10, currentY + 19.5, { align: 'center' });
-
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.8);
   doc.setTextColor(15, 23, 42);
   const headmasterName = 'KRT. WIJANARKO YUDHA PRADANA, S.Psi., M.Pd.';
-  doc.text(headmasterName, sigRightX, currentY + 31, { align: 'right' });
+  doc.text(headmasterName, sigRightX, currentY + 25, { align: 'right' });
   const nameW = doc.getTextWidth(headmasterName);
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.35);
-  doc.line(sigRightX - nameW, currentY + 32.3, sigRightX, currentY + 32.3);
+  doc.line(sigRightX - nameW, currentY + 26.3, sigRightX, currentY + 26.3);
 
   const endPage = doc.getNumberOfPages();
   return { digest, startPage, endPage };
@@ -808,7 +1132,7 @@ export async function generateStudentReportPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Dokumen Resmi Rapot Bintang Cendikia · Terenkripsi & Terverifikasi SHA-256 (${digest})`,
+      `Dokumen Resmi Rapot Bintang Cendikia (A4) · Terenkripsi & Terverifikasi SHA-256 (${digest})`,
       14,
       pageHeight - 10
     );
@@ -996,37 +1320,23 @@ export async function generateRegistrationBiodataPdf(
   doc.setFillColor(15, 76, 129); // #0F4C81
   doc.rect(0, 0, pageWidth, 34, 'F');
 
-  doc.setFillColor(255, 255, 255);
-  doc.circle(23, 17, 10, 'F');
-  doc.setDrawColor(217, 119, 6);
-  doc.setLineWidth(0.7);
-  doc.circle(23, 17, 9.4, 'S');
-  if (headerLogoPng) {
-    doc.addImage(headerLogoPng, 'PNG', 14.5, 8.5, 17, 17);
-  } else {
-    doc.setFillColor(14, 165, 233);
-    doc.rect(19, 13, 8, 8, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.text('BC', 23, 18.2, { align: 'center' });
-  }
+  drawPdfHeaderLogoBadge(doc, headerLogoPng);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14.5);
-  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 37, 13.5);
+  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 38.5, 13.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.2);
   doc.text(
     'Bimbingan Belajar TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN  |  Telp. 0822 3470 8236',
-    37,
+    38.5,
     19.8
   );
   doc.setFontSize(8.5);
   doc.text(
     'FORMULIR BIODATA CALON SISWA · DOKUMEN PENDAFTARAN RESMI',
-    37,
+    38.5,
     26.2
   );
 
@@ -1413,37 +1723,23 @@ export async function generatePaymentReceiptPdf(
   doc.setFillColor(15, 76, 129);
   doc.rect(0, 0, pageWidth, 34, 'F');
 
-  doc.setFillColor(255, 255, 255);
-  doc.circle(23, 17, 10, 'F');
-  doc.setDrawColor(217, 119, 6);
-  doc.setLineWidth(0.7);
-  doc.circle(23, 17, 9.4, 'S');
-  if (headerLogoPng) {
-    doc.addImage(headerLogoPng, 'PNG', 14.5, 8.5, 17, 17);
-  } else {
-    doc.setFillColor(14, 165, 233);
-    doc.rect(19, 13, 8, 8, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.text('BC', 23, 18.2, { align: 'center' });
-  }
+  drawPdfHeaderLogoBadge(doc, headerLogoPng);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14.5);
-  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 37, 13.5);
+  doc.text('LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA', 38.5, 13.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.2);
   doc.text(
     'Administrasi Keuangan & Pembayaran Peserta Didik  |  Telp. 0822 3470 8236',
-    37,
+    38.5,
     19.8
   );
   doc.setFontSize(8.5);
   doc.text(
     'KWITANSI RESMI PEMBAYARAN & BUKTI TAGIHAN ADMINISTRASI',
-    37,
+    38.5,
     26.2
   );
 
@@ -1662,13 +1958,9 @@ export async function exportTeamItGuidePdf(
   doc.setFillColor(15, 118, 110);
   doc.rect(0, 34, pageWidth, 2.2, 'F');
 
-  if (headerLogoPng) {
-    doc.setFillColor(255, 255, 255);
-    doc.roundedRect(14, 6.5, 21, 21, 3, 3, 'F');
-    doc.addImage(headerLogoPng, 'PNG', 15.5, 8, 18, 18);
-  }
+  drawPdfHeaderLogoBadge(doc, headerLogoPng);
 
-  const textLeft = headerLogoPng ? 40 : 14;
+  const textLeft = 38.5;
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);

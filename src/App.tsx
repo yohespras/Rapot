@@ -129,6 +129,10 @@ import {
   resolveRegistrationBranch,
   resolveStudentBranch,
 } from './lib/branches';
+import {
+  getAssessmentRankGroupKey,
+  recomputeAllAssessmentRankings,
+} from './lib/rankings';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { PublicPortalScreen } from './components/PublicPortalScreen';
@@ -540,12 +544,35 @@ function MainApp() {
                 });
               }
 
-              for (const ass of SEED_ASSESSMENTS) {
+              const seedStudentsForRanking: Student[] = SEED_STUDENTS.map((stu) => ({
+                id: stu.id,
+                name: stu.name,
+                nis: stu.nis,
+                nid: stu.nid,
+                registrationOrder: stu.registrationOrder,
+                registeredAtIso: stu.registeredAtIso,
+                gender: stu.gender,
+                program: stu.program,
+                batch: stu.batch,
+                branchId: stu.branchId || 'pusat',
+                branchName: stu.branchName || 'Sekretariat Pusat',
+                authorizedUids: [uid],
+                createdBy: uid,
+              }));
+              const seedAssessmentsForRanking: Assessment[] = SEED_ASSESSMENTS.map((ass) => ({
+                ...ass,
+                authorizedUids: [uid],
+                createdBy: uid,
+                updatedBy: uid,
+              }));
+              const rankedSeedAssessments = recomputeAllAssessmentRankings(
+                seedAssessmentsForRanking,
+                seedStudentsForRanking,
+                siteConfig
+              );
+              for (const ass of rankedSeedAssessments) {
                 batch.set(doc(db, 'assessments', ass.id), {
                   ...ass,
-                  authorizedUids: [uid],
-                  createdBy: uid,
-                  updatedBy: uid,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
@@ -1195,7 +1222,8 @@ function MainApp() {
       'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
     >
   ) => {
-    const studentMatch = students.find((s) => s.id === payload.studentId);
+    const studentByIdMap = new Map(students.map((s) => [s.id, s]));
+    const studentMatch = studentByIdMap.get(payload.studentId);
     const resolvedBranch = resolveAssessmentBranch(
       payload,
       studentMatch,
@@ -1210,36 +1238,55 @@ function MainApp() {
       branchName: resolvedBranch.branchName,
     };
 
+    const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
+    const existingTarget = existingAssessmentMap.get(normalizedPayload.id);
+    const targetGroupKey = getAssessmentRankGroupKey(
+      normalizedPayload,
+      studentMatch
+    );
+
     if (authMode === 'temp' && tempToken) {
       const actorUid = userAccount?.uid || 'temp-staff';
-      const nextItem: Assessment = {
+      const candidateItem: Assessment = {
         ...normalizedPayload,
-        authorizedUids: [actorUid],
-        createdBy: actorUid,
+        authorizedUids: existingTarget?.authorizedUids || [actorUid],
+        createdBy: existingTarget?.createdBy || actorUid,
         updatedBy: actorUid,
       };
-      const saved = await saveWorkspaceAssessment(tempToken, nextItem);
-      setAssessments((prev) => {
-        const exists = prev.some((a) => a.id === normalizedPayload.id);
-        const updatedList = exists
-          ? prev.map((a) => (a.id === normalizedPayload.id ? saved : a))
-          : [saved, ...prev];
-        const groupSorted = updatedList
-          .filter(
-            (a) =>
-              a.period === normalizedPayload.period &&
-              a.category === normalizedPayload.category &&
-              (isCompetencyCategory(normalizedPayload.category) ||
-                a.gender === normalizedPayload.gender)
+      const mergedList = existingTarget
+        ? assessments.map((a) =>
+            a.id === normalizedPayload.id ? candidateItem : a
           )
-          .sort((a, b) => b.totalNilai - a.totalNilai);
-        const rankMap = new Map<string, number>();
-        groupSorted.forEach((item, idx) => rankMap.set(item.id, idx + 1));
-        return updatedList.map((a) =>
-          rankMap.has(a.id) ? { ...a, ranking: rankMap.get(a.id)! } : a
+        : [candidateItem, ...assessments];
+      const rankedList = recomputeAllAssessmentRankings(
+        mergedList,
+        students,
+        siteConfig
+      );
+      const savedTarget =
+        rankedList.find((a) => a.id === normalizedPayload.id) || candidateItem;
+      const itemsToPersist = rankedList.filter((item) => {
+        if (item.id === normalizedPayload.id) return true;
+        const prevItem = existingAssessmentMap.get(item.id);
+        if (!prevItem) return false;
+        const stu = studentByIdMap.get(item.studentId);
+        if (getAssessmentRankGroupKey(item, stu) !== targetGroupKey) {
+          return false;
+        }
+        return (
+          prevItem.ranking !== item.ranking ||
+          prevItem.branchRanking !== item.branchRanking ||
+          prevItem.branchId !== item.branchId ||
+          prevItem.branchName !== item.branchName
         );
       });
-      showToast('Data nilai berhasil disimpan.', 'success');
+
+      await batchWorkspaceAssessments(tempToken, itemsToPersist);
+      setAssessments(rankedList);
+      showToast(
+        `Data nilai berhasil disimpan (Cabang #${savedTarget.branchRanking ?? savedTarget.ranking} · Keseluruhan #${savedTarget.ranking}).`,
+        'success'
+      );
       return;
     }
 
@@ -1254,16 +1301,61 @@ function MainApp() {
         ])
       ).slice(0, 50);
 
+      const candidateItem: Assessment = {
+        ...normalizedPayload,
+        authorizedUids: authUids,
+        createdBy: existingTarget?.createdBy || firebaseUser.uid,
+        updatedBy: firebaseUser.uid,
+      };
+      const mergedList = existingTarget
+        ? assessments.map((a) =>
+            a.id === normalizedPayload.id ? candidateItem : a
+          )
+        : [candidateItem, ...assessments];
+      const rankedList = recomputeAllAssessmentRankings(
+        mergedList,
+        students,
+        siteConfig
+      );
+      const rankedTarget =
+        rankedList.find((a) => a.id === normalizedPayload.id) || candidateItem;
+
+      const changedPeers = rankedList.filter((item) => {
+        if (item.id === normalizedPayload.id) return false;
+        const prevItem = existingAssessmentMap.get(item.id);
+        if (!prevItem) return false;
+        const stu = studentByIdMap.get(item.studentId);
+        if (getAssessmentRankGroupKey(item, stu) !== targetGroupKey) {
+          return false;
+        }
+        return (
+          prevItem.ranking !== item.ranking ||
+          prevItem.branchRanking !== item.branchRanking ||
+          prevItem.branchId !== item.branchId ||
+          prevItem.branchName !== item.branchName
+        );
+      });
+
+      const batch = writeBatch(db);
+      const {
+        authorizedUids: _a,
+        createdBy: _c,
+        updatedBy: _u,
+        createdAt: _ca,
+        updatedAt: _ua,
+        ...targetFields
+      } = rankedTarget;
+
       if (existing.exists()) {
-        await updateDoc(ref, {
-          ...normalizedPayload,
+        batch.update(ref, {
+          ...targetFields,
           authorizedUids: authUids,
           updatedBy: firebaseUser.uid,
           updatedAt: serverTimestamp(),
         });
       } else {
-        await setDoc(ref, {
-          ...normalizedPayload,
+        batch.set(ref, {
+          ...targetFields,
           authorizedUids: authUids,
           createdBy: firebaseUser.uid,
           updatedBy: firebaseUser.uid,
@@ -1271,7 +1363,23 @@ function MainApp() {
           updatedAt: serverTimestamp(),
         });
       }
-      showToast('Data nilai berhasil disimpan.', 'success');
+
+      for (const peer of changedPeers.slice(0, 350)) {
+        batch.update(doc(db, 'assessments', peer.id), {
+          ranking: peer.ranking,
+          branchRanking: peer.branchRanking ?? peer.ranking,
+          branchId: peer.branchId || 'pusat',
+          branchName: peer.branchName || 'Sekretariat Pusat',
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      showToast(
+        `Data nilai berhasil disimpan (Cabang #${rankedTarget.branchRanking ?? rankedTarget.ranking} · Keseluruhan #${rankedTarget.ranking}).`,
+        'success'
+      );
     } catch (err) {
       handleFirestoreError(
         err,
@@ -1289,9 +1397,12 @@ function MainApp() {
   ) => {
     if (payloads.length === 0) return;
 
+    const studentByIdMap = new Map(students.map((s) => [s.id, s]));
+    const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
+
     // Sanitize all fields strictly to match firebase-blueprint.json & firestore.rules
     const sanitizedPayloads = payloads.map((p) => {
-      const studentMatch = students.find((s) => s.id === p.studentId);
+      const studentMatch = studentByIdMap.get(p.studentId);
       const resolvedBranch = resolveAssessmentBranch(p, studentMatch, siteConfig);
       return {
         ...p,
@@ -1306,56 +1417,56 @@ function MainApp() {
       };
     });
 
-    const computeRankings = (list: Assessment[]): Assessment[] => {
-      const groupKeys = new Set(
-        sanitizedPayloads.map((p) =>
-          isCompetencyCategory(p.category)
-            ? `${p.period}::${p.category}`
-            : `${p.period}::${p.category}::${p.gender}`
-        )
-      );
-
-      const rankMap = new Map<string, number>();
-      groupKeys.forEach((key) => {
-        const groupItems = list
-          .filter((a) => {
-            const k = isCompetencyCategory(a.category)
-              ? `${a.period}::${a.category}`
-              : `${a.period}::${a.category}::${a.gender}`;
-            return k === key;
-          })
-          .sort((a, b) => b.totalNilai - a.totalNilai);
-        groupItems.forEach((item, idx) => rankMap.set(item.id, idx + 1));
-      });
-
-      return list.map((a) =>
-        rankMap.has(a.id) ? { ...a, ranking: rankMap.get(a.id)! } : a
-      );
-    };
+    const affectedGroupKeys = new Set(
+      sanitizedPayloads.map((p) =>
+        getAssessmentRankGroupKey(p, studentByIdMap.get(p.studentId))
+      )
+    );
 
     if (authMode === 'temp' && tempToken) {
       const actorUid = userAccount?.uid || 'temp-staff';
       const payloadMap = new Map(
-        sanitizedPayloads.map((p) => [
-          p.id,
-          {
-            ...p,
-            authorizedUids: [actorUid],
-            createdBy: actorUid,
-            updatedBy: actorUid,
-          } as Assessment,
-        ])
+        sanitizedPayloads.map((p) => {
+          const prev = existingAssessmentMap.get(p.id);
+          return [
+            p.id,
+            {
+              ...p,
+              authorizedUids: prev?.authorizedUids || [actorUid],
+              createdBy: prev?.createdBy || actorUid,
+              updatedBy: actorUid,
+            } as Assessment,
+          ];
+        })
       );
       const merged = [
         ...assessments.filter((a) => !payloadMap.has(a.id)),
         ...Array.from(payloadMap.values()),
       ];
-      const rankedAll = computeRankings(merged);
-      const rankedToSave = rankedAll.filter((a) => payloadMap.has(a.id));
-      await batchWorkspaceAssessments(tempToken, rankedToSave);
+      const rankedAll = recomputeAllAssessmentRankings(
+        merged,
+        students,
+        siteConfig
+      );
+      const itemsToSave = rankedAll.filter((a) => {
+        if (payloadMap.has(a.id)) return true;
+        const prev = existingAssessmentMap.get(a.id);
+        if (!prev) return false;
+        const stu = studentByIdMap.get(a.studentId);
+        if (!affectedGroupKeys.has(getAssessmentRankGroupKey(a, stu))) {
+          return false;
+        }
+        return (
+          prev.ranking !== a.ranking ||
+          prev.branchRanking !== a.branchRanking ||
+          prev.branchId !== a.branchId ||
+          prev.branchName !== a.branchName
+        );
+      });
+      await batchWorkspaceAssessments(tempToken, itemsToSave);
       setAssessments(rankedAll);
       showToast(
-        `${sanitizedPayloads.length} data nilai berhasil diimpor & disimpan.`,
+        `${sanitizedPayloads.length} data nilai berhasil diimpor & disimpan (peringkat cabang & keseluruhan diperbarui).`,
         'success'
       );
       return;
@@ -1365,7 +1476,7 @@ function MainApp() {
     try {
       const payloadIds = new Set(sanitizedPayloads.map((p) => p.id));
       const previewItems: Assessment[] = sanitizedPayloads.map((p) => {
-        const studentDoc = students.find((s) => s.id === p.studentId);
+        const studentDoc = studentByIdMap.get(p.studentId);
         return {
           ...p,
           authorizedUids: Array.from(
@@ -1375,11 +1486,30 @@ function MainApp() {
           updatedBy: firebaseUser.uid,
         };
       });
-      const rankedList = computeRankings([
-        ...assessments.filter((a) => !payloadIds.has(a.id)),
-        ...previewItems,
-      ]);
+      const rankedList = recomputeAllAssessmentRankings(
+        [
+          ...assessments.filter((a) => !payloadIds.has(a.id)),
+          ...previewItems,
+        ],
+        students,
+        siteConfig
+      );
       const rankedMap = new Map(rankedList.map((a) => [a.id, a]));
+      const changedPeers = rankedList.filter((a) => {
+        if (payloadIds.has(a.id)) return false;
+        const prev = existingAssessmentMap.get(a.id);
+        if (!prev) return false;
+        const stu = studentByIdMap.get(a.studentId);
+        if (!affectedGroupKeys.has(getAssessmentRankGroupKey(a, stu))) {
+          return false;
+        }
+        return (
+          prev.ranking !== a.ranking ||
+          prev.branchRanking !== a.branchRanking ||
+          prev.branchId !== a.branchId ||
+          prev.branchName !== a.branchName
+        );
+      });
 
       // Check doc existence to strictly respect create vs update rules
       const existenceChecks = await Promise.all(
@@ -1414,6 +1544,22 @@ function MainApp() {
           }
         }
         await batch.commit();
+      }
+
+      for (let i = 0; i < changedPeers.length; i += 350) {
+        const chunk = changedPeers.slice(i, i + 350);
+        const peerBatch = writeBatch(db);
+        for (const peer of chunk) {
+          peerBatch.update(doc(db, 'assessments', peer.id), {
+            ranking: peer.ranking,
+            branchRanking: peer.branchRanking ?? peer.ranking,
+            branchId: peer.branchId || 'pusat',
+            branchName: peer.branchName || 'Sekretariat Pusat',
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await peerBatch.commit();
       }
 
       showToast(
@@ -1602,15 +1748,44 @@ function MainApp() {
           : 'Kesamaptaan TNI/POLRI'
         : getCompetencyShortLabel(targetCategory);
 
+    const generatedIds = new Set(generated.map((g) => g.id));
+    const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
+    const studentByIdMap = new Map(students.map((s) => [s.id, s]));
+    const affectedGroupKeys = new Set(
+      generated.map((g) =>
+        getAssessmentRankGroupKey(g, studentByIdMap.get(g.studentId))
+      )
+    );
+    const rankedAll = recomputeAllAssessmentRankings(
+      [...assessments.filter((a) => !generatedIds.has(a.id)), ...generated],
+      students,
+      siteConfig
+    );
+    const rankedGenerated = rankedAll.filter((a) => generatedIds.has(a.id));
+    const changedPeers = rankedAll.filter((a) => {
+      if (generatedIds.has(a.id)) return false;
+      const prev = existingAssessmentMap.get(a.id);
+      if (!prev) return false;
+      const stu = studentByIdMap.get(a.studentId);
+      if (!affectedGroupKeys.has(getAssessmentRankGroupKey(a, stu))) {
+        return false;
+      }
+      return (
+        prev.ranking !== a.ranking ||
+        prev.branchRanking !== a.branchRanking ||
+        prev.branchId !== a.branchId ||
+        prev.branchName !== a.branchName
+      );
+    });
+
     if (authMode === 'temp' && tempToken) {
-      await batchWorkspaceAssessments(tempToken, generated);
-      const generatedIds = new Set(generated.map((g) => g.id));
-      setAssessments((prev) => [
-        ...prev.filter((a) => !generatedIds.has(a.id)),
-        ...generated,
+      await batchWorkspaceAssessments(tempToken, [
+        ...rankedGenerated,
+        ...changedPeers,
       ]);
+      setAssessments(rankedAll);
       showToast(
-        `Simulasi batch ${catDisplay} Desember 2026 (${generated.length} nilai siswa) berhasil dibuat!`,
+        `Simulasi batch ${catDisplay} Desember 2026 (${rankedGenerated.length} nilai siswa) berhasil dibuat!`,
         'success'
       );
       return;
@@ -1618,16 +1793,26 @@ function MainApp() {
 
     try {
       const batch = writeBatch(db);
-      for (const item of generated) {
+      for (const item of rankedGenerated) {
         batch.set(doc(db, 'assessments', item.id), {
           ...item,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
+      for (const peer of changedPeers.slice(0, 200)) {
+        batch.update(doc(db, 'assessments', peer.id), {
+          ranking: peer.ranking,
+          branchRanking: peer.branchRanking ?? peer.ranking,
+          branchId: peer.branchId || 'pusat',
+          branchName: peer.branchName || 'Sekretariat Pusat',
+          updatedBy: actorUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
       await batch.commit();
       showToast(
-        `Simulasi batch ${catDisplay} Desember 2026 (${generated.length} nilai) disimpan ke Firestore.`,
+        `Simulasi batch ${catDisplay} Desember 2026 (${rankedGenerated.length} nilai) disimpan ke Firestore.`,
         'success'
       );
     } catch (err) {
@@ -1637,8 +1822,9 @@ function MainApp() {
 
   const handlePullRowsFromSheet = async (rows: string[][]): Promise<number> => {
     if (!firebaseUser || rows.length <= 1) return 0;
-    const batch = writeBatch(db);
-    let updatedCount = 0;
+    const studentByIdMap = new Map(students.map((s) => [s.id, s]));
+    const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
+    const pulledItems: Assessment[] = [];
 
     for (let i = 1; i < rows.length; i++) {
       const r = rows[i];
@@ -1646,7 +1832,8 @@ function MainApp() {
       const studentId = (r[1] || '').trim();
       const studentName = (r[2] || '').trim();
       if (!id || !studentId || !studentName) continue;
-      if (!students.some((s) => s.id === studentId)) continue;
+      const stu = studentByIdMap.get(studentId);
+      if (!stu) continue;
 
       const gender = r[3] === 'PUTRI' ? 'PUTRI' : 'PUTRA';
       const period = (r[4] || '2026-11').trim();
@@ -1669,20 +1856,19 @@ function MainApp() {
       const bateraiB = r[14] !== '' ? Number(r[14]) : undefined;
       const totalNilai = Number(r[15]) || 0;
       const teacherNotes = (r[16] || '').slice(0, 1500);
+      const stuBranch = resolveStudentBranch(stu, siteConfig);
 
-      const stu = students.find((s) => s.id === studentId);
       const authUids = Array.from(
-        new Set([...(stu?.authorizedUids || []), firebaseUser.uid])
+        new Set([...(stu.authorizedUids || []), firebaseUser.uid])
       ).slice(0, 50);
 
-      const existingMatch = assessments.find((a) => a.id === id);
-      const docRef = doc(db, 'assessments', id);
-
-      const payload: Record<string, unknown> = {
+      pulledItems.push({
         id,
         studentId,
         studentName,
         gender,
+        branchId: stuBranch.branchId,
+        branchName: stuBranch.branchName,
         period,
         periodLabel,
         category,
@@ -1690,38 +1876,57 @@ function MainApp() {
         totalNilai,
         published: true,
         authorizedUids: authUids,
+        createdBy: existingAssessmentMap.get(id)?.createdBy || firebaseUser.uid,
         updatedBy: firebaseUser.uid,
-        updatedAt: serverTimestamp(),
-      };
-      if (lari !== undefined && !Number.isNaN(lari)) payload.lari = lari;
-      if (pullUpOrChinning !== undefined && !Number.isNaN(pullUpOrChinning))
-        payload.pullUpOrChinning = pullUpOrChinning;
-      if (pushUp !== undefined && !Number.isNaN(pushUp)) payload.pushUp = pushUp;
-      if (sitUp !== undefined && !Number.isNaN(sitUp)) payload.sitUp = sitUp;
-      if (shuttleRun !== undefined && !Number.isNaN(shuttleRun))
-        payload.shuttleRun = shuttleRun;
-      if (bateraiA !== undefined && !Number.isNaN(bateraiA))
-        payload.bateraiA = bateraiA;
-      if (bateraiB !== undefined && !Number.isNaN(bateraiB))
-        payload.bateraiB = bateraiB;
-      if (teacherNotes) payload.teacherNotes = teacherNotes;
+        ...(lari !== undefined && !Number.isNaN(lari) ? { lari } : {}),
+        ...(pullUpOrChinning !== undefined && !Number.isNaN(pullUpOrChinning)
+          ? { pullUpOrChinning }
+          : {}),
+        ...(pushUp !== undefined && !Number.isNaN(pushUp) ? { pushUp } : {}),
+        ...(sitUp !== undefined && !Number.isNaN(sitUp) ? { sitUp } : {}),
+        ...(shuttleRun !== undefined && !Number.isNaN(shuttleRun)
+          ? { shuttleRun }
+          : {}),
+        ...(bateraiA !== undefined && !Number.isNaN(bateraiA) ? { bateraiA } : {}),
+        ...(bateraiB !== undefined && !Number.isNaN(bateraiB) ? { bateraiB } : {}),
+        ...(teacherNotes ? { teacherNotes } : {}),
+      });
+    }
 
+    if (pulledItems.length === 0) return 0;
+
+    const pulledIds = new Set(pulledItems.map((p) => p.id));
+    const rankedList = recomputeAllAssessmentRankings(
+      [...assessments.filter((a) => !pulledIds.has(a.id)), ...pulledItems],
+      students,
+      siteConfig
+    );
+    const rankedMap = new Map(rankedList.map((a) => [a.id, a]));
+    const batch = writeBatch(db);
+
+    for (const rawItem of pulledItems) {
+      const item = rankedMap.get(rawItem.id) || rawItem;
+      const existingMatch = existingAssessmentMap.get(item.id);
+      const docRef = doc(db, 'assessments', item.id);
       if (existingMatch) {
-        batch.update(docRef, payload);
+        const { createdBy: _c, createdAt: _ca, ...updateFields } = item;
+        batch.update(docRef, {
+          ...updateFields,
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
       } else {
         batch.set(docRef, {
-          ...payload,
+          ...item,
           createdBy: firebaseUser.uid,
           createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
       }
-      updatedCount++;
     }
 
-    if (updatedCount > 0) {
-      await batch.commit();
-    }
-    return updatedCount;
+    await batch.commit();
+    return pulledItems.length;
   };
 
   const handleSaveSyncConfig = async (cfg: {
@@ -3224,6 +3429,14 @@ function MainApp() {
 
   const canViewFinance = effectiveFinanceAccess !== 'none';
 
+  const hasFullAssessmentDataset =
+    userAccount?.role !== 'murid' && userAccount?.role !== 'orang_tua';
+
+  const assessmentsWithRanks = useMemo(() => {
+    if (!hasFullAssessmentDataset) return assessments;
+    return recomputeAllAssessmentRankings(assessments, students, siteConfig);
+  }, [hasFullAssessmentDataset, assessments, students, siteConfig]);
+
   useEffect(() => {
     if (
       (activeTab === 'payments' || activeTab === 'payment-table') &&
@@ -3308,7 +3521,7 @@ function MainApp() {
           primarySheetName: syncConfig.sheetName,
           students,
           piiMap,
-          assessments,
+          assessments: assessmentsWithRanks,
           payments,
           registrations,
           attendanceRecords,
@@ -3679,7 +3892,8 @@ function MainApp() {
               <OverviewDashboard
                 roleView={effectiveRoleView}
                 students={students}
-                assessments={assessments}
+                assessments={assessmentsWithRanks}
+                siteConfig={siteConfig}
                 registrations={registrations}
                 payments={payments}
                 canViewFinance={canViewFinance}
@@ -3741,7 +3955,7 @@ function MainApp() {
               <RapotView
                 roleView={effectiveRoleView}
                 students={students}
-                assessments={assessments}
+                assessments={assessmentsWithRanks}
                 siteConfig={siteConfig}
                 linkedStudentIds={effectiveLinkedIds}
                 initialStudentId={rapotFocusStudentId}
@@ -3762,7 +3976,7 @@ function MainApp() {
                 effectiveRoleView === 'pengajar') && (
                 <RecapDownloadPanel
                   students={students}
-                  assessments={assessments}
+                  assessments={assessmentsWithRanks}
                   siteConfig={siteConfig}
                   onOpenRapot={(sid) => handleNavigate('rapot', sid, 'top')}
                   onStatusToast={showToast}
@@ -3795,7 +4009,7 @@ function MainApp() {
                   mode={activeInputMode}
                   kesamaptaanScope={activeKesamaptaanScope}
                   students={students}
-                  assessments={assessments}
+                  assessments={assessmentsWithRanks}
                   siteConfig={siteConfig}
                   readOnly={effectiveRoleView === 'admin'}
                   onOpenRapot={(sid, section = 'top') =>
@@ -3819,7 +4033,7 @@ function MainApp() {
                 <SheetsSyncPanel
                   students={students}
                   piiMap={piiMap}
-                  assessments={assessments}
+                  assessments={assessmentsWithRanks}
                   payments={payments}
                   registrations={registrations}
                   attendanceRecords={attendanceRecords}
@@ -3858,6 +4072,7 @@ function MainApp() {
                 tempAccounts={tempAccounts}
                 students={students}
                 piiMap={piiMap}
+                registrations={registrations}
                 readOnly={false}
                 onCreateTempAccount={handleCreateTempAccount}
                 onCreateTempStudentPair={handleCreateTempStudentPair}

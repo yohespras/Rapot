@@ -179,7 +179,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'studentId', 'studentName', 'gender', 'period', 'periodLabel',
-          'category', 'ranking', 'lari', 'pullUpOrChinning', 'pushUp', 'sitUp',
+          'category', 'ranking', 'branchRanking', 'lari', 'pullUpOrChinning', 'pushUp', 'sitUp',
           'shuttleRun', 'bateraiA', 'bateraiB', 'totalNilai', 'twk', 'tiu', 'tkp',
           'skdTotal', 'kesehatan', 'psikotes', 'kebugaran', 'wawancara', 'prestasi',
           'finalScore', 'statusKelulusan', 'teacherNotes', 'branchId', 'branchName',
@@ -193,6 +193,7 @@ service cloud.firestore {
         data.periodLabel is string && data.periodLabel.size() >= 2 && data.periodLabel.size() <= 60 &&
         data.category in ['KESAMAPTAAN', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] &&
         data.ranking is number &&
+        (!('branchRanking' in data) || (data.branchRanking is number && data.branchRanking >= 1)) &&
         data.totalNilai is number &&
         data.published is bool &&
         isValidStringArray(data.authorizedUids, 50) &&
@@ -625,7 +626,7 @@ service cloud.firestore {
         (
           isTeamIt() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'studentName', 'gender', 'period', 'periodLabel', 'category', 'ranking',
+            'studentName', 'gender', 'period', 'periodLabel', 'category', 'ranking', 'branchRanking',
             'lari', 'pullUpOrChinning', 'pushUp', 'sitUp', 'shuttleRun',
             'bateraiA', 'bateraiB', 'totalNilai', 'twk', 'tiu', 'tkp', 'skdTotal',
             'kesehatan', 'psikotes', 'kebugaran', 'wawancara', 'prestasi',

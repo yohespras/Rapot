@@ -27,6 +27,7 @@ import {
   ExternalLink,
   CalendarClock,
   Building2,
+  MessageCircle,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap, LatLngPoint } from './BimbelLocationMap';
@@ -47,6 +48,7 @@ import {
   compressImageFile,
   RedBackgroundCheckResult,
 } from '../lib/imageUtils';
+import { buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   getBranchOptions,
   PRIMARY_BRANCH_ID,
@@ -1452,6 +1454,55 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                     </p>
                   </div>
                 </div>
+
+                {(() => {
+                  const targetWa =
+                    branches.find((b) => b.id === submittedRecord.branchId)?.whatsapp ||
+                    profile.whatsapp;
+                  const waConfirmUrl = buildWhatsAppUrl(
+                    targetWa,
+                    [
+                      `Halo Admin ${profile.name}, saya baru saja mengirim formulir pendaftaran siswa:`,
+                      `Nama: ${submittedRecord.fullName}`,
+                      `NID: ${submittedRecord.nid || '-'}`,
+                      `Cabang: ${submittedRecord.branchName || 'Sekretariat Pusat'}`,
+                      `Program: ${submittedRecord.program} (${submittedRecord.gender})`,
+                      `No. WA Siswa: ${submittedRecord.phone || '-'}`,
+                      `No. WA Orang Tua: ${submittedRecord.parentPhone || '-'}`,
+                      'Mohon konfirmasi untuk penerbitan username dan password portal. Terima kasih.',
+                    ].join('\n')
+                  );
+                  return (
+                    <div className="p-4 rounded-xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <MessageCircle className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                        <div className="text-xs text-teal-900 dark:text-teal-100 leading-relaxed">
+                          <p className="font-semibold">
+                            Pengiriman Username &amp; Password via WhatsApp
+                          </p>
+                          <p className="text-teal-800 dark:text-teal-200 mt-0.5">
+                            Untuk username dan password login portal akan dikirim melalui nomor WhatsApp yang terdaftar (
+                            <span className="font-mono font-semibold">
+                              {submittedRecord.phone || submittedRecord.parentPhone || 'nomor aktif Anda'}
+                            </span>
+                            ) setelah data diverifikasi oleh Admin / Team IT.
+                          </p>
+                        </div>
+                      </div>
+                      {waConfirmUrl && (
+                        <a
+                          href={waConfirmUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Konfirmasi ke WhatsApp</span>
+                        </a>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -1761,6 +1812,13 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                     />
                   </div>
                 )}
+
+                <div className="sm:col-span-2 flex items-start gap-2 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-800/80 px-3.5 py-2.5 text-xs text-teal-900 dark:text-teal-200">
+                  <MessageCircle className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                  <span>
+                    Pastikan nomor WhatsApp aktif — untuk <strong>username dan password</strong> login portal siswa/orang tua akan dikirim melalui nomor WhatsApp tersebut.
+                  </span>
+                </div>
               </div>
 
               {/* Data Keluarga */}

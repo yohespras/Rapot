@@ -3,8 +3,6 @@ import {
   ResponsiveContainer,
   LineChart,
   Line,
-  BarChart,
-  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -53,6 +51,7 @@ import {
   resolveAssessmentBranch,
   resolveStudentBranch,
 } from '../lib/branches';
+import { computeAssessmentRankLookup } from '../lib/rankings';
 import {
   createEvaluationGoogleDoc,
   uploadPdfToDrive,
@@ -150,6 +149,11 @@ export const RapotView: React.FC<RapotViewProps> = ({
     return map;
   }, [accessibleStudents]);
 
+  const rankLookup = useMemo(() => {
+    if (isLearnerSide) return null;
+    return computeAssessmentRankLookup(assessments, students, siteConfig);
+  }, [isLearnerSide, assessments, students, siteConfig]);
+
   const accessibleAssessments = useMemo(
     () =>
       assessments.filter((a) => {
@@ -174,6 +178,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
     initialStudentId || accessibleStudents[0]?.id || ''
   );
   const [preferredPeriod, setPreferredPeriod] = useState<string>('');
+  const [chartViewMode, setChartViewMode] = useState<'compare' | 'monthly'>('compare');
   const [localScrollTarget, setLocalScrollTarget] = useState<
     'top' | 'grafik' | null
   >(null);
@@ -329,9 +334,33 @@ export const RapotView: React.FC<RapotViewProps> = ({
     [studentAssessments, selectedPeriod]
   );
 
+  const studentPeriodMeta = useMemo(() => {
+    const yearsMap = new Map<string, Assessment[]>();
+    studentAssessments.forEach((a) => {
+      const { year } = parseAssessmentDateMeta(a.period, a.periodLabel);
+      const list = yearsMap.get(year) || [];
+      list.push(a);
+      yearsMap.set(year, list);
+    });
+    const yearOptions = Array.from(yearsMap.keys()).sort((a, b) =>
+      b.localeCompare(a)
+    );
+    const activeYear = currentAssessment
+      ? parseAssessmentDateMeta(
+          currentAssessment.period,
+          currentAssessment.periodLabel
+        ).year
+      : yearOptions[0] || '';
+    const assessmentsInActiveYear = (yearsMap.get(activeYear) || []).sort(
+      (a, b) => a.period.localeCompare(b.period)
+    );
+    return { yearOptions, yearsMap, activeYear, assessmentsInActiveYear };
+  }, [studentAssessments, currentAssessment]);
+
   const directoryMeta = useMemo(() => {
-    const monthsMap = new Map<string, string>();
-    const yearsSet = new Set<string>();
+    const monthsMap = new Map<string, { label: string; count: number }>();
+    const monthsInYearMap = new Map<string, { label: string; count: number }>();
+    const yearsCountMap = new Map<string, number>();
 
     const enriched = accessibleAssessments.map((a) => {
       const stu = studentById.get(a.studentId);
@@ -339,8 +368,19 @@ export const RapotView: React.FC<RapotViewProps> = ({
         a.period,
         a.periodLabel
       );
-      monthsMap.set(monthCode, monthLabel);
-      yearsSet.add(year);
+      const prevAll = monthsMap.get(monthCode);
+      monthsMap.set(monthCode, {
+        label: monthLabel,
+        count: (prevAll?.count || 0) + 1,
+      });
+      if (dirYear === 'ALL' || year === dirYear) {
+        const prevY = monthsInYearMap.get(monthCode);
+        monthsInYearMap.set(monthCode, {
+          label: monthLabel,
+          count: (prevY?.count || 0) + 1,
+        });
+      }
+      yearsCountMap.set(year, (yearsCountMap.get(year) || 0) + 1);
       return {
         assessment: a,
         student: stu,
@@ -350,14 +390,16 @@ export const RapotView: React.FC<RapotViewProps> = ({
       };
     });
 
-    const monthOptions = Array.from(monthsMap.entries())
-      .map(([code, label]) => ({ code, label }))
+    const monthOptions = Array.from(monthsInYearMap.entries())
+      .map(([code, info]) => ({ code, label: info.label, count: info.count }))
       .sort((a, b) => a.code.localeCompare(b.code));
 
-    const yearOptions = Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
+    const yearOptions = Array.from(yearsCountMap.entries())
+      .map(([year, count]) => ({ year, count }))
+      .sort((a, b) => b.year.localeCompare(a.year));
 
     return { enriched, monthOptions, yearOptions };
-  }, [accessibleAssessments, studentById]);
+  }, [accessibleAssessments, studentById, dirYear]);
 
   const filteredDirectoryRows = useMemo(() => {
     const q = dirSearch.trim().toLowerCase();
@@ -406,6 +448,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
         if (pCmp !== 0) return pCmp;
         const catCmp = a.assessment.category.localeCompare(b.assessment.category);
         if (catCmp !== 0) return catCmp;
+        if (dirBranch !== 'ALL') {
+          const bDiff =
+            (a.assessment.branchRanking ?? a.assessment.ranking) -
+            (b.assessment.branchRanking ?? b.assessment.ranking);
+          if (bDiff !== 0) return bDiff;
+        }
         return a.assessment.ranking - b.assessment.ranking;
       });
   }, [
@@ -448,42 +496,100 @@ export const RapotView: React.FC<RapotViewProps> = ({
     void sha256Hex(raw).then((h) => setDigestCode(h.slice(0, 16).toUpperCase()));
   }, [selectedStudent, studentAssessments]);
 
-  const kesamaptaanSeries = useMemo(
-    () =>
-      studentAssessments
-        .filter((a) => a.category === 'KESAMAPTAAN')
-        .slice(-3)
-        .map((a) => ({
-          periode: a.periodLabel,
-          'Total Nilai': Number(a.totalNilai.toFixed(2)),
-          'Baterai A (Lari)': a.bateraiA ?? 0,
-          'Baterai B': a.bateraiB ?? 0,
-        })),
-    [studentAssessments]
-  );
+  const sameCategoryUpToSelected = useMemo(() => {
+    if (!currentAssessment) return studentAssessments;
+    const isComp = isCompetencyCategory(currentAssessment.category);
+    return studentAssessments.filter((a) => {
+      const sameGroup = isComp
+        ? isCompetencyCategory(a.category)
+        : a.category === 'KESAMAPTAAN';
+      return sameGroup && a.period <= currentAssessment.period;
+    });
+  }, [studentAssessments, currentAssessment]);
 
-  const competencySeries = useMemo(
-    () =>
-      studentAssessments
-        .filter((a) => isCompetencyCategory(a.category))
-        .slice(-3)
-        .map((a) => ({
-          periode: a.periodLabel,
-          'Hasil Akhir': Number((a.finalScore ?? a.totalNilai).toFixed(3)),
-        })),
-    [studentAssessments]
-  );
+  const prevCategoryAssessment = useMemo(() => {
+    if (sameCategoryUpToSelected.length < 2) return undefined;
+    return sameCategoryUpToSelected[sameCategoryUpToSelected.length - 2];
+  }, [sameCategoryUpToSelected]);
+
+  const kesamaptaanSeries = useMemo(() => {
+    if (currentAssessment && isCompetencyCategory(currentAssessment.category)) {
+      return [];
+    }
+    const list =
+      chartViewMode === 'monthly' && currentAssessment
+        ? [currentAssessment]
+        : sameCategoryUpToSelected
+            .filter((a) => a.category === 'KESAMAPTAAN')
+            .slice(-3);
+    return list.map((a) => ({
+      periode: a.periodLabel,
+      'Total Nilai': Number(a.totalNilai.toFixed(2)),
+      'Baterai A (Lari)': a.bateraiA ?? 0,
+      'Baterai B': a.bateraiB ?? 0,
+    }));
+  }, [currentAssessment, chartViewMode, sameCategoryUpToSelected]);
+
+  const competencySeries = useMemo(() => {
+    if (!currentAssessment || !isCompetencyCategory(currentAssessment.category)) {
+      return [];
+    }
+    const list =
+      chartViewMode === 'monthly'
+        ? [currentAssessment]
+        : sameCategoryUpToSelected
+            .filter((a) => isCompetencyCategory(a.category))
+            .slice(-3);
+    return list.map((a) => ({
+      periode: a.periodLabel,
+      'Hasil Akhir': Number((a.finalScore ?? a.totalNilai).toFixed(3)),
+    }));
+  }, [currentAssessment, chartViewMode, sameCategoryUpToSelected]);
+
+  const monthlySingleBars = useMemo(() => {
+    if (!currentAssessment) return [];
+    if (isCompetencyCategory(currentAssessment.category)) {
+      return [
+        {
+          item: 'Hasil Akhir',
+          nilai: Number(
+            (currentAssessment.finalScore ?? currentAssessment.totalNilai).toFixed(3)
+          ),
+        },
+      ];
+    }
+    return [
+      { item: 'Baterai A (Lari)', nilai: Number((currentAssessment.bateraiA ?? 0).toFixed(2)) },
+      { item: 'Baterai B', nilai: Number((currentAssessment.bateraiB ?? 0).toFixed(2)) },
+      { item: 'Total Nilai', nilai: Number(currentAssessment.totalNilai.toFixed(2)) },
+    ];
+  }, [currentAssessment]);
 
   const recentCategoryAssessments = useMemo(() => {
-    const activeCategory = currentAssessment?.category;
-    const filtered = activeCategory
-      ? studentAssessments.filter((a) => a.category === activeCategory)
-      : studentAssessments;
-    return filtered.slice(-3);
-  }, [studentAssessments, currentAssessment?.category]);
+    if (chartViewMode === 'monthly' && currentAssessment) {
+      return [currentAssessment];
+    }
+    return sameCategoryUpToSelected.slice(-3);
+  }, [chartViewMode, currentAssessment, sameCategoryUpToSelected]);
+
+  const scoreDeltaVsPrev = useMemo(() => {
+    if (!currentAssessment || !prevCategoryAssessment) return null;
+    const currScore = isCompetencyCategory(currentAssessment.category)
+      ? currentAssessment.finalScore ?? currentAssessment.totalNilai
+      : currentAssessment.totalNilai;
+    const prevScore = isCompetencyCategory(prevCategoryAssessment.category)
+      ? prevCategoryAssessment.finalScore ?? prevCategoryAssessment.totalNilai
+      : prevCategoryAssessment.totalNilai;
+    return {
+      diff: Number((currScore - prevScore).toFixed(2)),
+      prevLabel: prevCategoryAssessment.periodLabel,
+    };
+  }, [currentAssessment, prevCategoryAssessment]);
 
   const componentBars = useMemo(() => {
     if (!currentAssessment) return [];
+    const comparePrev =
+      chartViewMode === 'compare' ? prevCategoryAssessment : undefined;
     if (isCompetencyCategory(currentAssessment.category)) {
       if (isLearnerSide) {
         return [
@@ -492,28 +598,32 @@ export const RapotView: React.FC<RapotViewProps> = ({
             nilai: Number(
               (currentAssessment.finalScore ?? currentAssessment.totalNilai).toFixed(3)
             ),
+            sebelumnya: comparePrev
+              ? Number((comparePrev.finalScore ?? comparePrev.totalNilai).toFixed(3))
+              : undefined,
           },
         ];
       }
       return [
-        { komponen: 'TWK', nilai: currentAssessment.twk ?? 0 },
-        { komponen: 'TIU', nilai: currentAssessment.tiu ?? 0 },
-        { komponen: 'TKP', nilai: currentAssessment.tkp ?? 0 },
-        { komponen: 'Kebugaran', nilai: currentAssessment.kebugaran ?? 0 },
-        { komponen: 'Wawancara', nilai: currentAssessment.wawancara ?? 0 },
+        { komponen: 'TWK', nilai: currentAssessment.twk ?? 0, sebelumnya: comparePrev ? comparePrev.twk ?? 0 : undefined },
+        { komponen: 'TIU', nilai: currentAssessment.tiu ?? 0, sebelumnya: comparePrev ? comparePrev.tiu ?? 0 : undefined },
+        { komponen: 'TKP', nilai: currentAssessment.tkp ?? 0, sebelumnya: comparePrev ? comparePrev.tkp ?? 0 : undefined },
+        { komponen: 'Kebugaran', nilai: currentAssessment.kebugaran ?? 0, sebelumnya: comparePrev ? comparePrev.kebugaran ?? 0 : undefined },
+        { komponen: 'Wawancara', nilai: currentAssessment.wawancara ?? 0, sebelumnya: comparePrev ? comparePrev.wawancara ?? 0 : undefined },
       ];
     }
     return [
-      { komponen: 'Lari', nilai: currentAssessment.lari ?? 0 },
+      { komponen: 'Lari', nilai: currentAssessment.lari ?? 0, sebelumnya: comparePrev ? comparePrev.lari ?? 0 : undefined },
       {
         komponen: selectedStudent?.gender === 'PUTRI' ? 'Chinning' : 'Pull Up',
         nilai: currentAssessment.pullUpOrChinning ?? 0,
+        sebelumnya: comparePrev ? comparePrev.pullUpOrChinning ?? 0 : undefined,
       },
-      { komponen: 'Push Up', nilai: currentAssessment.pushUp ?? 0 },
-      { komponen: 'Sit Up', nilai: currentAssessment.sitUp ?? 0 },
-      { komponen: 'Shuttle Run', nilai: currentAssessment.shuttleRun ?? 0 },
+      { komponen: 'Push Up', nilai: currentAssessment.pushUp ?? 0, sebelumnya: comparePrev ? comparePrev.pushUp ?? 0 : undefined },
+      { komponen: 'Sit Up', nilai: currentAssessment.sitUp ?? 0, sebelumnya: comparePrev ? comparePrev.sitUp ?? 0 : undefined },
+      { komponen: 'Shuttle Run', nilai: currentAssessment.shuttleRun ?? 0, sebelumnya: comparePrev ? comparePrev.shuttleRun ?? 0 : undefined },
     ];
-  }, [currentAssessment, selectedStudent?.gender, isLearnerSide]);
+  }, [currentAssessment, prevCategoryAssessment, chartViewMode, selectedStudent?.gender, isLearnerSide]);
 
   const handleDownloadPdf = async (
     scope: ReportExportScope,
@@ -609,7 +719,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
             'LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA',
             `Laporan Evaluasi Peserta Didik — ${currentAssessment.periodLabel}`,
             `Nama: ${selectedStudent.name} | NIS: ${selectedStudent.nis} | Program: ${selectedStudent.program}`,
-            `Peringkat: #${currentAssessment.ranking} | Total Nilai: ${currentAssessment.totalNilai}`,
+            `Peringkat Cabang: #${currentAssessment.branchRanking ?? currentAssessment.ranking} | Peringkat Keseluruhan: #${currentAssessment.ranking} | Total Nilai: ${currentAssessment.totalNilai}`,
             `Catatan Pembina: ${noteDraft || currentAssessment.teacherNotes || '-'}`,
             `ID Verifikasi SHA-256: ${digestCode}`,
           ];
@@ -995,6 +1105,28 @@ export const RapotView: React.FC<RapotViewProps> = ({
             </div>
 
             <div>
+              <label htmlFor="dir-year" className="sr-only">
+                Filter Tahun
+              </label>
+              <select
+                id="dir-year"
+                value={dirYear}
+                onChange={(e) => {
+                  setDirYear(e.target.value);
+                  setDirMonth('ALL');
+                }}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+              >
+                <option value="ALL">Semua Tahun</option>
+                {directoryMeta.yearOptions.map((y) => (
+                  <option key={y.year} value={y.year}>
+                    Tahun: {y.year} ({y.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
               <label htmlFor="dir-month" className="sr-only">
                 Filter Bulan
               </label>
@@ -1007,26 +1139,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 <option value="ALL">Semua Bulan</option>
                 {directoryMeta.monthOptions.map((m) => (
                   <option key={m.code} value={m.code}>
-                    Bulan: {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="dir-year" className="sr-only">
-                Filter Tahun
-              </label>
-              <select
-                id="dir-year"
-                value={dirYear}
-                onChange={(e) => setDirYear(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
-              >
-                <option value="ALL">Semua Tahun</option>
-                {directoryMeta.yearOptions.map((y) => (
-                  <option key={y} value={y}>
-                    Tahun: {y}
+                    Bulan: {m.label} ({m.count})
                   </option>
                 ))}
               </select>
@@ -1070,6 +1183,82 @@ export const RapotView: React.FC<RapotViewProps> = ({
               ))}
             </div>
           </div>
+
+          {/* Quick-Select Tahun & Bulan Nilai yang Sudah Diinput */}
+          {(directoryMeta.yearOptions.length > 0 ||
+            directoryMeta.monthOptions.length > 0) && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Tahun Terinput:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDirYear('ALL');
+                    setDirMonth('ALL');
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    dirYear === 'ALL'
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  Semua
+                </button>
+                {directoryMeta.yearOptions.map((y) => (
+                  <button
+                    key={y.year}
+                    type="button"
+                    onClick={() => {
+                      setDirYear(y.year);
+                      setDirMonth('ALL');
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                      dirYear === y.year
+                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {y.year} ({y.count})
+                  </button>
+                ))}
+              </div>
+
+              {directoryMeta.monthOptions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-0.5">
+                    Bulan Terinput:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDirMonth('ALL')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                      dirMonth === 'ALL'
+                        ? 'bg-teal-700 border-teal-700 text-white'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Semua Bulan
+                  </button>
+                  {directoryMeta.monthOptions.map((m) => (
+                    <button
+                      key={m.code}
+                      type="button"
+                      onClick={() => setDirMonth(m.code)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                        dirMonth === m.code
+                          ? 'bg-teal-700 border-teal-700 text-white'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {m.label} ({m.count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
             <span>
@@ -1145,7 +1334,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                           <th className="py-3.5 px-3">Peserta Didik</th>
                           <th className="py-3.5 px-3">Bulan &amp; Tahun</th>
                           <th className="py-3.5 px-3">Kategori</th>
-                          <th className="py-3.5 px-3 text-right">Rank</th>
+                          <th className="py-3.5 px-3 text-right">Peringkat</th>
                           <th className="py-3.5 px-3 text-right">Total Nilai</th>
                           <th className="py-3.5 px-3">Status / Ringkasan</th>
                           <th className="py-3.5 pl-3 pr-5 text-right">
@@ -1215,8 +1404,26 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                     )}
                                   </span>
                                 </td>
-                                <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                  #{item.ranking}
+                                <td className="py-3.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {(() => {
+                                    const rStats = rankLookup?.get(item.id);
+                                    const cRank =
+                                      item.branchRanking ??
+                                      rStats?.branchRank ??
+                                      item.ranking;
+                                    return (
+                                      <>
+                                        <div className="text-xs font-bold text-[#0F4C81] dark:text-sky-400">
+                                          Cabang #{cRank}
+                                          {rStats ? ` / ${rStats.branchTotal}` : ''}
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                          Semua #{item.ranking}
+                                          {rStats ? ` / ${rStats.overallTotal}` : ''}
+                                        </div>
+                                      </>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-3.5 px-3 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
                                   {item.totalNilai
@@ -1276,10 +1483,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                         )
                                       }
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#0F4C81] hover:bg-[#0c3d68] rounded-lg transition-colors whitespace-nowrap"
-                                      title={`Unduh PDF ${item.periodLabel}`}
+                                      title={`Unduh PDF A4 ${item.periodLabel}`}
                                     >
                                       <Download className="w-3.5 h-3.5" />
-                                      <span>PDF</span>
+                                      <span>PDF A4</span>
                                     </button>
                                   </div>
                                 </td>
@@ -1368,39 +1575,99 @@ export const RapotView: React.FC<RapotViewProps> = ({
             </div>
 
             {studentAssessments.length > 0 && (
-              <div className="min-w-0">
-                <label
-                  htmlFor="rapot-period-select"
-                  className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1"
-                >
-                  Periode Laporan
-                </label>
-                <select
-                  id="rapot-period-select"
-                  value={currentAssessment?.period || ''}
-                  onChange={(e) => {
-                    setPreferredPeriod('');
-                    setSelectedPeriod(e.target.value);
-                  }}
-                  className="w-full px-3 py-2 text-sm font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
-                >
-                  {studentAssessments.map((a) => (
-                    <option key={a.id} value={a.period}>
-                      {a.periodLabel}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="rapot-year-select"
+                    className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1"
+                  >
+                    Tahun Terinput
+                  </label>
+                  <select
+                    id="rapot-year-select"
+                    value={studentPeriodMeta.activeYear}
+                    onChange={(e) => {
+                      const nextList = studentPeriodMeta.yearsMap.get(
+                        e.target.value
+                      );
+                      if (nextList && nextList.length > 0) {
+                        setPreferredPeriod('');
+                        setSelectedPeriod(nextList[nextList.length - 1].period);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  >
+                    {studentPeriodMeta.yearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        Tahun {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="min-w-0">
+                  <label
+                    htmlFor="rapot-period-select"
+                    className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1"
+                  >
+                    Bulan Terinput
+                  </label>
+                  <select
+                    id="rapot-period-select"
+                    value={currentAssessment?.period || ''}
+                    onChange={(e) => {
+                      setPreferredPeriod('');
+                      setSelectedPeriod(e.target.value);
+                    }}
+                    className="w-full px-3 py-2 text-sm font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  >
+                    {studentPeriodMeta.assessmentsInActiveYear.map((a) => (
+                      <option key={a.id} value={a.period}>
+                        {a.periodLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Row 2: Monthly (with Month Picker) & 3-Month PDF Export + Workspace Actions */}
+        {/* Inputted Months Quick Bar for Selected Student & Year */}
+        {studentPeriodMeta.assessmentsInActiveYear.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Bulan Tersedia ({studentPeriodMeta.activeYear}):
+            </span>
+            {studentPeriodMeta.assessmentsInActiveYear.map((a) => {
+              const meta = parseAssessmentDateMeta(a.period, a.periodLabel);
+              const active = a.period === currentAssessment?.period;
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => {
+                    setPreferredPeriod('');
+                    setSelectedPeriod(a.period);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {meta.monthLabel}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Row 2: Monthly (with Month Picker) & 3-Month PDF A4 Export + Workspace Actions */}
         <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2.5">
           {studentAssessments.length > 0 && (
             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 overflow-hidden shrink-0">
               <label htmlFor="rapot-pdf-month-select" className="sr-only">
-                Pilih bulan PDF
+                Pilih bulan PDF A4
               </label>
               <select
                 id="rapot-pdf-month-select"
@@ -1410,7 +1677,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                   setSelectedPeriod(e.target.value);
                 }}
                 className="px-2.5 py-2 text-xs sm:text-sm font-medium bg-transparent text-slate-800 dark:text-slate-100 focus:outline-none"
-                title="Pilih bulan laporan untuk unduh PDF"
+                title="Pilih bulan laporan untuk unduh PDF ukuran A4"
               >
                 {studentAssessments.map((a) => (
                   <option
@@ -1428,7 +1695,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0F4C81] text-white text-xs sm:text-sm font-medium hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" />
-                <span>PDF Per Bulan</span>
+                <span>PDF Per Bulan (A4)</span>
               </button>
             </div>
           )}
@@ -1439,7 +1706,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
             className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-700 text-white text-xs sm:text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
           >
             <FileStack className="w-4 h-4" />
-            <span>PDF 3 Bulan Terakhir</span>
+            <span>PDF 3 Bulan (A4)</span>
           </button>
 
           {canEditNotes && (
@@ -1581,7 +1848,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
         {/* Highlight Summary Metrics */}
         {currentAssessment ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-5">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-4 pt-5">
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Periode Terpilih
@@ -1592,11 +1859,58 @@ export const RapotView: React.FC<RapotViewProps> = ({
             </div>
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Peringkat
+                Peringkat Cabang
               </p>
-              <p className="text-lg font-bold font-mono tabular-nums text-[#0F4C81] dark:text-sky-400 mt-0.5">
-                #{currentAssessment.ranking}
+              {(() => {
+                const cStats = rankLookup?.get(currentAssessment.id);
+                const bRank =
+                  currentAssessment.branchRanking ??
+                  cStats?.branchRank ??
+                  currentAssessment.ranking;
+                const branchLabel = resolveAssessmentBranch(
+                  currentAssessment,
+                  selectedStudent,
+                  siteConfig
+                ).branchName;
+                return (
+                  <>
+                    <p className="text-lg font-bold font-mono tabular-nums text-[#0F4C81] dark:text-sky-400 mt-0.5">
+                      #{bRank}
+                      {cStats ? (
+                        <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1">
+                          / {cStats.branchTotal}
+                        </span>
+                      ) : null}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {branchLabel}
+                    </p>
+                  </>
+                );
+              })()}
+            </div>
+            <div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Peringkat Keseluruhan
               </p>
+              {(() => {
+                const cStats = rankLookup?.get(currentAssessment.id);
+                return (
+                  <>
+                    <p className="text-lg font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400 mt-0.5">
+                      #{currentAssessment.ranking}
+                      {cStats ? (
+                        <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1">
+                          / {cStats.overallTotal}
+                        </span>
+                      ) : null}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Semua Cabang
+                    </p>
+                  </>
+                );
+              })()}
             </div>
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1630,152 +1944,252 @@ export const RapotView: React.FC<RapotViewProps> = ({
         )}
       </div>
 
-      {/* Charts Grid */}
+      {/* Chart Display Mode Bar */}
       <div
         id="rapot-charts-section"
-        className="grid grid-cols-1 xl:grid-cols-2 gap-6 scroll-mt-4"
+        className="scroll-mt-4 space-y-4"
       >
-        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
-          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-1">
-            {kesamaptaanSeries.length > 0
-              ? 'Grafik Progres Nilai Lintas Periode'
-              : `Grafik Progres Hasil Akhir ${
-                  currentAssessment
-                    ? getCompetencyShortLabel(currentAssessment.category)
-                    : 'Seleksi'
-                }`}
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
-            {kesamaptaanSeries.length > 0
-              ? 'Tren peningkatan Baterai A (Lari), Baterai B, dan Total Nilai'
-              : `Capaian Total Nilai Akhir ${
-                  currentAssessment
-                    ? getCategoryDisplayName(currentAssessment.category)
-                    : 'Seleksi'
-                }`}
-          </p>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Mode Tampilan Grafik:
+            </span>
+            <button
+              type="button"
+              onClick={() => setChartViewMode('compare')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                chartViewMode === 'compare'
+                  ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              Sesuaikan Bulan Sebelumnya
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartViewMode('monthly')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                chartViewMode === 'monthly'
+                  ? 'bg-teal-700 border-teal-700 text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              Tampilkan Per Bulan ({currentAssessment?.periodLabel || '-'})
+            </button>
+          </div>
 
-          {kesamaptaanSeries.length > 0 ? (
+          {scoreDeltaVsPrev && (
+            <span
+              className={`text-xs font-semibold px-2.5 py-1 rounded-md border ${
+                scoreDeltaVsPrev.diff > 0
+                  ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                  : scoreDeltaVsPrev.diff < 0
+                  ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              vs {scoreDeltaVsPrev.prevLabel}:{' '}
+              {scoreDeltaVsPrev.diff > 0 ? `+${scoreDeltaVsPrev.diff}` : scoreDeltaVsPrev.diff} poin
+            </span>
+          )}
+        </div>
+
+        {/* Charts Grid */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-1">
+              {chartViewMode === 'monthly'
+                ? `Grafik Ringkasan Nilai (${currentAssessment?.periodLabel || '-'})`
+                : kesamaptaanSeries.length > 0
+                ? 'Grafik Progres Nilai vs Bulan Sebelumnya'
+                : `Grafik Progres Hasil Akhir ${
+                    currentAssessment
+                      ? getCompetencyShortLabel(currentAssessment.category)
+                      : 'Seleksi'
+                  }`}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
+              {chartViewMode === 'monthly'
+                ? `Ringkasan capaian khusus periode ${currentAssessment?.periodLabel || '-'}`
+                : kesamaptaanSeries.length > 0
+                ? `Menampilkan tren dari bulan sebelumnya hingga ${currentAssessment?.periodLabel || '-'}`
+                : `Capaian Total Nilai Akhir ${
+                    currentAssessment
+                      ? getCategoryDisplayName(currentAssessment.category)
+                      : 'Seleksi'
+                  } hingga ${currentAssessment?.periodLabel || '-'}`}
+            </p>
+
+            {chartViewMode === 'monthly' && currentAssessment ? (
+              <div className="h-60 sm:h-64 w-full min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={monthlySingleBars}
+                    margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      dataKey="item"
+                      minTickGap={8}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line
+                      type="monotone"
+                      dataKey="nilai"
+                      name={currentAssessment.periodLabel}
+                      stroke="#0d9488"
+                      strokeWidth={2.5}
+                      dot={{ r: 4 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            ) : kesamaptaanSeries.length > 0 ? (
+              <div className="h-60 sm:h-64 w-full min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={kesamaptaanSeries}
+                    margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      dataKey="periode"
+                      minTickGap={12}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line
+                      type="monotone"
+                      dataKey="Total Nilai"
+                      stroke="#0ea5e9"
+                      strokeWidth={2.5}
+                      dot={{ r: 4 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="Baterai A (Lari)"
+                      stroke="#f59e0b"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="Baterai B"
+                      stroke="#14b8a6"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            ) : competencySeries.length > 0 ? (
+              <div className="h-60 sm:h-64 w-full min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={competencySeries}
+                    margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      dataKey="periode"
+                      minTickGap={12}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line
+                      type="monotone"
+                      dataKey="Hasil Akhir"
+                      stroke="#14b8a6"
+                      strokeWidth={2.5}
+                      dot={{ r: 4 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="h-60 sm:h-64 flex items-center justify-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 rounded-lg border border-slate-100 dark:border-slate-800 px-4 text-center">
+                Belum ada data evaluasi untuk periode ini.
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-1">
+              {isLearnerSide &&
+              currentAssessment &&
+              isCompetencyCategory(currentAssessment.category)
+                ? `Grafik Hasil Akhir ${getCompetencyShortLabel(
+                    currentAssessment.category
+                  )} (${currentAssessment.periodLabel})`
+                : chartViewMode === 'compare' && prevCategoryAssessment
+                ? `Perbandingan Komponen (${currentAssessment?.periodLabel} vs ${prevCategoryAssessment.periodLabel})`
+                : `Grafik Komponen Nilai (${currentAssessment?.periodLabel || '-'})`}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
+              {isLearnerSide &&
+              currentAssessment &&
+              isCompetencyCategory(currentAssessment.category)
+                ? `Hasil akhir evaluasi ${getCompetencyShortLabel(
+                    currentAssessment.category
+                  )} (rincian komponen internal khusus Admin & Pelatih)`
+                : chartViewMode === 'compare' && prevCategoryAssessment
+                ? `Membandingkan setiap item ujian dengan periode sebelumnya (${prevCategoryAssessment.periodLabel})`
+                : 'Rincian skor per item ujian khusus periode terpilih'}
+            </p>
+
             <div className="h-60 sm:h-64 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
-                  data={kesamaptaanSeries}
+                  data={componentBars}
                   margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
                   <XAxis
-                    dataKey="periode"
-                    minTickGap={12}
+                    dataKey="komponen"
+                    minTickGap={8}
                     tick={{ fill: tickFill, fontSize: 11 }}
                   />
-                  <YAxis
-                    domain={[0, 100]}
-                    tick={{ fill: tickFill, fontSize: 11 }}
-                  />
+                  <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  {chartViewMode === 'compare' && prevCategoryAssessment && (
+                    <Line
+                      type="monotone"
+                      dataKey="sebelumnya"
+                      name={prevCategoryAssessment.periodLabel}
+                      stroke="#94a3b8"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      dot={{ r: 3.5 }}
+                    />
+                  )}
                   <Line
                     type="monotone"
-                    dataKey="Total Nilai"
+                    dataKey="nilai"
+                    name={currentAssessment?.periodLabel || 'Skor Capaian'}
                     stroke="#0ea5e9"
                     strokeWidth={2.5}
                     dot={{ r: 4 }}
                   />
-                  <Line
-                    type="monotone"
-                    dataKey="Baterai A (Lari)"
-                    stroke="#f59e0b"
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="Baterai B"
-                    stroke="#14b8a6"
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                  />
                 </LineChart>
               </ResponsiveContainer>
             </div>
-          ) : competencySeries.length > 0 ? (
-            <div className="h-60 sm:h-64 w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart
-                  data={competencySeries}
-                  margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
-                  <XAxis
-                    dataKey="periode"
-                    minTickGap={12}
-                    tick={{ fill: tickFill, fontSize: 11 }}
-                  />
-                  <YAxis
-                    domain={[0, 100]}
-                    tick={{ fill: tickFill, fontSize: 11 }}
-                  />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Line
-                    type="monotone"
-                    dataKey="Hasil Akhir"
-                    stroke="#14b8a6"
-                    strokeWidth={2.5}
-                    dot={{ r: 4 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          ) : (
-            <div className="h-60 sm:h-64 flex items-center justify-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 rounded-lg border border-slate-100 dark:border-slate-800 px-4 text-center">
-              Belum ada data evaluasi untuk periode ini.
-            </div>
-          )}
-        </div>
-
-        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
-          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-1">
-            {isLearnerSide &&
-            currentAssessment &&
-            isCompetencyCategory(currentAssessment.category)
-              ? `Grafik Hasil Akhir ${getCompetencyShortLabel(
-                  currentAssessment.category
-                )} (${currentAssessment.periodLabel})`
-              : `Grafik Komponen Nilai (${currentAssessment?.periodLabel || '-'})`}
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
-            {isLearnerSide &&
-            currentAssessment &&
-            isCompetencyCategory(currentAssessment.category)
-              ? `Hasil akhir evaluasi ${getCompetencyShortLabel(
-                  currentAssessment.category
-                )} (rincian komponen internal khusus Admin & Pelatih)`
-              : 'Rincian skor per item ujian pada periode terpilih'}
-          </p>
-
-          <div className="h-60 sm:h-64 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={componentBars}
-                margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
-                <XAxis
-                  dataKey="komponen"
-                  minTickGap={8}
-                  tick={{ fill: tickFill, fontSize: 11 }}
-                />
-                <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Bar
-                  dataKey="nilai"
-                  name="Skor Capaian"
-                  fill="#0ea5e9"
-                  radius={[6, 6, 0, 0]}
-                />
-              </BarChart>
-            </ResponsiveContainer>
           </div>
         </div>
       </div>
@@ -1790,19 +2204,21 @@ export const RapotView: React.FC<RapotViewProps> = ({
             <BintangCendekiaLogo size="lg" className="w-44 h-44" />
           </div>
           <h3 className="relative z-10 text-base font-semibold text-slate-900 dark:text-slate-100 mb-4">
-            {isLearnerSide &&
-            currentAssessment &&
-            isCompetencyCategory(currentAssessment.category)
+            {chartViewMode === 'monthly'
+              ? `Riwayat Penilaian (${currentAssessment?.periodLabel || '-'})`
+              : isLearnerSide &&
+                currentAssessment &&
+                isCompetencyCategory(currentAssessment.category)
               ? `Riwayat Hasil Akhir ${getCompetencyShortLabel(
                   currentAssessment.category
-                )} (3 Bulan Terakhir)`
-              : 'Riwayat Penilaian (3 Bulan Terakhir)'}
+                )} (s.d. ${currentAssessment.periodLabel})`
+              : `Riwayat Penilaian (s.d. ${currentAssessment?.periodLabel || '3 Bulan Terakhir'})`}
           </h3>
           <table className="relative z-10 w-full text-left border-collapse min-w-[520px]">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
                 <th className="py-2.5 pr-3">Periode</th>
-                <th className="py-2.5 px-2 text-right">Rank</th>
+                <th className="py-2.5 px-2 text-right">Peringkat</th>
                 {currentAssessment &&
                 isCompetencyCategory(currentAssessment.category) ? (
                   isLearnerSide ? (
@@ -1815,6 +2231,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       <th className="py-2.5 px-2 text-right">TWK</th>
                       <th className="py-2.5 px-2 text-right">TIU</th>
                       <th className="py-2.5 px-2 text-right">TKP</th>
+                      <th className="py-2.5 px-2 text-center">Kesehatan</th>
+                      <th className="py-2.5 px-2 text-center">Psikotes</th>
                       <th className="py-2.5 px-2 text-right">Kebugaran</th>
                       <th className="py-2.5 px-2 text-right">Wawancara</th>
                       <th className="py-2.5 pl-2 text-right">Akhir</th>
@@ -1843,8 +2261,13 @@ export const RapotView: React.FC<RapotViewProps> = ({
                   <td className="py-3 pr-3 font-medium text-slate-900 dark:text-slate-100">
                     {row.periodLabel}
                   </td>
-                  <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                    #{row.ranking}
+                  <td className="py-3 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                    <div className="text-xs font-semibold text-[#0F4C81] dark:text-sky-400">
+                      Cabang #{row.branchRanking ?? rankLookup?.get(row.id)?.branchRank ?? row.ranking}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Semua #{row.ranking}
+                    </div>
                   </td>
                   {isCompetencyCategory(row.category) ? (
                     isLearnerSide ? (
@@ -1866,6 +2289,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
                         </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums">
                           {row.tkp ?? '-'}
+                        </td>
+                        <td className="py-3 px-2 text-center text-xs font-semibold">
+                          {row.kesehatan || '-'}
+                        </td>
+                        <td className="py-3 px-2 text-center text-xs font-semibold">
+                          {row.psikotes || '-'}
                         </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums">
                           {row.kebugaran?.toFixed(2) ?? '-'}

@@ -247,6 +247,7 @@ export function buildAssessmentBackupRows(
     'TOTAL_NILAI',
     'CATATAN_PEMBINA',
     'CABANG',
+    'RANKING_CABANG',
   ];
   const body = assessments.map((a) => [
     a.id,
@@ -267,6 +268,7 @@ export function buildAssessmentBackupRows(
     a.totalNilai,
     a.teacherNotes || '',
     a.branchName || 'Sekretariat Pusat',
+    a.branchRanking ?? a.ranking,
   ]);
   return [header, ...body];
 }

@@ -16,11 +16,13 @@ import {
   Trash2,
   RefreshCw,
   UserPlus,
+  MessageCircle,
 } from 'lucide-react';
 import {
   FinanceAccessLevel,
   RoleInvite,
   Student,
+  StudentRegistration,
   StudentSensitivePii,
   TemporaryAccount,
   UserAccount,
@@ -36,6 +38,7 @@ import {
   FINANCE_ACCESS_LABELS,
   getDefaultFinanceAccessForRole,
 } from '../lib/financeAccess';
+import { buildWhatsAppUrl } from '../lib/whatsapp';
 
 interface AccessControlPanelProps {
   currentUserUid?: string;
@@ -44,6 +47,7 @@ interface AccessControlPanelProps {
   tempAccounts: TemporaryAccount[];
   students: Student[];
   piiMap: Record<string, StudentSensitivePii>;
+  registrations?: StudentRegistration[];
   onCreateTempAccount: (payload: {
     username: string;
     password: string;
@@ -111,8 +115,11 @@ interface IssuedCredentialBanner {
   expiresLabel: string;
   entries: Array<{
     roleLabel: string;
+    displayName: string;
     username: string;
     password: string;
+    whatsappPhone?: string;
+    loginUrl: string;
   }>;
 }
 
@@ -158,6 +165,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   tempAccounts,
   students,
   piiMap,
+  registrations = [],
   onCreateTempAccount,
   onCreateTempStudentPair,
   onUpdateTempAccount,
@@ -198,6 +206,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const [tempFinanceAccess, setTempFinanceAccess] =
     useState<FinanceAccessLevel>('view');
   const [tempDurationHours, setTempDurationHours] = useState<number>(24 * 7);
+  const [tempManualWhatsapp, setTempManualWhatsapp] = useState('');
   const [creatingTemp, setCreatingTemp] = useState(false);
   const [issuedBanner, setIssuedBanner] =
     useState<IssuedCredentialBanner | null>(null);
@@ -229,6 +238,24 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     () => new Map(students.map((s) => [s.id, s.name])),
     [students]
   );
+
+  const studentContactMap = useMemo(() => {
+    const map = new Map<string, { studentPhone: string; parentPhone: string }>();
+    const regByStudentId = new Map<string, StudentRegistration>();
+    const regByNid = new Map<string, StudentRegistration>();
+    for (const r of registrations) {
+      if (r.linkedStudentId) regByStudentId.set(r.linkedStudentId, r);
+      if (r.nid) regByNid.set(r.nid, r);
+    }
+    for (const s of students) {
+      const reg = regByStudentId.get(s.id) || (s.nid ? regByNid.get(s.nid) : undefined);
+      const pii = piiMap[s.id];
+      const studentPhone = reg?.phone?.trim() || pii?.parentPhone?.trim() || '';
+      const parentPhone = pii?.parentPhone?.trim() || reg?.parentPhone?.trim() || '';
+      map.set(s.id, { studentPhone, parentPhone });
+    }
+    return map;
+  }, [students, piiMap, registrations]);
 
   const filteredTempAccounts = useMemo(() => {
     const q = tempSearch.trim().toLowerCase();
@@ -319,19 +346,26 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           durationHours: duration,
         });
 
+        const contact = studentContactMap.get(stu.id);
         setIssuedBanner({
           title: `Paket Akun Murid & Orang Tua (${stu.name})`,
           expiresLabel: formatDurationLabel(duration),
           entries: [
             {
               roleLabel: 'Akun Murid',
+              displayName: stu.name,
               username: res.studentAccount.username,
               password: sPass,
+              whatsappPhone: contact?.studentPhone || '',
+              loginUrl: participantLoginUrl,
             },
             {
               roleLabel: 'Akun Orang Tua',
+              displayName: `Wali ${stu.name}`,
               username: res.parentAccount.username,
               password: pPass,
+              whatsappPhone: contact?.parentPhone || contact?.studentPhone || '',
+              loginUrl: participantLoginUrl,
             },
           ],
         });
@@ -369,19 +403,34 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           durationHours: duration,
         });
 
+        const contact = linked[0] ? studentContactMap.get(linked[0]) : undefined;
+        const resolvedWa =
+          tempManualWhatsapp.trim() ||
+          (created.role === 'orang_tua'
+            ? contact?.parentPhone || contact?.studentPhone || ''
+            : created.role === 'murid'
+            ? contact?.studentPhone || contact?.parentPhone || ''
+            : '');
+        const targetUrl =
+          created.role === 'team_it' ? teamItLoginUrl : participantLoginUrl;
+
         setIssuedBanner({
           title: `Akun ${ROLE_LABELS[created.role]} (${created.displayName})`,
           expiresLabel: formatDurationLabel(duration),
           entries: [
             {
               roleLabel: ROLE_LABELS[created.role],
+              displayName: created.displayName,
               username: created.username,
               password: cleanPass,
+              whatsappPhone: resolvedWa,
+              loginUrl: targetUrl,
             },
           ],
         });
         setTempUsername('');
         setTempDisplayName('');
+        setTempManualWhatsapp('');
         setTempPassword(generateCryptoTempPassword(8));
       }
     } catch (err) {
@@ -415,14 +464,27 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         password: cleanPass,
         status: 'active',
       });
+      const linkedStuId = updated.linkedStudentIds[0];
+      const contact = linkedStuId ? studentContactMap.get(linkedStuId) : undefined;
+      const resolvedWa =
+        updated.role === 'orang_tua'
+          ? contact?.parentPhone || contact?.studentPhone || ''
+          : updated.role === 'murid'
+          ? contact?.studentPhone || contact?.parentPhone || ''
+          : '';
+      const targetUrl =
+        updated.role === 'team_it' ? teamItLoginUrl : participantLoginUrl;
       setIssuedBanner({
         title: `Password Baru Diterbitkan (${updated.displayName})`,
         expiresLabel: formatExpiryBadge(updated.expiresAt).label,
         entries: [
           {
             roleLabel: ROLE_LABELS[updated.role],
+            displayName: updated.displayName,
             username: updated.username,
             password: cleanPass,
+            whatsappPhone: resolvedWa,
+            loginUrl: targetUrl,
           },
         ],
       });
@@ -636,15 +698,47 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
       : '/?akses=teamit';
 
   const formatBannerCopyText = (banner: IssuedCredentialBanner): string => {
+    const primaryUrl = banner.entries[0]?.loginUrl || participantLoginUrl;
     const lines = [
       `Rapot Bintang Cendikia - ${banner.title}`,
-      `Link Login: ${participantLoginUrl}`,
+      `Link Login: ${primaryUrl}`,
       `Masa Berlaku: ${banner.expiresLabel}`,
       ...banner.entries.map(
         (e) => `${e.roleLabel} -> Username: ${e.username} | Password: ${e.password}`
       ),
     ];
     return lines.join('\n');
+  };
+
+  const buildEntryWhatsappUrl = (
+    entry: IssuedCredentialBanner['entries'][number],
+    expiresLabel: string
+  ): string | null => {
+    const message = [
+      `Halo ${entry.displayName}, berikut informasi akun Portal Rapot Bintang Cendikia (${entry.roleLabel}):`,
+      `Link Login: ${entry.loginUrl}`,
+      `Username: ${entry.username}`,
+      `Password: ${entry.password}`,
+      `Masa Berlaku: ${expiresLabel}`,
+      '',
+      'Mohon simpan pesan ini dan segera login melalui link di atas. Terima kasih.',
+    ].join('\n');
+    return buildWhatsAppUrl(entry.whatsappPhone, message);
+  };
+
+  const updateIssuedEntryPhone = (username: string, nextPhone: string) => {
+    setIssuedBanner((prev) =>
+      prev
+        ? {
+            ...prev,
+            entries: prev.entries.map((item) =>
+              item.username === username
+                ? { ...item, whatsappPhone: nextPhone }
+                : item
+            ),
+          }
+        : null
+    );
   };
 
   return (
@@ -739,8 +833,9 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                 {issuedBanner.title}
               </p>
               <p className="text-xs text-teal-800 dark:text-teal-300 mt-0.5">
-                Simpan atau salin sekarang — password dienkripsi satu arah
-                (Scrypt) di server dan tidak ditampilkan ulang. Masa berlaku:{' '}
+                Kirim langsung melalui nomor WhatsApp atau salin sekarang —
+                password dienkripsi satu arah (Scrypt) di server dan tidak
+                ditampilkan ulang. Masa berlaku:{' '}
                 <strong>{issuedBanner.expiresLabel}</strong>.
               </p>
             </div>
@@ -773,23 +868,60 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {issuedBanner.entries.map((item) => (
-              <div
-                key={item.username}
-                className="bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 rounded-lg p-3"
-              >
-                <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
-                  {item.roleLabel}
-                </p>
-                <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-1">
-                  Username: <strong>{item.username}</strong>
-                </p>
-                <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-0.5">
-                  Password: <strong>{item.password}</strong>
-                </p>
-              </div>
-            ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {issuedBanner.entries.map((item) => {
+              const waUrl = buildEntryWhatsappUrl(item, issuedBanner.expiresLabel);
+              return (
+                <div
+                  key={item.username}
+                  className="bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 rounded-lg p-3.5 space-y-2.5"
+                >
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
+                      {item.roleLabel}
+                    </p>
+                    <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-1">
+                      Username: <strong>{item.username}</strong>
+                    </p>
+                    <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-0.5">
+                      Password: <strong>{item.password}</strong>
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-teal-100 dark:border-teal-900/70 space-y-2">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      No. WhatsApp Tujuan
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="tel"
+                        value={item.whatsappPhone || ''}
+                        onChange={(e) =>
+                          updateIssuedEntryPhone(item.username, e.target.value)
+                        }
+                        placeholder="08xxxxxxxxxx"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                      />
+                      {waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Kirim WhatsApp</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center justify-center px-2.5 py-1.5 text-[11px] text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-md whitespace-nowrap">
+                          Isi No. WA dulu
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -858,8 +990,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           {(tempRole === 'murid_ortu' ||
             tempRole === 'murid' ||
             tempRole === 'orang_tua') && (
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                 Tautkan ke Peserta Didik
               </label>
               <select
@@ -874,6 +1006,27 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   </option>
                 ))}
               </select>
+              {(() => {
+                const contact = tempStudentId
+                  ? studentContactMap.get(tempStudentId)
+                  : undefined;
+                if (!contact?.studentPhone && !contact?.parentPhone) return null;
+                return (
+                  <p className="text-[11px] text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
+                    <MessageCircle className="w-3 h-3 shrink-0" />
+                    <span>
+                      WA Terdaftar — Murid:{' '}
+                      <strong className="font-mono">
+                        {contact.studentPhone || '-'}
+                      </strong>{' '}
+                      · Ortu:{' '}
+                      <strong className="font-mono">
+                        {contact.parentPhone || '-'}
+                      </strong>
+                    </span>
+                  </p>
+                );
+              })()}
             </div>
           )}
 
@@ -1021,6 +1174,22 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   required
                 />
               </div>
+
+              {tempRole !== 'murid' && tempRole !== 'orang_tua' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    No. WhatsApp Penerima (Opsional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={tempManualWhatsapp}
+                    disabled={readOnly}
+                    onChange={(e) => setTempManualWhatsapp(e.target.value)}
+                    placeholder="08xxxxxxxxxx (untuk kirim username & password)"
+                    className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                  />
+                </div>
+              )}
             </div>
           )}
 
