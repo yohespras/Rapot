@@ -345,12 +345,14 @@ export async function updateWorkspaceStudentBiodata(
   pii: StudentSensitivePii;
   updatedAssessments: Assessment[];
   updatedPayments: StudentPayment[];
+  updatedRegistration?: StudentRegistration | null;
 }> {
   return apiJson<{
     student: Student;
     pii: StudentSensitivePii;
     updatedAssessments: Assessment[];
     updatedPayments: StudentPayment[];
+    updatedRegistration?: StudentRegistration | null;
   }>(
     `/api/workspace/students/${encodeURIComponent(studentId)}`,
     {
@@ -363,8 +365,18 @@ export async function updateWorkspaceStudentBiodata(
 
 export async function importWorkspaceNovember2026(
   bearerToken: string
-): Promise<{ ok: boolean; addedStudents: number; addedAssessments: number }> {
-  return apiJson<{ ok: boolean; addedStudents: number; addedAssessments: number }>(
+): Promise<{
+  ok: boolean;
+  addedStudents: number;
+  addedAssessments: number;
+  addedRegistrations: number;
+}> {
+  return apiJson<{
+    ok: boolean;
+    addedStudents: number;
+    addedAssessments: number;
+    addedRegistrations: number;
+  }>(
     '/api/workspace/import-november-2026',
     {
       method: 'POST',
@@ -461,14 +473,21 @@ export async function saveWorkspaceSyncConfig(
 export async function updateWorkspaceRegistration(
   bearerToken: string,
   id: string,
-  updates: Partial<
-    Pick<
-      StudentRegistration,
-      'status' | 'adminNotes' | 'linkedStudentId' | 'nid' | 'branchId' | 'branchName'
-    >
-  >
-): Promise<StudentRegistration> {
-  const data = await apiJson<{ registration: StudentRegistration }>(
+  updates: Partial<Omit<StudentRegistration, 'id' | 'createdAt' | 'updatedAt'>>
+): Promise<{
+  registration: StudentRegistration;
+  updatedStudent?: Student | null;
+  updatedPii?: StudentSensitivePii | null;
+  updatedAssessments?: Assessment[];
+  updatedPayments?: StudentPayment[];
+}> {
+  return apiJson<{
+    registration: StudentRegistration;
+    updatedStudent?: Student | null;
+    updatedPii?: StudentSensitivePii | null;
+    updatedAssessments?: Assessment[];
+    updatedPayments?: StudentPayment[];
+  }>(
     `/api/workspace/registrations/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
@@ -476,7 +495,6 @@ export async function updateWorkspaceRegistration(
     },
     bearerToken
   );
-  return data.registration;
 }
 
 export async function deleteWorkspaceRegistration(

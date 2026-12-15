@@ -134,6 +134,8 @@ import {
   NOVEMBER_2026_PARTICIPANTS,
   buildNovember2026AssessmentRecord,
   buildNovember2026DefaultPii,
+  buildNovember2026RegistrationId,
+  buildNovember2026RegistrationRecord,
   buildNovember2026StudentRecord,
 } from './data/november2026Students';
 import type { StudentBiodataUpdatePayload } from './components/StudentBiodataModal';
@@ -160,7 +162,10 @@ import { SheetsSyncPanel } from './components/SheetsSyncPanel';
 import { CalendarPanel } from './components/CalendarPanel';
 import { AccessControlPanel } from './components/AccessControlPanel';
 import { SiteSettingsPanel } from './components/SiteSettingsPanel';
-import { RegistrationsDashboardPanel } from './components/RegistrationsDashboardPanel';
+import {
+  RegistrationsDashboardPanel,
+  RegistrationUpdatePayload,
+} from './components/RegistrationsDashboardPanel';
 import { PaymentsPanel } from './components/PaymentsPanel';
 import { AttendancePanel } from './components/AttendancePanel';
 import { TeamItGuidePanel } from './components/TeamItGuidePanel';
@@ -2677,14 +2682,10 @@ function MainApp() {
 
   const handleUpdateRegistration = async (
     id: string,
-    updates: Partial<
-      Pick<
-        StudentRegistration,
-        'status' | 'adminNotes' | 'linkedStudentId' | 'nid' | 'branchId' | 'branchName'
-      >
-    >
+    updates: RegistrationUpdatePayload
   ) => {
-    const sanitizedUpdates = { ...updates };
+    const currentReg = registrations.find((r) => r.id === id);
+    const sanitizedUpdates: RegistrationUpdatePayload = { ...updates };
     if (
       typeof updates.branchId === 'string' ||
       typeof updates.branchName === 'string'
@@ -2706,7 +2707,9 @@ function MainApp() {
         throw new Error(msg);
       }
       const duplicateStudent = students.find(
-        (s) => (s.nid || '').toLowerCase() === cleanNid.toLowerCase()
+        (s) =>
+          s.id !== currentReg?.linkedStudentId &&
+          (s.nid || s.nis || '').toLowerCase() === cleanNid.toLowerCase()
       );
       const duplicateReg = registrations.find(
         (r) => r.id !== id && (r.nid || '').toLowerCase() === cleanNid.toLowerCase()
@@ -2721,13 +2724,34 @@ function MainApp() {
     }
 
     if (authMode === 'temp' && tempToken) {
-      const updated = await updateWorkspaceRegistration(
+      const res = await updateWorkspaceRegistration(
         tempToken,
         id,
         sanitizedUpdates
       );
-      setRegistrations((prev) => prev.map((r) => (r.id === id ? updated : r)));
-      if (sanitizedUpdates.nid) {
+      setRegistrations((prev) =>
+        prev.map((r) => (r.id === id ? res.registration : r))
+      );
+      if (res.updatedStudent) {
+        const syncedStu = res.updatedStudent;
+        setStudents((prev) =>
+          prev.map((s) => (s.id === syncedStu.id ? syncedStu : s))
+        );
+      }
+      if (res.updatedPii && res.registration.linkedStudentId) {
+        const linkedId = res.registration.linkedStudentId;
+        const syncedPii = res.updatedPii;
+        setPiiMap((prev) => ({ ...prev, [linkedId]: syncedPii }));
+      }
+      if (res.updatedAssessments && res.updatedAssessments.length > 0) {
+        const updatedAssMap = new Map(res.updatedAssessments.map((a) => [a.id, a]));
+        setAssessments((prev) => prev.map((a) => updatedAssMap.get(a.id) || a));
+      }
+      if (res.updatedPayments && res.updatedPayments.length > 0) {
+        const updatedPayMap = new Map(res.updatedPayments.map((p) => [p.id, p]));
+        setPayments((prev) => prev.map((p) => updatedPayMap.get(p.id) || p));
+      }
+      if (sanitizedUpdates.nid && sanitizedUpdates.nid !== currentReg?.nid) {
         showToast(
           `NID pendaftar diperbarui menjadi ${sanitizedUpdates.nid}.`,
           'success'
@@ -2738,11 +2762,86 @@ function MainApp() {
 
     if (!firebaseUser) return;
     try {
-      await updateDoc(doc(db, 'registrations', id), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'registrations', id), {
         ...sanitizedUpdates,
         updatedAt: serverTimestamp(),
       });
-      if (sanitizedUpdates.nid) {
+
+      const linkedId = sanitizedUpdates.linkedStudentId || currentReg?.linkedStudentId;
+      const linkedStu = linkedId ? students.find((s) => s.id === linkedId) : undefined;
+      if (linkedStu) {
+        const nextStuName = (sanitizedUpdates.fullName || linkedStu.name).slice(0, 120);
+        const nextStuNid = (sanitizedUpdates.nid || linkedStu.nid || linkedStu.nis).slice(0, 40);
+        const nextStuGender = sanitizedUpdates.gender || linkedStu.gender;
+        const nextStuBranchId = (
+          sanitizedUpdates.branchId ||
+          linkedStu.branchId ||
+          'pusat'
+        ).slice(0, 80);
+        const nextStuBranchName = (
+          sanitizedUpdates.branchName ||
+          linkedStu.branchName ||
+          'Sekretariat Pusat'
+        ).slice(0, 120);
+        const nextStuProgram =
+          linkedStu.program === 'TNI/POLRI' && sanitizedUpdates.program === 'TNI'
+            ? linkedStu.program
+            : sanitizedUpdates.program || linkedStu.program;
+
+        batch.update(doc(db, 'students', linkedStu.id), {
+          name: nextStuName,
+          nid: nextStuNid,
+          nis: nextStuNid,
+          gender: nextStuGender,
+          program: nextStuProgram,
+          branchId: nextStuBranchId,
+          branchName: nextStuBranchName,
+          updatedAt: serverTimestamp(),
+        });
+
+        const existingPii = piiMap[linkedStu.id];
+        const nextPii: StudentSensitivePii = {
+          parentName: (
+            sanitizedUpdates.fatherName ||
+            sanitizedUpdates.motherName ||
+            existingPii?.parentName ||
+            `Orang Tua / Wali ${nextStuName}`
+          ).slice(0, 120),
+          parentPhone: (
+            sanitizedUpdates.parentPhone ||
+            sanitizedUpdates.phone ||
+            existingPii?.parentPhone ||
+            'Konfirmasi via Admin'
+          ).slice(0, 40),
+          address: (
+            sanitizedUpdates.address ||
+            existingPii?.address ||
+            'Sekretariat Bintang Cendikia (Dapat diedit)'
+          ).slice(0, 300),
+          targetAcademy: (
+            existingPii?.targetAcademy === 'TNI / POLRI' &&
+            sanitizedUpdates.program === 'TNI'
+              ? existingPii.targetAcademy
+              : sanitizedUpdates.program || existingPii?.targetAcademy || nextStuProgram
+          ).slice(0, 120),
+        };
+        const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
+          nextPii,
+          INSTITUTION_CRYPTO_SEED
+        );
+        batch.set(doc(db, 'students', linkedStu.id, 'private', 'pii'), {
+          studentId: linkedStu.id,
+          encryptedPayload: encrypted.encryptedPayload,
+          iv: encrypted.iv,
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+        setPiiMap((prev) => ({ ...prev, [linkedStu.id]: nextPii }));
+      }
+
+      await batch.commit();
+      if (sanitizedUpdates.nid && sanitizedUpdates.nid !== currentReg?.nid) {
         showToast(`NID pendaftar diperbarui menjadi ${sanitizedUpdates.nid}.`, 'success');
       }
     } catch (err) {
@@ -3619,6 +3718,12 @@ function MainApp() {
         const updatedPayMap = new Map(res.updatedPayments.map((p) => [p.id, p]));
         setPayments((prev) => prev.map((p) => updatedPayMap.get(p.id) || p));
       }
+      if (res.updatedRegistration) {
+        const syncedReg = res.updatedRegistration;
+        setRegistrations((prev) =>
+          prev.map((r) => (r.id === syncedReg.id ? syncedReg : r))
+        );
+      }
       showToast(`Biodata ${cleanName} berhasil diperbarui.`, 'success');
       return;
     }
@@ -3638,6 +3743,10 @@ function MainApp() {
       const matchingPayments = canTouchPayments
         ? payments.filter((p) => p.studentId === studentId)
         : [];
+      const fallbackRegId = buildNovember2026RegistrationId(studentId);
+      const linkedReg = registrations.find(
+        (r) => r.linkedStudentId === studentId || r.id === fallbackRegId
+      );
 
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
       ops.push((b) =>
@@ -3662,6 +3771,37 @@ function MainApp() {
           updatedAt: serverTimestamp(),
         })
       );
+      if (linkedReg) {
+        if (userAccount?.role === 'team_it') {
+          const nextRegProgram =
+            payload.program !== 'TNI/POLRI' ? payload.program : linkedReg.program;
+          ops.push((b) =>
+            b.update(doc(db, 'registrations', linkedReg.id), {
+              fullName: cleanName,
+              nid: cleanNid,
+              gender: payload.gender,
+              program: nextRegProgram,
+              branchId: cleanBranchId,
+              branchName: cleanBranchName,
+              parentPhone: payload.pii.parentPhone.slice(0, 32),
+              address: payload.pii.address.slice(0, 400),
+              fatherName: payload.pii.parentName.slice(0, 120),
+              linkedStudentId: studentId,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        } else {
+          ops.push((b) =>
+            b.update(doc(db, 'registrations', linkedReg.id), {
+              nid: cleanNid,
+              branchId: cleanBranchId,
+              branchName: cleanBranchName,
+              linkedStudentId: studentId,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      }
       for (const ass of matchingAssessments) {
         ops.push((b) =>
           b.update(doc(db, 'assessments', ass.id), {
@@ -3735,8 +3875,18 @@ function MainApp() {
           };
         })
       );
+      setRegistrations(
+        boot.registrations.map((r) => {
+          const resolved = resolveRegistrationBranch(r, siteConfig);
+          return {
+            ...r,
+            branchId: resolved.branchId,
+            branchName: resolved.branchName,
+          };
+        })
+      );
       showToast(
-        `${res.addedStudents} siswa baru & ${res.addedAssessments} nilai November 2026 berhasil dimasukkan.`,
+        `${res.addedStudents} siswa baru, ${res.addedAssessments} nilai & ${res.addedRegistrations} biodata November 2026 berhasil dimasukkan.`,
         'success'
       );
       return;
@@ -3746,6 +3896,10 @@ function MainApp() {
     try {
       const existingStudentIds = new Set(students.map((s) => s.id));
       const existingAssessmentIds = new Set(assessments.map((a) => a.id));
+      const existingRegIds = new Set(registrations.map((r) => r.id));
+      const existingRegLinkedIds = new Set(
+        registrations.map((r) => r.linkedStudentId).filter(Boolean)
+      );
       const staffAuthUids = Array.from(
         new Set([
           firebaseUser.uid,
@@ -3761,15 +3915,20 @@ function MainApp() {
         ])
       ).slice(0, 50);
 
-      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      const createOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      const finalizeRegOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
       let addedStudents = 0;
       let addedAssessments = 0;
+      let addedRegistrations = 0;
 
       for (const row of NOVEMBER_2026_PARTICIPANTS) {
         const stu = buildNovember2026StudentRecord(row, firebaseUser.uid);
         const ass = buildNovember2026AssessmentRecord(row, firebaseUser.uid);
+        const reg = buildNovember2026RegistrationRecord(row, []);
         const needStudent = !existingStudentIds.has(stu.id);
         const needAssessment = !existingAssessmentIds.has(ass.id);
+        const needReg =
+          !existingRegIds.has(reg.id) && !existingRegLinkedIds.has(stu.id);
 
         if (needStudent) {
           const pii = buildNovember2026DefaultPii(row);
@@ -3777,7 +3936,7 @@ function MainApp() {
             pii,
             INSTITUTION_CRYPTO_SEED
           );
-          ops.push((b) =>
+          createOps.push((b) =>
             b.set(doc(db, 'students', stu.id), {
               ...stu,
               authorizedUids: staffAuthUids,
@@ -3786,7 +3945,7 @@ function MainApp() {
               updatedAt: serverTimestamp(),
             })
           );
-          ops.push((b) =>
+          createOps.push((b) =>
             b.set(doc(db, 'students', stu.id, 'private', 'pii'), {
               studentId: stu.id,
               encryptedPayload: encrypted.encryptedPayload,
@@ -3799,7 +3958,7 @@ function MainApp() {
         }
 
         if (needAssessment) {
-          ops.push((b) =>
+          createOps.push((b) =>
             b.set(doc(db, 'assessments', ass.id), {
               ...ass,
               authorizedUids: staffAuthUids,
@@ -3811,18 +3970,48 @@ function MainApp() {
           );
           addedAssessments += 1;
         }
+
+        if (needReg) {
+          const { adminNotes, linkedStudentId: _omitLinked, ...createPayload } = reg;
+          createOps.push((b) =>
+            b.set(doc(db, 'registrations', reg.id), {
+              ...createPayload,
+              status: 'BARU',
+              authorizedUids: [],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          finalizeRegOps.push((b) =>
+            b.update(doc(db, 'registrations', reg.id), {
+              status: 'DITERIMA',
+              linkedStudentId: stu.id,
+              authorizedUids: staffAuthUids,
+              adminNotes: adminNotes || '',
+              updatedAt: serverTimestamp(),
+            })
+          );
+          addedRegistrations += 1;
+        }
       }
 
-      for (let i = 0; i < ops.length; i += 300) {
+      for (let i = 0; i < createOps.length; i += 300) {
         const batch = writeBatch(db);
-        for (const applyOp of ops.slice(i, i + 300)) {
+        for (const applyOp of createOps.slice(i, i + 300)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+      for (let i = 0; i < finalizeRegOps.length; i += 300) {
+        const batch = writeBatch(db);
+        for (const applyOp of finalizeRegOps.slice(i, i + 300)) {
           applyOp(batch);
         }
         await batch.commit();
       }
 
       showToast(
-        `${addedStudents} peserta & ${addedAssessments} nilai tes November 2026 berhasil dimasukkan ke cloud.`,
+        `${addedStudents} peserta, ${addedAssessments} nilai & ${addedRegistrations} biodata November 2026 berhasil dimasukkan ke cloud.`,
         'success'
       );
     } catch (err) {
@@ -4440,11 +4629,13 @@ function MainApp() {
                 effectiveRoleView === 'pengajar') && (
                 <RegistrationsDashboardPanel
                   roleView={effectiveRoleView}
+                  authMode={authMode}
                   registrations={registrations}
                   siteConfig={siteConfig}
                   onUpdateRegistration={handleUpdateRegistration}
                   onDeleteRegistration={handleDeleteRegistration}
                   onPromoteToStudent={handlePromoteToStudent}
+                  onImportNovember2026Roster={handleImportNovember2026Roster}
                   onSaveSiteConfig={handleSaveSiteConfig}
                   onStatusToast={showToast}
                   isDark={isDark}

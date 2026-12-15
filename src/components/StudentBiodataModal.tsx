@@ -123,9 +123,12 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
         branchId: branchId || 'pusat',
         branchName,
         pii: {
-          parentName: parentName.trim().slice(0, 120) || 'Belum diisi (edit menyusul)',
-          parentPhone: parentPhone.trim().slice(0, 40) || '-',
-          address: address.trim().slice(0, 300) || 'Belum diisi (edit menyusul)',
+          parentName:
+            parentName.trim().slice(0, 120) || `Orang Tua / Wali ${cleanName}`.slice(0, 120),
+          parentPhone: parentPhone.trim().slice(0, 40) || 'Konfirmasi via Admin',
+          address:
+            address.trim().slice(0, 300) ||
+            'Sekretariat Bintang Cendikia (Dapat diedit)',
           targetAcademy: targetAcademy.trim().slice(0, 120) || program,
         },
       });

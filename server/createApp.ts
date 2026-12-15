@@ -39,6 +39,8 @@ import {
   NOVEMBER_2026_PARTICIPANTS,
   buildNovember2026AssessmentRecord,
   buildNovember2026DefaultPii,
+  buildNovember2026RegistrationId,
+  buildNovember2026RegistrationRecord,
   buildNovember2026StudentRecord,
 } from '../src/data/november2026Students.ts';
 
@@ -275,6 +277,51 @@ function ensureWorkspaceTablesInitialized(): void {
     sqlite
       .prepare(
         "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
+      )
+      .run(JSON.stringify(true));
+  }
+
+  const nov2026BiodataRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'november_2026_biodata_populated_v1'")
+    .get() as { value_json: string } | undefined;
+
+  if (!nov2026BiodataRow) {
+    const insertRegStmt = sqlite.prepare(
+      'INSERT OR IGNORE INTO registrations (id, data_json) VALUES (?, ?)'
+    );
+    const getStuPiiStmt = sqlite.prepare('SELECT pii_json FROM students WHERE id = ?');
+    const updStuPiiStmt = sqlite.prepare('UPDATE students SET pii_json = ? WHERE id = ?');
+
+    for (const row of NOVEMBER_2026_PARTICIPANTS) {
+      const reg = buildNovember2026RegistrationRecord(row, ['system-import']);
+      insertRegStmt.run(reg.id, JSON.stringify(reg));
+
+      const stuRow = getStuPiiStmt.get(row.studentId) as { pii_json: string } | undefined;
+      if (stuRow?.pii_json) {
+        try {
+          const parsed = JSON.parse(stuRow.pii_json) as Partial<StudentSensitivePii>;
+          const hasLegacyPlaceholder =
+            !parsed.parentName ||
+            parsed.parentName === 'Belum diisi (edit menyusul)' ||
+            parsed.address === 'Belum diisi (edit menyusul)';
+          if (hasLegacyPlaceholder) {
+            updStuPiiStmt.run(
+              JSON.stringify(buildNovember2026DefaultPii(row)),
+              row.studentId
+            );
+          }
+        } catch {
+          updStuPiiStmt.run(
+            JSON.stringify(buildNovember2026DefaultPii(row)),
+            row.studentId
+          );
+        }
+      }
+    }
+
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
       )
       .run(JSON.stringify(true));
   }
@@ -2095,11 +2142,45 @@ export function createApiApp(): Express {
         }
       }
 
+      // Keep linked registration record aligned with edited student biodata
+      let updatedRegistration: StudentRegistration | null = null;
+      const regRows = sqlite
+        .prepare('SELECT id, data_json FROM registrations')
+        .all() as Array<{ id: string; data_json: string }>;
+      const updRegStmt = sqlite.prepare('UPDATE registrations SET data_json = ? WHERE id = ?');
+      const fallbackRegId = buildNovember2026RegistrationId(id);
+      for (const rRow of regRows) {
+        const reg = JSON.parse(rRow.data_json) as StudentRegistration;
+        if (reg.linkedStudentId === id || rRow.id === fallbackRegId) {
+          const regProgram =
+            nextProgram !== 'TNI/POLRI'
+              ? (nextProgram as Exclude<ProgramType, 'TNI/POLRI'>)
+              : reg.program;
+          const syncedReg: StudentRegistration = {
+            ...reg,
+            fullName: nextName,
+            nid: rawNid,
+            gender: nextGender,
+            program: regProgram,
+            branchId: nextBranchId,
+            branchName: nextBranchName,
+            parentPhone: nextPii.parentPhone || reg.parentPhone,
+            address: nextPii.address || reg.address,
+            fatherName: nextPii.parentName || reg.fatherName,
+            linkedStudentId: id,
+          };
+          updRegStmt.run(JSON.stringify(syncedReg), rRow.id);
+          updatedRegistration = syncedReg;
+          break;
+        }
+      }
+
       res.json({
         student: nextStudent,
         pii: nextPii,
         updatedAssessments,
         updatedPayments,
+        updatedRegistration,
       });
     }
   );
@@ -2122,28 +2203,40 @@ export function createApiApp(): Express {
       const insertAssStmt = sqlite.prepare(
         'INSERT OR IGNORE INTO assessments (id, data_json) VALUES (?, ?)'
       );
+      const insertRegStmt = sqlite.prepare(
+        'INSERT OR IGNORE INTO registrations (id, data_json) VALUES (?, ?)'
+      );
       let addedStudents = 0;
       let addedAssessments = 0;
+      let addedRegistrations = 0;
       for (const row of NOVEMBER_2026_PARTICIPANTS) {
         const stu = buildNovember2026StudentRecord(row, actor.uid);
         const pii = buildNovember2026DefaultPii(row);
         const ass = buildNovember2026AssessmentRecord(row, actor.uid);
+        const reg = buildNovember2026RegistrationRecord(row, [actor.uid]);
         const sRes = insertStuStmt.run(
           stu.id,
           JSON.stringify(stu),
           JSON.stringify(pii)
         );
         const aRes = insertAssStmt.run(ass.id, JSON.stringify(ass));
+        const rRes = insertRegStmt.run(reg.id, JSON.stringify(reg));
         if (Number(sRes.changes || 0) > 0) addedStudents += 1;
         if (Number(aRes.changes || 0) > 0) addedAssessments += 1;
+        if (Number(rRes.changes || 0) > 0) addedRegistrations += 1;
       }
       sqlite
         .prepare(
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
         )
         .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
+        )
+        .run(JSON.stringify(true));
 
-      res.json({ ok: true, addedStudents, addedAssessments });
+      res.json({ ok: true, addedStudents, addedAssessments, addedRegistrations });
     }
   );
 
@@ -2322,11 +2415,168 @@ export function createApiApp(): Express {
       }
       const current = JSON.parse(row.data_json) as StudentRegistration;
       const updates = req.body as Partial<StudentRegistration>;
+
+      if (typeof updates.nid === 'string') {
+        const cleanNid = updates.nid
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9-]+/g, '')
+          .slice(0, 40);
+        if (!cleanNid) {
+          res.status(400).json({ error: 'NID tidak boleh kosong.' });
+          return;
+        }
+        const stuRows = sqlite
+          .prepare('SELECT id, data_json FROM students')
+          .all() as Array<{ id: string; data_json: string }>;
+        for (const sRow of stuRows) {
+          const stu = JSON.parse(sRow.data_json) as Student;
+          if (
+            sRow.id !== current.linkedStudentId &&
+            (stu.nid || stu.nis || '').toLowerCase() === cleanNid.toLowerCase()
+          ) {
+            res.status(409).json({
+              error: `NID ${cleanNid} sudah digunakan oleh ${stu.name}.`,
+            });
+            return;
+          }
+        }
+        const regRows = sqlite
+          .prepare('SELECT id, data_json FROM registrations')
+          .all() as Array<{ id: string; data_json: string }>;
+        for (const rRow of regRows) {
+          const other = JSON.parse(rRow.data_json) as StudentRegistration;
+          if (
+            rRow.id !== id &&
+            (other.nid || '').toLowerCase() === cleanNid.toLowerCase()
+          ) {
+            res.status(409).json({
+              error: `NID ${cleanNid} sudah digunakan oleh ${other.fullName}.`,
+            });
+            return;
+          }
+        }
+        updates.nid = cleanNid;
+      }
+
+      const validRegPrograms = new Set([
+        'TNI',
+        'POLRI',
+        'KEDINASAN',
+        'CPNS',
+        'PPPK',
+        'BUMN',
+      ]);
+      const validGenders = new Set(['PUTRA', 'PUTRI']);
+      const validStatuses = new Set(['BARU', 'DITERIMA', 'CADANGAN', 'DITOLAK']);
+      const validSchoolStatuses = new Set(['LULUS', 'MASIH_SEKOLAH', '']);
+
+      const nextBirthPlace =
+        typeof updates.birthPlace === 'string'
+          ? updates.birthPlace.trim().slice(0, 80)
+          : current.birthPlace;
+      const nextBirthDate =
+        typeof updates.birthDate === 'string'
+          ? updates.birthDate.trim().slice(0, 20)
+          : current.birthDate;
+      const computedBirthPlaceDate =
+        typeof updates.birthPlaceDate === 'string'
+          ? updates.birthPlaceDate.trim().slice(0, 120)
+          : formatBirthPlaceDate(nextBirthPlace, nextBirthDate) || current.birthPlaceDate;
+
       const next: StudentRegistration = {
         ...current,
-        ...(updates.status ? { status: updates.status } : {}),
-        ...(updates.adminNotes !== undefined ? { adminNotes: updates.adminNotes } : {}),
-        ...(updates.linkedStudentId ? { linkedStudentId: updates.linkedStudentId } : {}),
+        ...(typeof updates.fullName === 'string' && updates.fullName.trim()
+          ? { fullName: updates.fullName.trim().slice(0, 120) }
+          : {}),
+        ...(typeof updates.program === 'string' && validRegPrograms.has(updates.program)
+          ? { program: updates.program as StudentRegistration['program'] }
+          : {}),
+        ...(typeof updates.gender === 'string' && validGenders.has(updates.gender)
+          ? { gender: updates.gender as GenderType }
+          : {}),
+        ...(nextBirthPlace !== undefined ? { birthPlace: nextBirthPlace } : {}),
+        ...(nextBirthDate !== undefined ? { birthDate: nextBirthDate } : {}),
+        birthPlaceDate: computedBirthPlaceDate,
+        ...(typeof updates.ethnicity === 'string'
+          ? { ethnicity: updates.ethnicity.trim().slice(0, 60) }
+          : {}),
+        ...(typeof updates.religion === 'string'
+          ? { religion: updates.religion.trim().slice(0, 40) }
+          : {}),
+        ...(typeof updates.address === 'string'
+          ? { address: updates.address.trim().slice(0, 400) }
+          : {}),
+        ...(typeof updates.phone === 'string'
+          ? { phone: updates.phone.trim().slice(0, 32) }
+          : {}),
+        ...(typeof updates.parentPhone === 'string'
+          ? { parentPhone: updates.parentPhone.trim().slice(0, 32) }
+          : {}),
+        ...(typeof updates.email === 'string'
+          ? { email: updates.email.trim().slice(0, 160) }
+          : {}),
+        ...(typeof updates.fatherName === 'string'
+          ? { fatherName: updates.fatherName.trim().slice(0, 120) }
+          : {}),
+        ...(typeof updates.fatherJob === 'string'
+          ? { fatherJob: updates.fatherJob.trim().slice(0, 100) }
+          : {}),
+        ...(typeof updates.motherName === 'string'
+          ? { motherName: updates.motherName.trim().slice(0, 120) }
+          : {}),
+        ...(typeof updates.motherJob === 'string'
+          ? { motherJob: updates.motherJob.trim().slice(0, 100) }
+          : {}),
+        ...(typeof updates.siblingNames === 'string'
+          ? { siblingNames: updates.siblingNames.trim().slice(0, 400) }
+          : {}),
+        ...(typeof updates.schoolStatus === 'string' &&
+        validSchoolStatuses.has(updates.schoolStatus)
+          ? { schoolStatus: updates.schoolStatus }
+          : {}),
+        ...(typeof updates.schoolDetail === 'string'
+          ? { schoolDetail: updates.schoolDetail.trim().slice(0, 160) }
+          : {}),
+        ...(updates.educationHistory && typeof updates.educationHistory === 'object'
+          ? {
+              educationHistory: {
+                sd: String(updates.educationHistory.sd || '').trim().slice(0, 160),
+                sdYear: String(updates.educationHistory.sdYear || '').trim().slice(0, 20),
+                smp: String(updates.educationHistory.smp || '').trim().slice(0, 160),
+                smpYear: String(updates.educationHistory.smpYear || '').trim().slice(0, 20),
+                sma: String(updates.educationHistory.sma || '').trim().slice(0, 160),
+                smaYear: String(updates.educationHistory.smaYear || '').trim().slice(0, 20),
+                pt: String(updates.educationHistory.pt || '').trim().slice(0, 160),
+                ptYear: String(updates.educationHistory.ptYear || '').trim().slice(0, 20),
+              },
+            }
+          : {}),
+        ...(Array.isArray(updates.courses)
+          ? {
+              courses: updates.courses
+                .map((c) => String(c || '').trim().slice(0, 160))
+                .filter(Boolean)
+                .slice(0, 10),
+            }
+          : {}),
+        ...(Array.isArray(updates.achievements)
+          ? {
+              achievements: updates.achievements
+                .map((a) => String(a || '').trim().slice(0, 160))
+                .filter(Boolean)
+                .slice(0, 10),
+            }
+          : {}),
+        ...(typeof updates.status === 'string' && validStatuses.has(updates.status)
+          ? { status: updates.status }
+          : {}),
+        ...(updates.adminNotes !== undefined
+          ? { adminNotes: String(updates.adminNotes || '').trim().slice(0, 1000) }
+          : {}),
+        ...(updates.linkedStudentId
+          ? { linkedStudentId: String(updates.linkedStudentId).slice(0, 128) }
+          : {}),
         ...(updates.nid ? { nid: updates.nid } : {}),
         ...(updates.branchId
           ? { branchId: String(updates.branchId).trim().slice(0, 80) }
@@ -2335,10 +2585,115 @@ export function createApiApp(): Express {
           ? { branchName: String(updates.branchName).trim().slice(0, 120) }
           : {}),
       };
+
       sqlite
         .prepare('UPDATE registrations SET data_json = ? WHERE id = ?')
         .run(JSON.stringify(next), id);
-      res.json({ registration: next });
+
+      // Keep linked Student, PII, Assessments, and Payments synchronized
+      let updatedStudent: Student | null = null;
+      let updatedPii: StudentSensitivePii | null = null;
+      const updatedAssessments: Assessment[] = [];
+      const updatedPayments: StudentPayment[] = [];
+
+      if (next.linkedStudentId) {
+        const stuRow = sqlite
+          .prepare('SELECT data_json, pii_json FROM students WHERE id = ?')
+          .get(next.linkedStudentId) as
+          | { data_json: string; pii_json: string }
+          | undefined;
+        if (stuRow) {
+          const curStu = JSON.parse(stuRow.data_json) as Student;
+          const curPii = JSON.parse(stuRow.pii_json) as StudentSensitivePii;
+          const nextBranchId = next.branchId || curStu.branchId || 'pusat';
+          const nextBranchName =
+            next.branchName || curStu.branchName || 'Sekretariat Pusat';
+          const nextStuNid = next.nid || curStu.nid || curStu.nis;
+          const nextProgram: ProgramType =
+            curStu.program === 'TNI/POLRI' && next.program === 'TNI'
+              ? curStu.program
+              : next.program || curStu.program;
+
+          updatedStudent = {
+            ...curStu,
+            name: next.fullName || curStu.name,
+            nid: nextStuNid,
+            nis: nextStuNid,
+            gender: next.gender || curStu.gender,
+            program: nextProgram,
+            branchId: nextBranchId,
+            branchName: nextBranchName,
+          };
+          updatedPii = {
+            parentName: next.fatherName || next.motherName || curPii.parentName,
+            parentPhone: next.parentPhone || next.phone || curPii.parentPhone,
+            address: next.address || curPii.address,
+            targetAcademy:
+              curPii.targetAcademy === 'TNI / POLRI' && next.program === 'TNI'
+                ? curPii.targetAcademy
+                : next.program || curPii.targetAcademy,
+          };
+
+          sqlite
+            .prepare('UPDATE students SET data_json = ?, pii_json = ? WHERE id = ?')
+            .run(
+              JSON.stringify(updatedStudent),
+              JSON.stringify(updatedPii),
+              next.linkedStudentId
+            );
+
+          const assRows = sqlite
+            .prepare('SELECT id, data_json FROM assessments')
+            .all() as Array<{ id: string; data_json: string }>;
+          const updAssStmt = sqlite.prepare(
+            'UPDATE assessments SET data_json = ? WHERE id = ?'
+          );
+          for (const aRow of assRows) {
+            const ass = JSON.parse(aRow.data_json) as Assessment;
+            if (ass.studentId === next.linkedStudentId) {
+              const nextAss: Assessment = {
+                ...ass,
+                studentName: updatedStudent.name,
+                gender: updatedStudent.gender,
+                branchId: nextBranchId,
+                branchName: nextBranchName,
+                updatedBy: actor.uid,
+              };
+              updAssStmt.run(JSON.stringify(nextAss), aRow.id);
+              updatedAssessments.push(nextAss);
+            }
+          }
+
+          const payRows = sqlite
+            .prepare('SELECT id, data_json FROM payments')
+            .all() as Array<{ id: string; data_json: string }>;
+          const updPayStmt = sqlite.prepare(
+            'UPDATE payments SET data_json = ? WHERE id = ?'
+          );
+          for (const pRow of payRows) {
+            const pay = JSON.parse(pRow.data_json) as StudentPayment;
+            if (pay.studentId === next.linkedStudentId) {
+              const nextPay: StudentPayment = {
+                ...pay,
+                studentName: updatedStudent.name,
+                nid: nextStuNid,
+                program: updatedStudent.program,
+                updatedBy: actor.uid,
+              };
+              updPayStmt.run(JSON.stringify(nextPay), pRow.id);
+              updatedPayments.push(nextPay);
+            }
+          }
+        }
+      }
+
+      res.json({
+        registration: next,
+        updatedStudent,
+        updatedPii,
+        updatedAssessments,
+        updatedPayments,
+      });
     }
   );
 
@@ -2728,6 +3083,11 @@ export function createApiApp(): Express {
       sqlite
         .prepare(
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
+        )
+        .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
         )
         .run(JSON.stringify(true));
 

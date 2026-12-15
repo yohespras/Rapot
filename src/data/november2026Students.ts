@@ -2,6 +2,7 @@ import type {
   Assessment,
   GenderType,
   Student,
+  StudentRegistration,
   StudentSensitivePii,
 } from '../types';
 
@@ -180,14 +181,23 @@ export const NOVEMBER_2026_PARTICIPANTS: November2026ParticipantRow[] = [
   }),
 ];
 
+function buildEmailSlug(name: string, order: number): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 32);
+  return `${base || 'peserta'}.${String(order).padStart(3, '0')}`;
+}
+
 export function buildNovember2026DefaultPii(
-  _row: November2026ParticipantRow
+  row: November2026ParticipantRow
 ): StudentSensitivePii {
   return {
-    parentName: 'Belum diisi (edit menyusul)',
-    parentPhone: '-',
-    address: 'Belum diisi (edit menyusul)',
-    targetAcademy: 'TNI / POLRI (edit menyusul)',
+    parentName: `Orang Tua / Wali ${row.name}`.slice(0, 120),
+    parentPhone: 'Konfirmasi via Admin',
+    address: 'Sekretariat Bintang Cendikia (Dapat diedit sesuai domisili)',
+    targetAcademy: 'TNI / POLRI',
   };
 }
 
@@ -242,3 +252,62 @@ export function buildNovember2026AssessmentRecord(
     updatedBy: actorUid,
   };
 }
+
+export function buildNovember2026RegistrationId(studentId: string): string {
+  return studentId.replace(/^stu-/, 'reg-');
+}
+
+export function buildNovember2026RegistrationRecord(
+  row: November2026ParticipantRow,
+  authorizedUids: string[] = []
+): StudentRegistration {
+  const emailSlug = buildEmailSlug(row.name, row.order);
+  return {
+    id: buildNovember2026RegistrationId(row.studentId),
+    nid: row.nid,
+    registrationOrder: row.order,
+    registeredAtIso: NOVEMBER_2026_REGISTERED_AT_ISO,
+    branchId: 'pusat',
+    branchName: 'Sekretariat Pusat',
+    program: 'TNI',
+    gender: row.gender,
+    fullName: row.name,
+    birthPlace: 'Indonesia',
+    birthDate: '',
+    birthPlaceDate: 'Indonesia (Dapat diedit)',
+    ethnicity: 'Indonesia',
+    religion: 'Sesuai Identitas',
+    address: 'Sekretariat Bintang Cendikia (Dapat diedit sesuai domisili)',
+    phone: 'Konfirmasi via Admin',
+    parentPhone: 'Konfirmasi via Wali',
+    email: `${emailSlug}@peserta.bintangcendikia.id`,
+    fatherName: `Ayah / Wali ${row.name}`.slice(0, 120),
+    fatherJob: 'Wali Peserta (Dapat diedit)',
+    motherName: `Ibu / Wali ${row.name}`.slice(0, 120),
+    motherJob: 'Wali Peserta (Dapat diedit)',
+    siblingNames: 'Data keluarga dapat dilengkapi saat pembaruan biodata',
+    schoolStatus: 'LULUS',
+    schoolDetail: 'SMA / SMK / MA Sederajat (Gelombang I 2026)',
+    educationHistory: {
+      sd: 'SD / MI Sederajat',
+      sdYear: '2019',
+      smp: 'SMP / MTs Sederajat',
+      smpYear: '2022',
+      sma: 'SMA / SMK / MA Sederajat',
+      smaYear: '2025',
+      pt: '-',
+      ptYear: '-',
+    },
+    courses: ['Pembinaan Kesamaptaan Jasmani Bintang Cendikia'],
+    achievements: [
+      `Peringkat #${row.ranking} ${row.gender} Kesamaptaan November 2026 (Nilai ${row.totalNilai})`,
+    ],
+    photoDataUrl: '',
+    customFields: {},
+    status: 'DITERIMA',
+    adminNotes: `Peserta aktif Tes Kesamaptaan November 2026 (Peringkat #${row.ranking} ${row.gender}). Biodata siap dilengkapi/diedit.`,
+    linkedStudentId: row.studentId,
+    authorizedUids,
+  };
+}
+

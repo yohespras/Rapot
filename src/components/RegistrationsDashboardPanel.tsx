@@ -15,6 +15,7 @@ import {
   Settings2,
   Search,
   Eye,
+  Pencil,
   Trash2,
   UserPlus,
   Download,
@@ -29,9 +30,13 @@ import {
   Building2,
 } from 'lucide-react';
 import {
+  EducationHistoryRecord,
+  GenderType,
+  ProgramType,
   RegistrationFieldConfig,
   RegistrationFieldInputType,
   RegistrationStatus,
+  SchoolStatusType,
   SiteConfigData,
   StudentRegistration,
   UserRole,
@@ -46,22 +51,27 @@ import {
   resolveRegistrationBranch,
 } from '../lib/branches';
 import { formatBirthPlaceDate, splitBirthPlaceDate } from '../lib/birthInfo';
+import {
+  buildNovember2026RegistrationId,
+  NOVEMBER_2026_PARTICIPANTS,
+} from '../data/november2026Students';
+
+export type RegistrationUpdatePayload = Partial<
+  Omit<StudentRegistration, 'id' | 'createdAt' | 'updatedAt'>
+>;
 
 interface RegistrationsDashboardPanelProps {
   roleView: UserRole;
+  authMode?: 'firebase' | 'temp' | 'none' | null;
   registrations: StudentRegistration[];
   siteConfig: SiteConfigData;
   onUpdateRegistration: (
     id: string,
-    updates: Partial<
-      Pick<
-        StudentRegistration,
-        'status' | 'adminNotes' | 'linkedStudentId' | 'nid' | 'branchId' | 'branchName'
-      >
-    >
+    updates: RegistrationUpdatePayload
   ) => Promise<void>;
   onDeleteRegistration: (id: string) => Promise<void>;
   onPromoteToStudent: (reg: StudentRegistration) => Promise<void>;
+  onImportNovember2026Roster?: () => Promise<void>;
   onSaveSiteConfig: (nextConfig: SiteConfigData) => Promise<void>;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
   isDark?: boolean;
@@ -101,17 +111,21 @@ export const RegistrationsDashboardPanel: React.FC<
   RegistrationsDashboardPanelProps
 > = ({
   roleView,
+  authMode = 'temp',
   registrations,
   siteConfig,
   onUpdateRegistration,
   onDeleteRegistration,
   onPromoteToStudent,
+  onImportNovember2026Roster,
   onSaveSiteConfig,
   onStatusToast,
   isDark = false,
 }) => {
   const canManageForm = roleView === 'team_it';
   const canMutate = roleView === 'team_it' || roleView === 'pengajar';
+  const canEditFullBiodata =
+    canMutate && (authMode === 'temp' || roleView === 'team_it');
   const isReadOnlyAdmin = roleView === 'admin';
   const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
 
@@ -122,16 +136,63 @@ export const RegistrationsDashboardPanel: React.FC<
   const [genderFilter, setGenderFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  // Detail modal states
+  // Detail & Biodata Edit modal states
   const [selectedReg, setSelectedReg] = useState<StudentRegistration | null>(null);
+  const [isEditingBiodata, setIsEditingBiodata] = useState(false);
   const [modalStatus, setModalStatus] = useState<RegistrationStatus>('BARU');
   const [modalNid, setModalNid] = useState('');
   const [modalBranchId, setModalBranchId] = useState<string>(PRIMARY_BRANCH_ID);
   const [modalNotes, setModalNotes] = useState('');
+  const [editFullName, setEditFullName] = useState('');
+  const [editProgram, setEditProgram] =
+    useState<Exclude<ProgramType, 'TNI/POLRI'>>('TNI');
+  const [editGender, setEditGender] = useState<GenderType>('PUTRA');
+  const [editBirthPlace, setEditBirthPlace] = useState('');
+  const [editBirthDate, setEditBirthDate] = useState('');
+  const [editBirthPlaceDate, setEditBirthPlaceDate] = useState('');
+  const [editEthnicity, setEditEthnicity] = useState('');
+  const [editReligion, setEditReligion] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editParentPhone, setEditParentPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [editFatherName, setEditFatherName] = useState('');
+  const [editFatherJob, setEditFatherJob] = useState('');
+  const [editMotherName, setEditMotherName] = useState('');
+  const [editMotherJob, setEditMotherJob] = useState('');
+  const [editSiblingNames, setEditSiblingNames] = useState('');
+  const [editSchoolStatus, setEditSchoolStatus] =
+    useState<SchoolStatusType>('LULUS');
+  const [editSchoolDetail, setEditSchoolDetail] = useState('');
+  const [editEducation, setEditEducation] = useState<EducationHistoryRecord>({
+    sd: '',
+    sdYear: '',
+    smp: '',
+    smpYear: '',
+    sma: '',
+    smaYear: '',
+    pt: '',
+    ptYear: '',
+  });
+  const [editCoursesText, setEditCoursesText] = useState('');
+  const [editAchievementsText, setEditAchievementsText] = useState('');
   const [busyAction, setBusyAction] = useState(false);
+  const [importingNov2026, setImportingNov2026] = useState(false);
   const [downloadingBiodataId, setDownloadingBiodataId] = useState<string | null>(
     null
   );
+
+  const missingNov2026Count = useMemo(() => {
+    const existingIds = new Set(registrations.map((r) => r.id));
+    const linkedIds = new Set(
+      registrations.map((r) => r.linkedStudentId).filter(Boolean)
+    );
+    return NOVEMBER_2026_PARTICIPANTS.filter(
+      (p) =>
+        !existingIds.has(buildNovember2026RegistrationId(p.studentId)) &&
+        !linkedIds.has(p.studentId)
+    ).length;
+  }, [registrations]);
 
   // Form field settings state
   const [fieldsDraft, setFieldsDraft] = useState<RegistrationFieldConfig[]>(
@@ -362,8 +423,9 @@ export const RegistrationsDashboardPanel: React.FC<
     }
   };
 
-  const openModal = (reg: StudentRegistration) => {
+  const openModal = (reg: StudentRegistration, startInEditMode = false) => {
     setSelectedReg(reg);
+    setIsEditingBiodata(Boolean(startInEditMode && canEditFullBiodata));
     setModalStatus(reg.status);
     setModalNid(
       reg.nid ||
@@ -371,6 +433,55 @@ export const RegistrationsDashboardPanel: React.FC<
     );
     setModalBranchId(resolveRegistrationBranch(reg, siteConfig).branchId);
     setModalNotes(reg.adminNotes || '');
+    setEditFullName(reg.fullName || '');
+    setEditProgram(reg.program || 'TNI');
+    setEditGender(reg.gender || 'PUTRA');
+    const split = splitBirthPlaceDate(reg);
+    setEditBirthPlace(reg.birthPlace || (split.birthPlace !== '-' ? split.birthPlace : ''));
+    setEditBirthDate(reg.birthDate || '');
+    setEditBirthPlaceDate(reg.birthPlaceDate || '');
+    setEditEthnicity(reg.ethnicity || '');
+    setEditReligion(reg.religion || '');
+    setEditPhone(reg.phone || '');
+    setEditParentPhone(reg.parentPhone || '');
+    setEditEmail(reg.email || '');
+    setEditAddress(reg.address || '');
+    setEditFatherName(reg.fatherName || '');
+    setEditFatherJob(reg.fatherJob || '');
+    setEditMotherName(reg.motherName || '');
+    setEditMotherJob(reg.motherJob || '');
+    setEditSiblingNames(reg.siblingNames || '');
+    setEditSchoolStatus(reg.schoolStatus || '');
+    setEditSchoolDetail(reg.schoolDetail || '');
+    setEditEducation({
+      sd: reg.educationHistory?.sd || '',
+      sdYear: reg.educationHistory?.sdYear || '',
+      smp: reg.educationHistory?.smp || '',
+      smpYear: reg.educationHistory?.smpYear || '',
+      sma: reg.educationHistory?.sma || '',
+      smaYear: reg.educationHistory?.smaYear || '',
+      pt: reg.educationHistory?.pt || '',
+      ptYear: reg.educationHistory?.ptYear || '',
+    });
+    setEditCoursesText((reg.courses || []).join('\n'));
+    setEditAchievementsText((reg.achievements || []).join('\n'));
+  };
+
+  const handleImportMissingNov2026 = async () => {
+    if (!onImportNovember2026Roster || importingNov2026) return;
+    setImportingNov2026(true);
+    try {
+      await onImportNovember2026Roster();
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error
+          ? err.message
+          : 'Gagal melengkapi biodata peserta November 2026.',
+        'error'
+      );
+    } finally {
+      setImportingNov2026(false);
+    }
   };
 
   const handleSaveModalStatus = async () => {
@@ -410,6 +521,104 @@ export const RegistrationsDashboardPanel: React.FC<
     } catch (err) {
       onStatusToast(
         err instanceof Error ? err.message : 'Gagal memperbarui status.',
+        'error'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleSaveFullBiodata = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedReg || !canEditFullBiodata) return;
+
+    const cleanFullName = editFullName.trim().slice(0, 120);
+    if (!cleanFullName) {
+      onStatusToast('Nama lengkap peserta wajib diisi.', 'error');
+      return;
+    }
+    const cleanNid = sanitizeNidInput(modalNid);
+    if (!cleanNid) {
+      onStatusToast(
+        'NID tidak boleh kosong dan hanya boleh berisi huruf, angka, atau tanda hubung.',
+        'error'
+      );
+      return;
+    }
+
+    const resolvedBranch = resolveBranchSelection(siteConfig, modalBranchId);
+    const cleanBirthPlace = editBirthPlace.trim().slice(0, 80);
+    const cleanBirthDate = editBirthDate.trim().slice(0, 20);
+    const computedBirthPlaceDate = (
+      formatBirthPlaceDate(cleanBirthPlace, cleanBirthDate) ||
+      editBirthPlaceDate.trim() ||
+      cleanBirthPlace ||
+      '-'
+    ).slice(0, 120);
+
+    const cleanEducation: EducationHistoryRecord = {
+      sd: editEducation.sd.trim().slice(0, 160),
+      sdYear: editEducation.sdYear.trim().slice(0, 20),
+      smp: editEducation.smp.trim().slice(0, 160),
+      smpYear: editEducation.smpYear.trim().slice(0, 20),
+      sma: editEducation.sma.trim().slice(0, 160),
+      smaYear: editEducation.smaYear.trim().slice(0, 20),
+      pt: editEducation.pt.trim().slice(0, 160),
+      ptYear: editEducation.ptYear.trim().slice(0, 20),
+    };
+
+    const cleanCourses = editCoursesText
+      .split(/\r?\n/)
+      .map((s) => s.trim().slice(0, 160))
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const cleanAchievements = editAchievementsText
+      .split(/\r?\n/)
+      .map((s) => s.trim().slice(0, 160))
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const updates: RegistrationUpdatePayload = {
+      fullName: cleanFullName,
+      program: editProgram,
+      gender: editGender,
+      birthPlace: cleanBirthPlace,
+      birthDate: cleanBirthDate,
+      birthPlaceDate: computedBirthPlaceDate,
+      ethnicity: editEthnicity.trim().slice(0, 60),
+      religion: editReligion.trim().slice(0, 40),
+      phone: editPhone.trim().slice(0, 32),
+      parentPhone: editParentPhone.trim().slice(0, 32),
+      email: editEmail.trim().slice(0, 160),
+      address: editAddress.trim().slice(0, 400),
+      fatherName: editFatherName.trim().slice(0, 120),
+      fatherJob: editFatherJob.trim().slice(0, 100),
+      motherName: editMotherName.trim().slice(0, 120),
+      motherJob: editMotherJob.trim().slice(0, 100),
+      siblingNames: editSiblingNames.trim().slice(0, 400),
+      schoolStatus: editSchoolStatus,
+      schoolDetail: editSchoolDetail.trim().slice(0, 160),
+      educationHistory: cleanEducation,
+      courses: cleanCourses,
+      achievements: cleanAchievements,
+      status: modalStatus,
+      nid: cleanNid,
+      branchId: resolvedBranch.branchId,
+      branchName: resolvedBranch.branchName,
+      adminNotes: modalNotes.trim().slice(0, 1000),
+    };
+
+    setBusyAction(true);
+    try {
+      await onUpdateRegistration(selectedReg.id, updates);
+      setModalNid(cleanNid);
+      setSelectedReg((prev) => (prev ? { ...prev, ...updates } : null));
+      setIsEditingBiodata(false);
+      onStatusToast(`Biodata ${cleanFullName} berhasil diperbarui.`, 'success');
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal menyimpan perubahan biodata.',
         'error'
       );
     } finally {
@@ -710,6 +919,30 @@ export const RegistrationsDashboardPanel: React.FC<
       {/* Tab 1: Daftar Pendaftar */}
       {activeTab === 'list' && (
         <div className="space-y-5">
+          {canMutate && onImportNovember2026Roster && missingNov2026Count > 0 && (
+            <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-200">
+                <strong className="text-[#0F4C81] dark:text-sky-300">
+                  {missingNov2026Count} peserta Tes November 2026
+                </strong>{' '}
+                belum masuk ke daftar biodata pendaftar. Klik untuk mengisi biodata awal semua peserta agar dapat diedit kapan saja.
+              </div>
+              <button
+                type="button"
+                disabled={importingNov2026}
+                onClick={handleImportMissingNov2026}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>
+                  {importingNov2026
+                    ? 'Memasukkan Biodata...'
+                    : `Isi ${missingNov2026Count} Biodata November 2026`}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Pemisahan Pendaftaran per Cabang Bimbel */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1125,12 +1358,23 @@ export const RegistrationsDashboardPanel: React.FC<
                           <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => openModal(reg)}
+                              onClick={() => openModal(reg, false)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] whitespace-nowrap"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>Biodata</span>
                             </button>
+                            {canEditFullBiodata && (
+                              <button
+                                type="button"
+                                onClick={() => openModal(reg, true)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-md hover:bg-amber-100 dark:hover:bg-amber-900/50 whitespace-nowrap"
+                                title={`Edit biodata ${reg.fullName}`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={downloadingBiodataId === reg.id}
@@ -1404,7 +1648,7 @@ export const RegistrationsDashboardPanel: React.FC<
         </div>
       )}
 
-      {/* Biodata Siswa Detail Modal */}
+      {/* Biodata Siswa Detail & Edit Modal */}
       {selectedReg && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
@@ -1420,50 +1664,77 @@ export const RegistrationsDashboardPanel: React.FC<
                 <BintangCendekiaLogo size="sm" />
                 <div className="min-w-0">
                   <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                    BIODATA SISWA · {selectedReg.fullName}
+                    {isEditingBiodata ? 'EDIT BIODATA' : 'BIODATA SISWA'} ·{' '}
+                    {isEditingBiodata ? editFullName || selectedReg.fullName : selectedReg.fullName}
                   </h3>
                   <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                    NID: {sanitizeNidInput(modalNid) || selectedReg.nid || '-'} · {selectedReg.id} · {selectedReg.program} · {selectedReg.gender} ·{' '}
+                    NID: {sanitizeNidInput(modalNid) || selectedReg.nid || '-'} · {selectedReg.id} ·{' '}
+                    {isEditingBiodata ? editProgram : selectedReg.program} ·{' '}
+                    {isEditingBiodata ? editGender : selectedReg.gender} ·{' '}
                     {resolveBranchSelection(siteConfig, modalBranchId, selectedReg.branchName).branchName}
                   </p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 print:hidden">
-                <button
-                  type="button"
-                  disabled={downloadingBiodataId === selectedReg.id}
-                  onClick={() => {
-                    const resolvedBranch = resolveBranchSelection(
-                      siteConfig,
-                      modalBranchId,
-                      selectedReg.branchName
-                    );
-                    handleDownloadBiodataPdf({
-                      ...selectedReg,
-                      nid: sanitizeNidInput(modalNid) || selectedReg.nid,
-                      branchId: resolvedBranch.branchId,
-                      branchName: resolvedBranch.branchName,
-                      status: modalStatus,
-                      adminNotes: modalNotes.trim() || selectedReg.adminNotes,
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 transition-colors whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>
-                    {downloadingBiodataId === selectedReg.id
-                      ? 'Menyiapkan PDF...'
-                      : 'Unduh Biodata PDF'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg whitespace-nowrap"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Cetak</span>
-                </button>
+                {canEditFullBiodata && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isEditingBiodata) {
+                        openModal(selectedReg, false);
+                      } else {
+                        setIsEditingBiodata(true);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                      isEditingBiodata
+                        ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600'
+                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                    }`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>{isEditingBiodata ? 'Batal Edit' : 'Edit Biodata'}</span>
+                  </button>
+                )}
+                {!isEditingBiodata && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={downloadingBiodataId === selectedReg.id}
+                      onClick={() => {
+                        const resolvedBranch = resolveBranchSelection(
+                          siteConfig,
+                          modalBranchId,
+                          selectedReg.branchName
+                        );
+                        handleDownloadBiodataPdf({
+                          ...selectedReg,
+                          nid: sanitizeNidInput(modalNid) || selectedReg.nid,
+                          branchId: resolvedBranch.branchId,
+                          branchName: resolvedBranch.branchName,
+                          status: modalStatus,
+                          adminNotes: modalNotes.trim() || selectedReg.adminNotes,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60 transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {downloadingBiodataId === selectedReg.id
+                          ? 'Menyiapkan PDF...'
+                          : 'Unduh Biodata PDF'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Cetak</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedReg(null)}
@@ -1475,244 +1746,387 @@ export const RegistrationsDashboardPanel: React.FC<
               </div>
             </div>
 
-            <div className="p-6 space-y-6">
-              {/* Top: Biodata + 4x6 Photo */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-                <div className="md:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Cabang Bimbel</p>
-                    <p className="font-semibold text-teal-700 dark:text-teal-400">
-                      {resolveRegistrationBranch(selectedReg, siteConfig).branchName}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Program / Kategori</p>
-                    <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
-                      {selectedReg.program} · {selectedReg.gender}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Status Pendidikan</p>
-                    <p className="font-semibold">
-                      {selectedReg.schoolStatus === 'LULUS'
-                        ? 'Sudah Lulus'
-                        : selectedReg.schoolStatus === 'MASIH_SEKOLAH'
-                        ? 'Masih Sekolah'
-                        : '-'}{' '}
-                      {selectedReg.schoolDetail ? `(${selectedReg.schoolDetail})` : ''}
-                    </p>
-                  </div>
-                  {(() => {
-                    const birthSplit = splitBirthPlaceDate(selectedReg);
-                    return (
-                      <>
-                        <div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">Tempat Lahir</p>
-                          <p className="font-medium">{birthSplit.birthPlace}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">Tanggal Lahir</p>
-                          <p className="font-medium">{birthSplit.birthDateDisplay}</p>
-                        </div>
-                      </>
-                    );
-                  })()}
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Suku / Agama</p>
-                    <p className="font-medium">
-                      {selectedReg.ethnicity || '-'} · {selectedReg.religion || '-'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">No. HP Siswa</p>
-                    <p className="font-mono">{selectedReg.phone || '-'}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Nomor Telepon Orang Tua
-                    </p>
-                    <p className="font-mono font-semibold text-[#0F4C81] dark:text-sky-400">
-                      {selectedReg.parentPhone || '-'}
-                    </p>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Email &amp; Alamat</p>
-                    <p className="font-medium">
-                      {selectedReg.email || '-'} · {selectedReg.address || '-'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Ayah &amp; Pekerjaan</p>
-                    <p className="font-medium">
-                      {selectedReg.fatherName || '-'} ({selectedReg.fatherJob || '-'})
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Ibu &amp; Pekerjaan</p>
-                    <p className="font-medium">
-                      {selectedReg.motherName || '-'} ({selectedReg.motherJob || '-'})
-                    </p>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Nama Saudara</p>
-                    <p className="font-medium">{selectedReg.siblingNames || '-'}</p>
-                  </div>
+            {isEditingBiodata && canEditFullBiodata ? (
+              <form onSubmit={handleSaveFullBiodata} className="p-6 space-y-6">
+                <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                  Perbarui biodata lengkap peserta di bawah ini. Jika peserta sudah berstatus Siswa Aktif, nama, NID, gender, cabang, dan kontak wali juga ikut diperbarui.
                 </div>
 
-                <div className="md:col-span-3 flex flex-col items-center">
-                  <div className="w-32 aspect-[3/4] rounded-lg overflow-hidden border-2 border-[#B91C1C] bg-[#C81E1E] flex items-center justify-center text-white text-xs font-semibold">
-                    {selectedReg.photoDataUrl ? (
-                      <img
-                        src={selectedReg.photoDataUrl}
-                        alt={selectedReg.fullName}
-                        className="w-full h-full object-cover"
+                {/* Identitas & Kontak */}
+                <div className="space-y-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Identitas &amp; Kontak Siswa
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Nama Lengkap
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
+                        value={editFullName}
+                        onChange={(e) => setEditFullName(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                       />
-                    ) : (
-                      <span>Tidak ada foto</span>
-                    )}
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        NID Siswa
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={40}
+                        value={modalNid}
+                        onChange={(e) => setModalNid(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Program Bimbel
+                      </label>
+                      <select
+                        value={editProgram}
+                        onChange={(e) =>
+                          setEditProgram(
+                            e.target.value as Exclude<ProgramType, 'TNI/POLRI'>
+                          )
+                        }
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        <option value="TNI">TNI</option>
+                        <option value="POLRI">POLRI</option>
+                        <option value="KEDINASAN">KEDINASAN</option>
+                        <option value="CPNS">CPNS</option>
+                        <option value="PPPK">PPPK</option>
+                        <option value="BUMN">BUMN</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Kategori Gender
+                      </label>
+                      <select
+                        value={editGender}
+                        onChange={(e) => setEditGender(e.target.value as GenderType)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        <option value="PUTRA">PUTRA</option>
+                        <option value="PUTRI">PUTRI</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Cabang Bimbel
+                      </label>
+                      <select
+                        value={modalBranchId}
+                        onChange={(e) => setModalBranchId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        {branchOptions.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Tempat Lahir
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={editBirthPlace}
+                        onChange={(e) => setEditBirthPlace(e.target.value)}
+                        placeholder="Kota kelahiran"
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Tanggal Lahir
+                      </label>
+                      <input
+                        type="date"
+                        value={editBirthDate}
+                        onChange={(e) => setEditBirthDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Suku Bangsa
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={editEthnicity}
+                        onChange={(e) => setEditEthnicity(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Agama
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={editReligion}
+                        onChange={(e) => setEditReligion(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        No. HP / WhatsApp Siswa
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={32}
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        No. HP Orang Tua / Wali
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={32}
+                        value={editParentPhone}
+                        onChange={(e) => setEditParentPhone(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Email Peserta
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={160}
+                        value={editEmail}
+                        onChange={(e) => setEditEmail(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Alamat Domisili Lengkap
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={400}
+                        value={editAddress}
+                        onChange={(e) => setEditAddress(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
                   </div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-                    Pas Photo 4x6 Merah
-                  </span>
-                  {selectedReg.photoDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPhoto(selectedReg)}
-                      className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Unduh Foto 4x6</span>
-                    </button>
-                  )}
                 </div>
-              </div>
 
-              {/* Education, Courses, Achievements */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t border-slate-200 dark:border-slate-800">
-                <div>
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                    Riwayat Pendidikan
+                {/* Data Keluarga */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Data Orang Tua &amp; Keluarga
                   </h4>
-                  <div className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden text-xs">
-                    <table className="w-full">
-                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {[
-                          ['SD', selectedReg.educationHistory.sd, selectedReg.educationHistory.sdYear],
-                          ['SMP', selectedReg.educationHistory.smp, selectedReg.educationHistory.smpYear],
-                          ['SMA', selectedReg.educationHistory.sma, selectedReg.educationHistory.smaYear],
-                          ['PT', selectedReg.educationHistory.pt, selectedReg.educationHistory.ptYear],
-                        ].map(([lvl, name, yr]) => (
-                          <tr key={lvl}>
-                            <td className="px-3 py-2 font-semibold w-14 bg-slate-50 dark:bg-slate-800">
-                              {lvl}
-                            </td>
-                            <td className="px-3 py-2">{name || '-'}</td>
-                            <td className="px-3 py-2 font-mono w-20 text-right">
-                              {yr || '-'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Nama Ayah / Wali
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={editFatherName}
+                        onChange={(e) => setEditFatherName(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Pekerjaan Ayah
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={editFatherJob}
+                        onChange={(e) => setEditFatherJob(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Nama Ibu / Wali
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={editMotherName}
+                        onChange={(e) => setEditMotherName(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Pekerjaan Ibu
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={editMotherJob}
+                        onChange={(e) => setEditMotherJob(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Nama Saudara Kandung
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={400}
+                        value={editSiblingNames}
+                        onChange={(e) => setEditSiblingNames(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="space-y-4">
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Kursus / Pelatihan
-                    </h4>
-                    {selectedReg.courses.length > 0 ? (
-                      <ol className="list-decimal pl-5 text-xs space-y-1">
-                        {selectedReg.courses.map((c, i) => (
-                          <li key={i}>{c}</li>
-                        ))}
-                      </ol>
-                    ) : (
-                      <p className="text-xs text-slate-400">-</p>
-                    )}
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Prestasi
-                    </h4>
-                    {selectedReg.achievements.length > 0 ? (
-                      <ol className="list-decimal pl-5 text-xs space-y-1">
-                        {selectedReg.achievements.map((a, i) => (
-                          <li key={i}>{a}</li>
-                        ))}
-                      </ol>
-                    ) : (
-                      <p className="text-xs text-slate-400">-</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Custom Fields */}
-              {Object.keys(selectedReg.customFields || {}).length > 0 && (
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                    Kolom Tambahan
+                {/* Pendidikan, Kursus & Prestasi */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Pendidikan, Pelatihan &amp; Prestasi
                   </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Status Sekolah
+                      </label>
+                      <select
+                        value={editSchoolStatus}
+                        onChange={(e) =>
+                          setEditSchoolStatus(e.target.value as SchoolStatusType)
+                        }
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        <option value="LULUS">Sudah Lulus</option>
+                        <option value="MASIH_SEKOLAH">Masih Sekolah</option>
+                        <option value="">Belum Ditentukan</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Asal Sekolah / Tahun Lulus / Kelas
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={160}
+                        value={editSchoolDetail}
+                        onChange={(e) => setEditSchoolDetail(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    {Object.entries(selectedReg.customFields).map(([k, v]) => (
-                      <div key={k} className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-lg">
-                        <p className="text-slate-500 dark:text-slate-400">{k}</p>
-                        <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                          {v}
-                        </p>
+                    {(
+                      [
+                        ['SD', 'sd', 'sdYear'],
+                        ['SMP', 'smp', 'smpYear'],
+                        ['SMA / SMK / MA', 'sma', 'smaYear'],
+                        ['Perguruan Tinggi', 'pt', 'ptYear'],
+                      ] as const
+                    ).map(([label, nameKey, yearKey]) => (
+                      <div
+                        key={nameKey}
+                        className="grid grid-cols-3 gap-2 p-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        <div className="col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            {label}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            value={editEducation[nameKey]}
+                            onChange={(e) =>
+                              setEditEducation((prev) => ({
+                                ...prev,
+                                [nameKey]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Tahun
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={20}
+                            value={editEducation[yearKey]}
+                            onChange={(e) =>
+                              setEditEducation((prev) => ({
+                                ...prev,
+                                [yearKey]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
+                          />
+                        </div>
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
 
-              {/* Staff Decision Box */}
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4 print:hidden">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Cabang Bimbel
-                    </label>
-                    <select
-                      value={modalBranchId}
-                      disabled={!canMutate}
-                      onChange={(e) => setModalBranchId(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
-                    >
-                      {branchOptions.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Kursus / Pelatihan (1 baris per item)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={editCoursesText}
+                        onChange={(e) => setEditCoursesText(e.target.value)}
+                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Prestasi (1 baris per item)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={editAchievementsText}
+                        onChange={(e) => setEditAchievementsText(e.target.value)}
+                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
                   </div>
+                </div>
+
+                {/* Status & Catatan */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs">
                   <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      NID Siswa (Otomatis · Dapat Diedit)
-                    </label>
-                    <input
-                      type="text"
-                      value={modalNid}
-                      disabled={!canMutate}
-                      onChange={(e) => setModalNid(e.target.value)}
-                      placeholder="031-12-2026"
-                      maxLength={40}
-                      className="w-full px-3 py-2 text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[#0F4C81] dark:text-sky-300 disabled:opacity-60"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
                       Status Verifikasi
                     </label>
                     <select
                       value={modalStatus}
-                      disabled={!canMutate}
                       onChange={(e) =>
                         setModalStatus(e.target.value as RegistrationStatus)
                       }
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                     >
                       <option value="BARU">Baru Masuk</option>
                       <option value="DITERIMA">Diterima</option>
@@ -1720,56 +2134,338 @@ export const RegistrationsDashboardPanel: React.FC<
                       <option value="DITOLAK">Ditolak</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
                       Catatan Admin / Pembina
                     </label>
                     <input
                       type="text"
+                      maxLength={1000}
                       value={modalNotes}
-                      disabled={!canMutate}
                       onChange={(e) => setModalNotes(e.target.value)}
-                      placeholder="Catatan kelengkapan berkas atau penempatan kelas..."
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Format NID bawaan: urutan pendaftaran - bulan - tahun saat daftar pertama (mis.{' '}
-                  <span className="font-mono">031-12-2026</span>). Dapat diedit bila diperlukan sebelum atau sesudah siswa diterima.
-                </p>
 
-                {canMutate ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={handleSaveModalStatus}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>Simpan Status, Cabang &amp; Catatan</span>
-                    </button>
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => openModal(selectedReg, false)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyAction}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {busyAction ? 'Menyimpan...' : 'Simpan Perubahan Biodata'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-6 space-y-6">
+                {/* Top: Biodata + 4x6 Photo */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                  <div className="md:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Cabang Bimbel</p>
+                      <p className="font-semibold text-teal-700 dark:text-teal-400">
+                        {resolveRegistrationBranch(selectedReg, siteConfig).branchName}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Program / Kategori</p>
+                      <p className="font-semibold text-[#0F4C81] dark:text-sky-400">
+                        {selectedReg.program} · {selectedReg.gender}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Status Pendidikan</p>
+                      <p className="font-semibold">
+                        {selectedReg.schoolStatus === 'LULUS'
+                          ? 'Sudah Lulus'
+                          : selectedReg.schoolStatus === 'MASIH_SEKOLAH'
+                          ? 'Masih Sekolah'
+                          : '-'}{' '}
+                        {selectedReg.schoolDetail ? `(${selectedReg.schoolDetail})` : ''}
+                      </p>
+                    </div>
+                    {(() => {
+                      const birthSplit = splitBirthPlaceDate(selectedReg);
+                      return (
+                        <>
+                          <div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Tempat Lahir</p>
+                            <p className="font-medium">{birthSplit.birthPlace}</p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Tanggal Lahir</p>
+                            <p className="font-medium">{birthSplit.birthDateDisplay}</p>
+                          </div>
+                        </>
+                      );
+                    })()}
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Suku / Agama</p>
+                      <p className="font-medium">
+                        {selectedReg.ethnicity || '-'} · {selectedReg.religion || '-'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">No. HP Siswa</p>
+                      <p className="font-mono">{selectedReg.phone || '-'}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Nomor Telepon Orang Tua
+                      </p>
+                      <p className="font-mono font-semibold text-[#0F4C81] dark:text-sky-400">
+                        {selectedReg.parentPhone || '-'}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Email &amp; Alamat</p>
+                      <p className="font-medium">
+                        {selectedReg.email || '-'} · {selectedReg.address || '-'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Ayah &amp; Pekerjaan</p>
+                      <p className="font-medium">
+                        {selectedReg.fatherName || '-'} ({selectedReg.fatherJob || '-'})
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Ibu &amp; Pekerjaan</p>
+                      <p className="font-medium">
+                        {selectedReg.motherName || '-'} ({selectedReg.motherJob || '-'})
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Nama Saudara</p>
+                      <p className="font-medium">{selectedReg.siblingNames || '-'}</p>
+                    </div>
+                  </div>
 
-                    {!selectedReg.linkedStudentId && (
+                  <div className="md:col-span-3 flex flex-col items-center">
+                    <div className="w-32 aspect-[3/4] rounded-lg overflow-hidden border-2 border-[#B91C1C] bg-[#C81E1E] flex items-center justify-center text-white text-xs font-semibold">
+                      {selectedReg.photoDataUrl ? (
+                        <img
+                          src={selectedReg.photoDataUrl}
+                          alt={selectedReg.fullName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span>Tidak ada foto</span>
+                      )}
+                    </div>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                      Pas Photo 4x6 Merah
+                    </span>
+                    {selectedReg.photoDataUrl && (
                       <button
                         type="button"
-                        disabled={busyAction}
-                        onClick={() => handlePromoteClick(selectedReg)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                        onClick={() => handleDownloadPhoto(selectedReg)}
+                        className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors"
                       >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Terima ke Daftar Siswa Aktif</span>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Unduh Foto 4x6</span>
                       </button>
                     )}
                   </div>
-                ) : (
-                  <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
-                    Mode Lihat Saja (Admin): Hanya Team IT atau Pengajar yang dapat mengubah status, NID, atau menerima calon siswa.
-                  </p>
+                </div>
+
+                {/* Education, Courses, Achievements */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                      Riwayat Pendidikan
+                    </h4>
+                    <div className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden text-xs">
+                      <table className="w-full">
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {[
+                            ['SD', selectedReg.educationHistory.sd, selectedReg.educationHistory.sdYear],
+                            ['SMP', selectedReg.educationHistory.smp, selectedReg.educationHistory.smpYear],
+                            ['SMA', selectedReg.educationHistory.sma, selectedReg.educationHistory.smaYear],
+                            ['PT', selectedReg.educationHistory.pt, selectedReg.educationHistory.ptYear],
+                          ].map(([lvl, name, yr]) => (
+                            <tr key={lvl}>
+                              <td className="px-3 py-2 font-semibold w-14 bg-slate-50 dark:bg-slate-800">
+                                {lvl}
+                              </td>
+                              <td className="px-3 py-2">{name || '-'}</td>
+                              <td className="px-3 py-2 font-mono w-20 text-right">
+                                {yr || '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                        Kursus / Pelatihan
+                      </h4>
+                      {selectedReg.courses.length > 0 ? (
+                        <ol className="list-decimal pl-5 text-xs space-y-1">
+                          {selectedReg.courses.map((c, i) => (
+                            <li key={i}>{c}</li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="text-xs text-slate-400">-</p>
+                      )}
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                        Prestasi
+                      </h4>
+                      {selectedReg.achievements.length > 0 ? (
+                        <ol className="list-decimal pl-5 text-xs space-y-1">
+                          {selectedReg.achievements.map((a, i) => (
+                            <li key={i}>{a}</li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="text-xs text-slate-400">-</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Custom Fields */}
+                {Object.keys(selectedReg.customFields || {}).length > 0 && (
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                      Kolom Tambahan
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      {Object.entries(selectedReg.customFields).map(([k, v]) => (
+                        <div key={k} className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                          <p className="text-slate-500 dark:text-slate-400">{k}</p>
+                          <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {v}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
+
+                {/* Staff Decision Box */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4 print:hidden">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Cabang Bimbel
+                      </label>
+                      <select
+                        value={modalBranchId}
+                        disabled={!canMutate}
+                        onChange={(e) => setModalBranchId(e.target.value)}
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
+                      >
+                        {branchOptions.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        NID Siswa (Otomatis · Dapat Diedit)
+                      </label>
+                      <input
+                        type="text"
+                        value={modalNid}
+                        disabled={!canMutate}
+                        onChange={(e) => setModalNid(e.target.value)}
+                        placeholder="031-12-2026"
+                        maxLength={40}
+                        className="w-full px-3 py-2 text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[#0F4C81] dark:text-sky-300 disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Status Verifikasi
+                      </label>
+                      <select
+                        value={modalStatus}
+                        disabled={!canMutate}
+                        onChange={(e) =>
+                          setModalStatus(e.target.value as RegistrationStatus)
+                        }
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
+                      >
+                        <option value="BARU">Baru Masuk</option>
+                        <option value="DITERIMA">Diterima</option>
+                        <option value="CADANGAN">Cadangan</option>
+                        <option value="DITOLAK">Ditolak</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Catatan Admin / Pembina
+                      </label>
+                      <input
+                        type="text"
+                        value={modalNotes}
+                        disabled={!canMutate}
+                        onChange={(e) => setModalNotes(e.target.value)}
+                        placeholder="Catatan kelengkapan berkas atau penempatan kelas..."
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Format NID bawaan: urutan pendaftaran - bulan - tahun saat daftar pertama (mis.{' '}
+                    <span className="font-mono">031-12-2026</span>). Dapat diedit bila diperlukan sebelum atau sesudah siswa diterima.
+                  </p>
+
+                  {canMutate ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={handleSaveModalStatus}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Simpan Status, Cabang &amp; Catatan</span>
+                      </button>
+
+                      {!selectedReg.linkedStudentId && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => handlePromoteClick(selectedReg)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>Terima ke Daftar Siswa Aktif</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                      Mode Lihat Saja (Admin): Hanya Team IT atau Pengajar yang dapat mengubah status, NID, atau menerima calon siswa.
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}
