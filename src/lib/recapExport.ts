@@ -16,6 +16,7 @@ import { resolveAssessmentBranch } from './branches';
 export type RecapCategoryFilter =
   | 'ALL'
   | 'KESAMAPTAAN_TNI_POLRI'
+  | 'PSIKOTES_TNI_POLRI'
   | 'SAMAPTAAN_KEDINASAN'
   | 'KEDINASAN'
   | 'CPNS'
@@ -31,6 +32,9 @@ export function getRecapGroupForAssessment(
       ? 'KESAMAPTAAN_TNI_POLRI'
       : 'SAMAPTAAN_KEDINASAN';
   }
+  if (assessment.category === 'PSIKOTES') {
+    return 'PSIKOTES_TNI_POLRI';
+  }
   return assessment.category;
 }
 
@@ -40,6 +44,8 @@ export function getRecapGroupLabel(
   switch (group) {
     case 'KESAMAPTAAN_TNI_POLRI':
       return 'Kesamaptaan TNI & POLRI';
+    case 'PSIKOTES_TNI_POLRI':
+      return 'Psikotes TNI & POLRI';
     case 'SAMAPTAAN_KEDINASAN':
       return 'Samaptaan Kebugaran Kedinasan';
     case 'KEDINASAN':
@@ -86,6 +92,7 @@ export function downloadAllRecapExcel(params: {
       const stu = studentById.get(a.studentId);
       const group = getRecapGroupForAssessment(a, stu);
       const isKes = a.category === 'KESAMAPTAAN';
+      const isPsi = a.category === 'PSIKOTES';
       const progLabel =
         stu?.program === 'TNI/POLRI'
           ? resolveTniOrPolri(stu.program) || 'TNI/POLRI'
@@ -103,19 +110,31 @@ export function downloadAllRecapExcel(params: {
         a.periodLabel,
         a.branchRanking ?? a.ranking,
         a.ranking,
-        isKes ? a.bateraiA ?? '-' : a.skdTotal ?? '-',
+        isKes
+          ? a.bateraiA ?? '-'
+          : isPsi
+          ? `Kec ${a.psikotesKecerdasan ?? '-'}`
+          : a.skdTotal ?? '-',
         isKes
           ? a.bateraiB ?? '-'
+          : isPsi
+          ? `Kep ${a.psikotesKepribadian ?? '-'}`
           : a.kebugaran !== undefined
           ? Number(a.kebugaran.toFixed(2))
           : '-',
         isKes
           ? '-'
+          : isPsi
+          ? `Kecm ${a.psikotesKecermatan ?? '-'}`
           : a.wawancara !== undefined
           ? Number(a.wawancara.toFixed(2))
           : '-',
         Number((a.finalScore ?? a.totalNilai).toFixed(3)),
-        isKes ? 'TERCATAT' : a.statusKelulusan || '-',
+        isKes
+          ? 'TERCATAT'
+          : isPsi
+          ? a.psikotes || a.statusKelulusan || '-'
+          : a.statusKelulusan || '-',
         a.teacherNotes || '',
       ];
     });
@@ -236,10 +255,7 @@ export function downloadAllRecapExcel(params: {
       'Periode',
       'Rank Cabang',
       'Rank Keseluruhan',
-      'TWK',
-      'TIU',
-      'TKP',
-      'Total SKD',
+      'Total SKD (TWK+TIU+TKP)',
       'Kesehatan',
       'Psikotes',
       'Kebugaran',
@@ -250,6 +266,11 @@ export function downloadAllRecapExcel(params: {
     ];
     const body = rows.map((a, idx) => {
       const stu = studentById.get(a.studentId);
+      const totalSkd =
+        a.skdTotal ??
+        (a.twk !== undefined || a.tiu !== undefined || a.tkp !== undefined
+          ? (a.twk ?? 0) + (a.tiu ?? 0) + (a.tkp ?? 0)
+          : '');
       return [
         idx + 1,
         getStudentNid(stu),
@@ -260,10 +281,7 @@ export function downloadAllRecapExcel(params: {
         a.periodLabel,
         a.branchRanking ?? a.ranking,
         a.ranking,
-        a.twk ?? '',
-        a.tiu ?? '',
-        a.tkp ?? '',
-        a.skdTotal ?? '',
+        totalSkd,
         a.kesehatan || '-',
         a.psikotes || '-',
         a.kebugaran !== undefined ? Number(a.kebugaran.toFixed(2)) : '',
@@ -284,10 +302,7 @@ export function downloadAllRecapExcel(params: {
       { wch: 16 },
       { wch: 12 },
       { wch: 16 },
-      { wch: 8 },
-      { wch: 8 },
-      { wch: 8 },
-      { wch: 11 },
+      { wch: 24 },
       { wch: 11 },
       { wch: 10 },
       { wch: 12 },
@@ -302,6 +317,69 @@ export function downloadAllRecapExcel(params: {
       ws,
       `${catLabel} ${genderLabel}`.slice(0, 31)
     );
+  };
+
+  const appendPsikotesSheet = (
+    rows: Assessment[],
+    sheetName: string
+  ) => {
+    if (rows.length === 0) return;
+    const headers = [
+      'No',
+      'NID / No. Peserta',
+      'Nama Peserta',
+      'Program',
+      'Cabang',
+      'Gender',
+      'Periode',
+      'Rank Cabang',
+      'Rank Keseluruhan',
+      'Kecerdasan',
+      'Kepribadian',
+      'Kecermatan',
+      'Nilai Akhir',
+      'Keterangan',
+      'Catatan Pembina',
+    ];
+    const body = rows.map((a, idx) => {
+      const stu = studentById.get(a.studentId);
+      return [
+        idx + 1,
+        getStudentNid(stu),
+        a.studentName,
+        stu?.program || '-',
+        resolveAssessmentBranch(a, stu).branchName,
+        a.gender,
+        a.periodLabel,
+        a.branchRanking ?? a.ranking,
+        a.ranking,
+        a.psikotesKecerdasan ?? '',
+        a.psikotesKepribadian ?? '',
+        a.psikotesKecermatan ?? '',
+        Number(a.totalNilai.toFixed(2)),
+        a.psikotes || a.statusKelulusan || '-',
+        a.teacherNotes || '',
+      ];
+    });
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...body]);
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 22 },
+      { wch: 28 },
+      { wch: 13 },
+      { wch: 22 },
+      { wch: 8 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 40 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
   };
 
   const putraRows = assessments.filter((a) => a.gender === 'PUTRA');
@@ -324,6 +402,20 @@ export function downloadAllRecapExcel(params: {
   );
   appendKesSheet(tniPolriPutra, 'Kes TNI POLRI Putra', 'PUTRA');
   appendKesSheet(tniPolriPutri, 'Kes TNI POLRI Putri', 'PUTRI');
+
+  // Psikotes TNI & POLRI separated Putra & Putri
+  const psiPutra = putraRows.filter(
+    (a) =>
+      getRecapGroupForAssessment(a, studentById.get(a.studentId)) ===
+      'PSIKOTES_TNI_POLRI'
+  );
+  const psiPutri = putriRows.filter(
+    (a) =>
+      getRecapGroupForAssessment(a, studentById.get(a.studentId)) ===
+      'PSIKOTES_TNI_POLRI'
+  );
+  appendPsikotesSheet(psiPutra, 'Psikotes TNI POLRI Putra');
+  appendPsikotesSheet(psiPutri, 'Psikotes TNI POLRI Putri');
 
   // Samaptaan Kebugaran Kedinasan separated Putra & Putri
   const samaptaanPutra = putraRows.filter(
@@ -531,10 +623,109 @@ export async function generateMasterRecapPdf(params: {
         ?.finalY || currentY + 25) + 8;
   };
 
+  const renderPsikotesSectionByGender = (
+    baseTitle: string,
+    rows: Assessment[],
+    gender: GenderType
+  ) => {
+    const genderRows = rows.filter((r) => r.gender === gender);
+    if (genderRows.length === 0) return;
+
+    if (currentY > pageHeight - 40) {
+      doc.addPage();
+      ensureWatermark(doc.getNumberOfPages());
+      currentY = 18;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(
+      gender === 'PUTRA' ? 15 : 13,
+      gender === 'PUTRA' ? 76 : 148,
+      gender === 'PUTRA' ? 129 : 136
+    );
+    doc.text(`${baseTitle} — ${gender} (${genderRows.length} Data)`, 14, currentY);
+    currentY += 3;
+
+    autoTable(doc, {
+      startY: currentY,
+      head: [
+        [
+          'No',
+          'NID',
+          'Nama Peserta',
+          'Program',
+          'Cabang',
+          'Periode',
+          'Rank Cabang',
+          'Rank Semua',
+          'Kecerdasan',
+          'Kepribadian',
+          'Kecermatan',
+          'Nilai Akhir',
+          'Keterangan',
+        ],
+      ],
+      body: genderRows.map((r, idx) => {
+        const stu = studentById.get(r.studentId);
+        return [
+          String(idx + 1),
+          getStudentNid(stu),
+          r.studentName,
+          stu?.program || '-',
+          resolveAssessmentBranch(r, stu).branchName,
+          r.periodLabel,
+          `#${r.branchRanking ?? r.ranking}`,
+          `#${r.ranking}`,
+          String(r.psikotesKecerdasan ?? '-'),
+          String(r.psikotesKepribadian ?? '-'),
+          String(r.psikotesKecermatan ?? '-'),
+          r.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
+          r.psikotes || r.statusKelulusan || '-',
+        ];
+      }),
+      theme: 'grid',
+      styles: {
+        fontSize: 7.4,
+        cellPadding: 1.9,
+        halign: 'center',
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+        textColor: [30, 41, 59],
+      },
+      bodyStyles: { fillColor: undefined },
+      columnStyles: {
+        1: { halign: 'left' },
+        2: { halign: 'left', fontStyle: 'bold' },
+        4: { halign: 'left' },
+        11: {
+          fontStyle: 'bold',
+          textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
+        },
+      },
+      headStyles: {
+        fillColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
+        textColor: 255,
+        fontStyle: 'bold',
+      },
+      margin: { left: 14, right: 14 },
+      willDrawPage: (data) => ensureWatermark(data.pageNumber),
+    });
+
+    currentY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+        ?.finalY || currentY + 25) + 8;
+  };
+
   const tniPolriRows = assessments.filter(
     (a) =>
       getRecapGroupForAssessment(a, studentById.get(a.studentId)) ===
       'KESAMAPTAAN_TNI_POLRI'
+  );
+  const psiTniPolriRows = assessments.filter(
+    (a) =>
+      getRecapGroupForAssessment(a, studentById.get(a.studentId)) ===
+      'PSIKOTES_TNI_POLRI'
   );
   const samaptaanKedRows = assessments.filter(
     (a) =>
@@ -550,6 +741,17 @@ export async function generateMasterRecapPdf(params: {
   renderKesSectionByGender(
     'Rekapitulasi Tes Kesamaptaan Jasmani (TNI & POLRI)',
     tniPolriRows,
+    'PUTRI'
+  );
+
+  renderPsikotesSectionByGender(
+    'Rekapitulasi Tes Psikotes (TNI & POLRI)',
+    psiTniPolriRows,
+    'PUTRA'
+  );
+  renderPsikotesSectionByGender(
+    'Rekapitulasi Tes Psikotes (TNI & POLRI)',
+    psiTniPolriRows,
     'PUTRI'
   );
 
@@ -604,9 +806,6 @@ export async function generateMasterRecapPdf(params: {
             'Periode',
             'Rank Cabang',
             'Rank Semua',
-            'TWK',
-            'TIU',
-            'TKP',
             'Total SKD',
             'Kesehatan',
             'Psikotes',
@@ -618,6 +817,11 @@ export async function generateMasterRecapPdf(params: {
         ],
         body: genderRows.map((r, idx) => {
           const stu = studentById.get(r.studentId);
+          const totalSkd =
+            r.skdTotal ??
+            (r.twk !== undefined || r.tiu !== undefined || r.tkp !== undefined
+              ? (r.twk ?? 0) + (r.tiu ?? 0) + (r.tkp ?? 0)
+              : undefined);
           return [
             String(idx + 1),
             getStudentNid(stu),
@@ -626,10 +830,7 @@ export async function generateMasterRecapPdf(params: {
             r.periodLabel,
             `#${r.branchRanking ?? r.ranking}`,
             `#${r.ranking}`,
-            String(r.twk ?? '-'),
-            String(r.tiu ?? '-'),
-            String(r.tkp ?? '-'),
-            String(r.skdTotal ?? '-'),
+            totalSkd !== undefined ? String(totalSkd) : '-',
             r.kesehatan || '-',
             r.psikotes || '-',
             r.kebugaran !== undefined ? r.kebugaran.toFixed(2) : '-',
@@ -652,7 +853,7 @@ export async function generateMasterRecapPdf(params: {
           1: { halign: 'left' },
           2: { halign: 'left', fontStyle: 'bold' },
           3: { halign: 'left' },
-          15: {
+          12: {
             fontStyle: 'bold',
             textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
           },

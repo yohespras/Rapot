@@ -11,10 +11,12 @@ import {
 import {
   getCompetencyShortLabel,
   isCompetencyCategory,
+  isPsikotesCategory,
 } from './categories';
 import { sha256Hex } from './crypto';
 import { formatRupiah } from './financeAccess';
 import { DEFAULT_LOGO_SVG_SOURCE, getActiveBrandLogoUrl } from './brandLogo';
+import { splitBirthPlaceDate } from './birthInfo';
 import type { GuideSection } from '../data/teamItGuideData';
 
 export type ReportExportScope = 'monthly' | 'all';
@@ -509,6 +511,7 @@ async function appendStudentReportToDoc(
       : undefined) || allSorted[allSorted.length - 1];
 
   const allKesamaptaan = allSorted.filter((a) => a.category === 'KESAMAPTAAN');
+  const allPsikotes = allSorted.filter((a) => isPsikotesCategory(a.category));
   const allCompetency = allSorted.filter((a) =>
     isCompetencyCategory(a.category)
   );
@@ -516,6 +519,9 @@ async function appendStudentReportToDoc(
   const kesUpToFocus = focusAssessment
     ? allKesamaptaan.filter((a) => a.period <= focusAssessment.period)
     : allKesamaptaan;
+  const psiUpToFocus = focusAssessment
+    ? allPsikotes.filter((a) => a.period <= focusAssessment.period)
+    : allPsikotes;
   const compUpToFocus = focusAssessment
     ? allCompetency.filter((a) => a.period <= focusAssessment.period)
     : allCompetency;
@@ -525,6 +531,11 @@ async function appendStudentReportToDoc(
       ? kesUpToFocus.filter((a) => a.period === focusAssessment.period)
       : kesUpToFocus.slice(-3);
 
+  const psikotesRows =
+    scope === 'monthly' && focusAssessment
+      ? psiUpToFocus.filter((a) => a.period === focusAssessment.period)
+      : psiUpToFocus.slice(-3);
+
   const competencyRows =
     scope === 'monthly' && focusAssessment
       ? compUpToFocus.filter((a) => a.period === focusAssessment.period)
@@ -532,12 +543,18 @@ async function appendStudentReportToDoc(
 
   const prevKes =
     kesUpToFocus.length >= 2 ? kesUpToFocus[kesUpToFocus.length - 2] : undefined;
+  const prevPsi =
+    psiUpToFocus.length >= 2 ? psiUpToFocus[psiUpToFocus.length - 2] : undefined;
   const prevComp =
     compUpToFocus.length >= 2
       ? compUpToFocus[compUpToFocus.length - 2]
       : undefined;
 
-  const displayedAssessments = [...kesamaptaanRows, ...competencyRows];
+  const displayedAssessments = [
+    ...kesamaptaanRows,
+    ...psikotesRows,
+    ...competencyRows,
+  ];
 
   const signaturePayload = `${student.id}|${student.nis}|${scope}|${displayedAssessments
     .map((a) => `${a.period}:${a.totalNilai}`)
@@ -634,16 +651,19 @@ async function appendStudentReportToDoc(
   doc.text(`: ${digest}`, 151, 61);
 
   let currentY = 73;
+  let nextSectionCharCode = 65; // 'A'
+  const consumeSectionLetter = () => String.fromCharCode(nextSectionCharCode++);
 
-  // Section A: Kesamaptaan Jasmani Table + Charts
+  // Section: Kesamaptaan Jasmani Table + Charts
   if (kesamaptaanRows.length > 0) {
+    const kesLetter = consumeSectionLetter();
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(15, 76, 129);
     doc.text(
       scope === 'monthly'
-        ? 'A. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala'
-        : 'A. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala (3 Bulan Terakhir)',
+        ? `${kesLetter}. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala`
+        : `${kesLetter}. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala (3 Bulan Terakhir)`,
       14,
       currentY
     );
@@ -712,10 +732,11 @@ async function appendStudentReportToDoc(
 
     // Chart 1: Multi-month line trend OR Monthly Baterai line chart
     const focusKes = kesamaptaanRows[kesamaptaanRows.length - 1];
+    const kesChartLetter = consumeSectionLetter();
     if (kesamaptaanRows.length > 1) {
       currentY = drawLineChartSection({
         doc,
-        title: `B. Grafik Garis Perkembangan Kesamaptaan (${kesamaptaanRows[0].periodLabel} – ${focusKes.periodLabel})`,
+        title: `${kesChartLetter}. Grafik Garis Perkembangan Kesamaptaan (${kesamaptaanRows[0].periodLabel} – ${focusKes.periodLabel})`,
         xLabels: kesamaptaanRows.map((item) => item.periodLabel),
         series: [
           {
@@ -749,7 +770,7 @@ async function appendStudentReportToDoc(
     } else if (focusKes) {
       currentY = drawLineChartSection({
         doc,
-        title: `B. Grafik Garis Ringkasan Baterai Kesamaptaan (${focusKes.periodLabel})`,
+        title: `${kesChartLetter}. Grafik Garis Ringkasan Baterai Kesamaptaan (${focusKes.periodLabel})`,
         xLabels: ['Baterai A (Lari)', 'Baterai B (Rata-rata)', 'Total Nilai'],
         series: [
           {
@@ -823,7 +844,173 @@ async function appendStudentReportToDoc(
     }
   }
 
-  // Section C: Seleksi Kompetensi Dasar & Lanjutan (Kedinasan, CPNS, PPPK, BUMN) Table + Charts
+  // Section: Tes Psikotes (TNI & POLRI) Table + Line Charts
+  if (psikotesRows.length > 0) {
+    if (currentY > pageHeight - 60) {
+      doc.addPage();
+      ensurePageWatermark(doc.getNumberOfPages());
+      currentY = 20;
+    }
+
+    const psiLetter = consumeSectionLetter();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 76, 129);
+    doc.text(
+      scope === 'monthly'
+        ? `${psiLetter}. Rekapitulasi Nilai Tes Psikotes (TNI & POLRI)`
+        : `${psiLetter}. Rekapitulasi Nilai Tes Psikotes TNI & POLRI (3 Bulan Terakhir)`,
+      14,
+      currentY
+    );
+    currentY += 3.5;
+
+    autoTable(doc, {
+      startY: currentY,
+      head: [
+        [
+          'Periode',
+          'Peringkat',
+          'Kecerdasan',
+          'Kepribadian',
+          'Kecermatan',
+          'Nilai Akhir',
+          'Keterangan',
+        ],
+      ],
+      body: psikotesRows.map((row) => [
+        row.periodLabel,
+        `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
+        String(row.psikotesKecerdasan ?? '-'),
+        String(row.psikotesKepribadian ?? '-'),
+        String(row.psikotesKecermatan ?? '-'),
+        row.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
+        row.psikotes || row.statusKelulusan || '-',
+      ]),
+      theme: 'grid',
+      styles: {
+        fontSize: 8.4,
+        cellPadding: 2.3,
+        halign: 'center',
+        valign: 'middle',
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+        textColor: [30, 41, 59],
+      },
+      bodyStyles: {
+        fillColor: undefined,
+      },
+      columnStyles: {
+        0: { halign: 'left', fontStyle: 'bold', textColor: [15, 23, 42] },
+        1: { fontSize: 7.4, fontStyle: 'bold', textColor: [15, 76, 129] },
+        5: { fontStyle: 'bold', textColor: [15, 76, 129] },
+        6: { fontStyle: 'bold' },
+      },
+      headStyles: {
+        fillColor: [15, 76, 129],
+        textColor: 255,
+        fontStyle: 'bold',
+      },
+      margin: { left: 14, right: 14 },
+      willDrawPage: (data) => {
+        ensurePageWatermark(data.pageNumber);
+      },
+    });
+
+    currentY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+        ?.finalY || currentY + 24) + 5;
+
+    const focusPsi = psikotesRows[psikotesRows.length - 1];
+    if (psikotesRows.length > 1) {
+      currentY = drawLineChartSection({
+        doc,
+        title: `Grafik Garis Perkembangan Psikotes (${psikotesRows[0].periodLabel} – ${focusPsi.periodLabel})`,
+        xLabels: psikotesRows.map((item) => item.periodLabel),
+        series: [
+          {
+            name: 'Nilai Akhir',
+            color: [15, 76, 129],
+            values: psikotesRows.map((item) => item.totalNilai),
+            decimals: 2,
+            showLabels: true,
+          },
+          {
+            name: 'Kecerdasan',
+            color: [14, 165, 233],
+            values: psikotesRows.map((item) => item.psikotesKecerdasan ?? 0),
+            decimals: 0,
+            showLabels: false,
+          },
+          {
+            name: 'Kepribadian',
+            color: [20, 184, 166],
+            values: psikotesRows.map((item) => item.psikotesKepribadian ?? 0),
+            decimals: 0,
+            showLabels: false,
+          },
+          {
+            name: 'Kecermatan',
+            color: [245, 158, 11],
+            values: psikotesRows.map((item) => item.psikotesKecermatan ?? 0),
+            decimals: 0,
+            showLabels: false,
+          },
+        ],
+        yMax: 100,
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    } else if (focusPsi) {
+      const comparePrevPsi = scope === 'all' ? prevPsi : undefined;
+      const psiCompSeries: PdfLineSeries[] = [];
+      if (comparePrevPsi) {
+        psiCompSeries.push({
+          name: comparePrevPsi.periodLabel,
+          color: [148, 163, 184],
+          values: [
+            comparePrevPsi.psikotesKecerdasan ?? 0,
+            comparePrevPsi.psikotesKepribadian ?? 0,
+            comparePrevPsi.psikotesKecermatan ?? 0,
+            comparePrevPsi.totalNilai,
+          ],
+          dashed: true,
+          decimals: 2,
+          showLabels: false,
+        });
+      }
+      psiCompSeries.push({
+        name: focusPsi.periodLabel,
+        color: [15, 76, 129],
+        values: [
+          focusPsi.psikotesKecerdasan ?? 0,
+          focusPsi.psikotesKepribadian ?? 0,
+          focusPsi.psikotesKecermatan ?? 0,
+          focusPsi.totalNilai,
+        ],
+        decimals: 2,
+        showLabels: true,
+      });
+
+      currentY = drawLineChartSection({
+        doc,
+        title: comparePrevPsi
+          ? `Grafik Garis Komponen Psikotes (${focusPsi.periodLabel} vs ${comparePrevPsi.periodLabel})`
+          : `Grafik Garis Komponen Psikotes TNI & POLRI (${focusPsi.periodLabel})`,
+        xLabels: ['Kecerdasan', 'Kepribadian', 'Kecermatan', 'Nilai Akhir'],
+        series: psiCompSeries,
+        yMax: 100,
+        currentY,
+        pageWidth,
+        pageHeight,
+        ensurePageWatermark,
+      });
+    }
+  }
+
+  // Section: Seleksi Kompetensi Dasar & Lanjutan (Kedinasan, CPNS, PPPK, BUMN) Table + Charts
   if (competencyRows.length > 0) {
     if (currentY > pageHeight - 60) {
       doc.addPage();
@@ -833,14 +1020,11 @@ async function appendStudentReportToDoc(
 
     const focusComp = competencyRows[competencyRows.length - 1];
     const compLabel = getCompetencyShortLabel(focusComp.category);
+    const compLetter = consumeSectionLetter();
 
     const sectionTitle = isLearnerSide
-      ? kesamaptaanRows.length > 0
-        ? `C. Hasil Akhir Seleksi ${compLabel}`
-        : `A. Hasil Akhir Seleksi ${compLabel}`
-      : kesamaptaanRows.length > 0
-      ? `C. Rekapitulasi Seleksi Kompetensi Dasar & Lanjutan ${compLabel}`
-      : `A. Rekapitulasi Seleksi Kompetensi Dasar & Lanjutan ${compLabel}`;
+      ? `${compLetter}. Hasil Akhir Seleksi ${compLabel}`
+      : `${compLetter}. Rekapitulasi Seleksi Kompetensi Dasar & Lanjutan ${compLabel}`;
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
@@ -856,9 +1040,6 @@ async function appendStudentReportToDoc(
             [
               'Periode',
               'Peringkat',
-              'TWK',
-              'TIU',
-              'TKP',
               'Total SKD',
               'Kesehatan',
               'Psikotes',
@@ -876,24 +1057,30 @@ async function appendStudentReportToDoc(
             (row.finalScore ?? row.totalNilai).toFixed(3),
             row.statusKelulusan || '-',
           ])
-        : competencyRows.map((row) => [
-            row.periodLabel,
-            `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
-            String(row.twk ?? '-'),
-            String(row.tiu ?? '-'),
-            String(row.tkp ?? '-'),
-            String(row.skdTotal ?? '-'),
-            row.kesehatan || '-',
-            row.psikotes || '-',
-            row.kebugaran !== undefined ? row.kebugaran.toFixed(2) : '-',
-            row.wawancara !== undefined ? row.wawancara.toFixed(2) : '-',
-            (row.finalScore ?? row.totalNilai).toFixed(3),
-            row.statusKelulusan || '-',
-          ]),
+        : competencyRows.map((row) => {
+            const totalSkd =
+              row.skdTotal ??
+              (row.twk !== undefined ||
+              row.tiu !== undefined ||
+              row.tkp !== undefined
+                ? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0)
+                : undefined);
+            return [
+              row.periodLabel,
+              `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
+              totalSkd !== undefined ? String(totalSkd) : '-',
+              row.kesehatan || '-',
+              row.psikotes || '-',
+              row.kebugaran !== undefined ? row.kebugaran.toFixed(2) : '-',
+              row.wawancara !== undefined ? row.wawancara.toFixed(2) : '-',
+              (row.finalScore ?? row.totalNilai).toFixed(3),
+              row.statusKelulusan || '-',
+            ];
+          }),
       theme: 'grid',
       styles: {
-        fontSize: isLearnerSide ? 8.8 : 7.4,
-        cellPadding: isLearnerSide ? 2.4 : 1.8,
+        fontSize: isLearnerSide ? 8.8 : 7.8,
+        cellPadding: isLearnerSide ? 2.4 : 2.0,
         halign: 'center',
         valign: 'middle',
         lineColor: [226, 232, 240],
@@ -913,7 +1100,7 @@ async function appendStudentReportToDoc(
         : {
             0: { halign: 'left', fontStyle: 'bold' },
             1: { fontSize: 6.8, fontStyle: 'bold', textColor: [15, 76, 129] },
-            10: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            7: { fontStyle: 'bold', textColor: [15, 76, 129] },
           },
       headStyles: {
         fillColor: [13, 148, 136],
@@ -977,6 +1164,8 @@ async function appendStudentReportToDoc(
         });
       }
 
+      const getCompSkdTotal = (row: Assessment) =>
+        row.skdTotal ?? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0);
       const comparePrevComp = scope === 'all' ? prevComp : undefined;
       const compBreakdownSeries: PdfLineSeries[] = [];
       if (comparePrevComp) {
@@ -984,9 +1173,7 @@ async function appendStudentReportToDoc(
           name: comparePrevComp.periodLabel,
           color: [148, 163, 184],
           values: [
-            comparePrevComp.twk ?? 0,
-            comparePrevComp.tiu ?? 0,
-            comparePrevComp.tkp ?? 0,
+            getCompSkdTotal(comparePrevComp),
             comparePrevComp.kebugaran ?? 0,
             comparePrevComp.wawancara ?? 0,
             comparePrevComp.finalScore ?? comparePrevComp.totalNilai,
@@ -1000,9 +1187,7 @@ async function appendStudentReportToDoc(
         name: focusComp.periodLabel,
         color: [15, 76, 129],
         values: [
-          focusComp.twk ?? 0,
-          focusComp.tiu ?? 0,
-          focusComp.tkp ?? 0,
+          getCompSkdTotal(focusComp),
           focusComp.kebugaran ?? 0,
           focusComp.wawancara ?? 0,
           focusComp.finalScore ?? focusComp.totalNilai,
@@ -1016,9 +1201,9 @@ async function appendStudentReportToDoc(
         title: comparePrevComp
           ? `Grafik Garis Komponen Seleksi ${compLabel} (${focusComp.periodLabel} vs ${comparePrevComp.periodLabel})`
           : `Grafik Garis Komponen Seleksi ${compLabel} (${focusComp.periodLabel})`,
-        xLabels: ['TWK', 'TIU', 'TKP', 'Kebugaran', 'Wawancara', 'Nilai Akhir'],
+        xLabels: ['Total SKD', 'Kebugaran', 'Wawancara', 'Nilai Akhir'],
         series: compBreakdownSeries,
-        yMax: 250,
+        yMax: 550,
         currentY,
         pageWidth,
         pageHeight,
@@ -1027,8 +1212,23 @@ async function appendStudentReportToDoc(
     }
   }
 
-  // Teacher Evaluation Notes
+  // Teacher Evaluation Notes (combine distinct notes in focus period if both Kesamaptaan & Psikotes exist)
+  const focusPeriodNotes = focusAssessment
+    ? Array.from(
+        new Set(
+          displayedAssessments
+            .filter(
+              (a) =>
+                a.period === focusAssessment.period &&
+                typeof a.teacherNotes === 'string' &&
+                a.teacherNotes.trim().length > 0
+            )
+            .map((a) => a.teacherNotes!.trim())
+        )
+      )
+    : [];
   const notes =
+    focusPeriodNotes.join('\n') ||
     focusAssessment?.teacherNotes ||
     'Pertahankan kedisiplinan latihan fisik rutin dan pemantapan materi tes akademik sesuai target kelulusan.';
 
@@ -1461,10 +1661,13 @@ export async function generateRegistrationBiodataPdf(
       },
       1: { cellWidth: 'auto' },
     },
-    body: [
-      ['Cabang Bimbel', reg.branchName || 'Sekretariat Pusat'],
-      ['Nama Lengkap', reg.fullName || '-'],
-      ['Tempat / Tanggal Lahir', reg.birthPlaceDate || '-'],
+    body: (() => {
+      const birthSplit = splitBirthPlaceDate(reg);
+      return [
+        ['Cabang Bimbel', reg.branchName || 'Sekretariat Pusat'],
+        ['Nama Lengkap', reg.fullName || '-'],
+        ['Tempat Lahir', birthSplit.birthPlace],
+        ['Tanggal Lahir', birthSplit.birthDateDisplay],
       ['Suku / Agama', `${reg.ethnicity || '-'} / ${reg.religion || '-'}`],
       ['No. HP Siswa', reg.phone || '-'],
       ['Nomor Telepon Orang Tua', reg.parentPhone || '-'],
@@ -1482,8 +1685,9 @@ export async function generateRegistrationBiodataPdf(
         'Nama Ibu & Pekerjaan',
         `${reg.motherName || '-'} (${reg.motherJob || '-'})`,
       ],
-      ['Nama Saudara', reg.siblingNames || '-'],
-    ],
+        ['Nama Saudara', reg.siblingNames || '-'],
+      ];
+    })(),
     didDrawPage: (data) => {
       ensurePageWatermark(data.pageNumber);
     },

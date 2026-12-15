@@ -12,6 +12,7 @@ import type {
   SyncConfig,
   TempAuthStatus,
   TemporaryAccount,
+  TemporaryAccountCredentialExport,
   UserRole,
 } from '../types';
 
@@ -124,6 +125,22 @@ export async function fetchTempAccounts(
   return data.accounts || [];
 }
 
+export async function fetchTempAccountsExport(
+  bearerToken: string,
+  branchId?: string
+): Promise<TemporaryAccountCredentialExport[]> {
+  const qs =
+    branchId && branchId !== 'ALL'
+      ? `?branchId=${encodeURIComponent(branchId)}`
+      : '';
+  const data = await apiJson<{ accounts: TemporaryAccountCredentialExport[] }>(
+    `/api/temp-accounts/export${qs}`,
+    { method: 'GET' },
+    bearerToken
+  );
+  return data.accounts || [];
+}
+
 export async function createTempAccount(
   bearerToken: string,
   payload: {
@@ -133,6 +150,8 @@ export async function createTempAccount(
     role: UserRole;
     financeAccess?: FinanceAccessLevel;
     linkedStudentIds?: string[];
+    branchId?: string;
+    branchName?: string;
     durationHours?: number | null;
   }
 ): Promise<TemporaryAccount> {
@@ -157,6 +176,8 @@ export async function createTempStudentPair(
     parentUsername: string;
     parentPassword: string;
     financeAccess?: FinanceAccessLevel;
+    branchId?: string;
+    branchName?: string;
     durationHours?: number | null;
   }
 ): Promise<{
@@ -184,6 +205,8 @@ export async function updateTempAccount(
     role?: UserRole;
     financeAccess?: FinanceAccessLevel;
     linkedStudentIds?: string[];
+    branchId?: string;
+    branchName?: string;
     status?: 'active' | 'disabled';
     durationHours?: number | null;
     password?: string;
@@ -487,4 +510,16 @@ export async function manualMarkWorkspaceAttendance(
     bearerToken
   );
   return data.record;
+}
+
+export async function resetWorkspaceLaunchData(
+  bearerToken: string
+): Promise<{ ok: boolean; session: AttendanceSession }> {
+  return apiJson<{ ok: boolean; session: AttendanceSession }>(
+    '/api/workspace/reset-launch-data',
+    {
+      method: 'POST',
+    },
+    bearerToken
+  );
 }

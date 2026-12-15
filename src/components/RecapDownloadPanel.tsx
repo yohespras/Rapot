@@ -452,8 +452,13 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
                 const stu = studentById.get(item.studentId);
                 const group = getRecapGroupForAssessment(item, stu);
                 const isKes = item.category === 'KESAMAPTAAN';
+                const isPsi = item.category === 'PSIKOTES';
                 const detailText = isKes
                   ? `Bat. A ${item.bateraiA ?? '-'} · Bat. B ${item.bateraiB ?? '-'}`
+                  : isPsi
+                  ? `Kec ${item.psikotesKecerdasan ?? '-'} · Kep ${
+                      item.psikotesKepribadian ?? '-'
+                    } · Kecm ${item.psikotesKecermatan ?? '-'}`
                   : `SKD ${item.skdTotal ?? '-'} · Keb ${
                       item.kebugaran?.toFixed(2) ?? '-'
                     }`;
@@ -506,7 +511,11 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
                         .replace(/\.?0+$/, '')}
                     </td>
                     <td className="py-2.5 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isKes ? 'TERCATAT' : item.statusKelulusan || '-'}
+                      {isKes
+                        ? 'TERCATAT'
+                        : isPsi
+                        ? item.psikotes || item.statusKelulusan || '-'
+                        : item.statusKelulusan || '-'}
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <button
@@ -743,6 +752,9 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
             <option value="ALL">Semua Kategori Nilai</option>
             <option value="KESAMAPTAAN_TNI_POLRI">
               TNI &amp; POLRI (Kesamaptaan)
+            </option>
+            <option value="PSIKOTES_TNI_POLRI">
+              TNI &amp; POLRI (Psikotes)
             </option>
             <option value="SAMAPTAAN_KEDINASAN">
               Samaptaan Kebugaran Kedinasan

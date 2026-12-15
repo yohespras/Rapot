@@ -43,6 +43,7 @@ import {
   getCategoryDisplayName,
   getCompetencyShortLabel,
   isCompetencyCategory,
+  isPsikotesCategory,
   isTniOrPolriProgram,
   resolveTniOrPolri,
 } from '../lib/categories';
@@ -178,6 +179,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
     initialStudentId || accessibleStudents[0]?.id || ''
   );
   const [preferredPeriod, setPreferredPeriod] = useState<string>('');
+  const [preferredCategory, setPreferredCategory] = useState<string>('');
   const [chartViewMode, setChartViewMode] = useState<'compare' | 'monthly'>('compare');
   const [localScrollTarget, setLocalScrollTarget] = useState<
     'top' | 'grafik' | null
@@ -263,6 +265,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
       }
       setViewMode('detail');
       setPreferredPeriod('');
+      setPreferredCategory('');
       if (focusSection === 'grafik') {
         const timer = setTimeout(() => {
           const el = document.getElementById('rapot-charts-section');
@@ -329,9 +332,14 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
   const currentAssessment = useMemo(
     () =>
+      (preferredCategory
+        ? studentAssessments.find(
+            (a) => a.period === selectedPeriod && a.category === preferredCategory
+          )
+        : undefined) ||
       studentAssessments.find((a) => a.period === selectedPeriod) ||
       studentAssessments[studentAssessments.length - 1],
-    [studentAssessments, selectedPeriod]
+    [studentAssessments, selectedPeriod, preferredCategory]
   );
 
   const studentPeriodMeta = useMemo(() => {
@@ -417,7 +425,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
         if (dirYear !== 'ALL' && row.year !== dirYear) return false;
         if (dirCategory !== 'ALL') {
           if (dirCategory === 'TNI' || dirCategory === 'POLRI') {
-            if (row.assessment.category !== 'KESAMAPTAAN') return false;
+            if (
+              row.assessment.category !== 'KESAMAPTAAN' &&
+              row.assessment.category !== 'PSIKOTES'
+            ) {
+              return false;
+            }
             const resolvedProg = resolveTniOrPolri(row.student?.program);
             if (resolvedProg !== dirCategory) return false;
           } else if (row.assessment.category !== dirCategory) {
@@ -470,9 +483,11 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const openFromDirectory = (
     studentId: string,
     period: string,
-    target: 'top' | 'grafik'
+    target: 'top' | 'grafik',
+    category = ''
   ) => {
     setPreferredPeriod(period);
+    setPreferredCategory(category);
     setSelectedStudentId(studentId);
     setSelectedPeriod(period);
     setViewMode('detail');
@@ -499,9 +514,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const sameCategoryUpToSelected = useMemo(() => {
     if (!currentAssessment) return studentAssessments;
     const isComp = isCompetencyCategory(currentAssessment.category);
+    const isPsi = isPsikotesCategory(currentAssessment.category);
     return studentAssessments.filter((a) => {
       const sameGroup = isComp
         ? isCompetencyCategory(a.category)
+        : isPsi
+        ? isPsikotesCategory(a.category)
         : a.category === 'KESAMAPTAAN';
       return sameGroup && a.period <= currentAssessment.period;
     });
@@ -513,7 +531,11 @@ export const RapotView: React.FC<RapotViewProps> = ({
   }, [sameCategoryUpToSelected]);
 
   const kesamaptaanSeries = useMemo(() => {
-    if (currentAssessment && isCompetencyCategory(currentAssessment.category)) {
+    if (
+      currentAssessment &&
+      (isCompetencyCategory(currentAssessment.category) ||
+        isPsikotesCategory(currentAssessment.category))
+    ) {
       return [];
     }
     const list =
@@ -527,6 +549,25 @@ export const RapotView: React.FC<RapotViewProps> = ({
       'Total Nilai': Number(a.totalNilai.toFixed(2)),
       'Baterai A (Lari)': a.bateraiA ?? 0,
       'Baterai B': a.bateraiB ?? 0,
+    }));
+  }, [currentAssessment, chartViewMode, sameCategoryUpToSelected]);
+
+  const psikotesSeries = useMemo(() => {
+    if (!currentAssessment || !isPsikotesCategory(currentAssessment.category)) {
+      return [];
+    }
+    const list =
+      chartViewMode === 'monthly'
+        ? [currentAssessment]
+        : sameCategoryUpToSelected
+            .filter((a) => isPsikotesCategory(a.category))
+            .slice(-3);
+    return list.map((a) => ({
+      periode: a.periodLabel,
+      'Nilai Akhir': Number(a.totalNilai.toFixed(2)),
+      Kecerdasan: a.psikotesKecerdasan ?? 0,
+      Kepribadian: a.psikotesKepribadian ?? 0,
+      Kecermatan: a.psikotesKecermatan ?? 0,
     }));
   }, [currentAssessment, chartViewMode, sameCategoryUpToSelected]);
 
@@ -548,6 +589,14 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
   const monthlySingleBars = useMemo(() => {
     if (!currentAssessment) return [];
+    if (isPsikotesCategory(currentAssessment.category)) {
+      return [
+        { item: 'Kecerdasan', nilai: Number((currentAssessment.psikotesKecerdasan ?? 0).toFixed(2)) },
+        { item: 'Kepribadian', nilai: Number((currentAssessment.psikotesKepribadian ?? 0).toFixed(2)) },
+        { item: 'Kecermatan', nilai: Number((currentAssessment.psikotesKecermatan ?? 0).toFixed(2)) },
+        { item: 'Nilai Akhir', nilai: Number(currentAssessment.totalNilai.toFixed(2)) },
+      ];
+    }
     if (isCompetencyCategory(currentAssessment.category)) {
       return [
         {
@@ -590,6 +639,25 @@ export const RapotView: React.FC<RapotViewProps> = ({
     if (!currentAssessment) return [];
     const comparePrev =
       chartViewMode === 'compare' ? prevCategoryAssessment : undefined;
+    if (isPsikotesCategory(currentAssessment.category)) {
+      return [
+        {
+          komponen: 'Kecerdasan',
+          nilai: currentAssessment.psikotesKecerdasan ?? 0,
+          sebelumnya: comparePrev ? comparePrev.psikotesKecerdasan ?? 0 : undefined,
+        },
+        {
+          komponen: 'Kepribadian',
+          nilai: currentAssessment.psikotesKepribadian ?? 0,
+          sebelumnya: comparePrev ? comparePrev.psikotesKepribadian ?? 0 : undefined,
+        },
+        {
+          komponen: 'Kecermatan',
+          nilai: currentAssessment.psikotesKecermatan ?? 0,
+          sebelumnya: comparePrev ? comparePrev.psikotesKecermatan ?? 0 : undefined,
+        },
+      ];
+    }
     if (isCompetencyCategory(currentAssessment.category)) {
       if (isLearnerSide) {
         return [
@@ -604,10 +672,14 @@ export const RapotView: React.FC<RapotViewProps> = ({
           },
         ];
       }
+      const getSkdTotalVal = (a: Assessment) =>
+        a.skdTotal ?? (a.twk ?? 0) + (a.tiu ?? 0) + (a.tkp ?? 0);
       return [
-        { komponen: 'TWK', nilai: currentAssessment.twk ?? 0, sebelumnya: comparePrev ? comparePrev.twk ?? 0 : undefined },
-        { komponen: 'TIU', nilai: currentAssessment.tiu ?? 0, sebelumnya: comparePrev ? comparePrev.tiu ?? 0 : undefined },
-        { komponen: 'TKP', nilai: currentAssessment.tkp ?? 0, sebelumnya: comparePrev ? comparePrev.tkp ?? 0 : undefined },
+        {
+          komponen: 'Total SKD',
+          nilai: getSkdTotalVal(currentAssessment),
+          sebelumnya: comparePrev ? getSkdTotalVal(comparePrev) : undefined,
+        },
         { komponen: 'Kebugaran', nilai: currentAssessment.kebugaran ?? 0, sebelumnya: comparePrev ? comparePrev.kebugaran ?? 0 : undefined },
         { komponen: 'Wawancara', nilai: currentAssessment.wawancara ?? 0, sebelumnya: comparePrev ? comparePrev.wawancara ?? 0 : undefined },
       ];
@@ -1157,8 +1229,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
               >
                 <option value="ALL">Semua Kategori</option>
                 <option value="KESAMAPTAAN">Kesamaptaan (TNI &amp; POLRI)</option>
-                <option value="TNI">TNI (Kesamaptaan)</option>
-                <option value="POLRI">POLRI (Kesamaptaan)</option>
+                <option value="PSIKOTES">Psikotes (TNI &amp; POLRI)</option>
+                <option value="TNI">TNI (Kesamaptaan &amp; Psikotes)</option>
+                <option value="POLRI">POLRI (Kesamaptaan &amp; Psikotes)</option>
                 <option value="KEDINASAN">Seleksi Kedinasan</option>
                 <option value="CPNS">Seleksi CPNS</option>
                 <option value="PPPK">Seleksi PPPK</option>
@@ -1431,7 +1504,13 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                     .replace(/\.?0+$/, '')}
                                 </td>
                                 <td className="py-3.5 px-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                  {isCompetencyCategory(item.category)
+                                  {isPsikotesCategory(item.category)
+                                    ? `Kec ${item.psikotesKecerdasan ?? '-'} · Kep ${
+                                        item.psikotesKepribadian ?? '-'
+                                      } · Kecm ${
+                                        item.psikotesKecermatan ?? '-'
+                                      } · ${item.psikotes || item.statusKelulusan || '-'}`
+                                    : isCompetencyCategory(item.category)
                                     ? isLearnerSide
                                       ? `Hasil Akhir · Status ${
                                           item.statusKelulusan || '-'
@@ -1451,7 +1530,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                         openFromDirectory(
                                           item.studentId,
                                           item.period,
-                                          'top'
+                                          'top',
+                                          item.category
                                         )
                                       }
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 rounded-lg transition-colors whitespace-nowrap"
@@ -1465,7 +1545,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                         openFromDirectory(
                                           item.studentId,
                                           item.period,
-                                          'grafik'
+                                          'grafik',
+                                          item.category
                                         )
                                       }
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors whitespace-nowrap"
@@ -1591,8 +1672,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
                         e.target.value
                       );
                       if (nextList && nextList.length > 0) {
+                        const last = nextList[nextList.length - 1];
                         setPreferredPeriod('');
-                        setSelectedPeriod(nextList[nextList.length - 1].period);
+                        setPreferredCategory(last.category);
+                        setSelectedPeriod(last.period);
                       }
                     }}
                     className="w-full px-3 py-2 text-sm font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
@@ -1609,22 +1692,39 @@ export const RapotView: React.FC<RapotViewProps> = ({
                     htmlFor="rapot-period-select"
                     className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1"
                   >
-                    Bulan Terinput
+                    Bulan &amp; Kategori Terinput
                   </label>
                   <select
                     id="rapot-period-select"
-                    value={currentAssessment?.period || ''}
+                    value={currentAssessment?.id || ''}
                     onChange={(e) => {
-                      setPreferredPeriod('');
-                      setSelectedPeriod(e.target.value);
+                      const picked = studentPeriodMeta.assessmentsInActiveYear.find(
+                        (a) => a.id === e.target.value
+                      );
+                      if (picked) {
+                        setPreferredPeriod(picked.period);
+                        setPreferredCategory(picked.category);
+                        setSelectedPeriod(picked.period);
+                      }
                     }}
                     className="w-full px-3 py-2 text-sm font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
                   >
-                    {studentPeriodMeta.assessmentsInActiveYear.map((a) => (
-                      <option key={a.id} value={a.period}>
-                        {a.periodLabel}
-                      </option>
-                    ))}
+                    {studentPeriodMeta.assessmentsInActiveYear.map((a) => {
+                      const hasDupPeriod =
+                        studentPeriodMeta.assessmentsInActiveYear.filter(
+                          (x) => x.period === a.period
+                        ).length > 1;
+                      const catTag = isPsikotesCategory(a.category)
+                        ? 'Psikotes'
+                        : a.category === 'KESAMAPTAAN'
+                        ? 'Kesamaptaan'
+                        : getCompetencyShortLabel(a.category);
+                      return (
+                        <option key={a.id} value={a.id}>
+                          {hasDupPeriod ? `${a.periodLabel} · ${catTag}` : a.periodLabel}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>
@@ -1640,13 +1740,23 @@ export const RapotView: React.FC<RapotViewProps> = ({
             </span>
             {studentPeriodMeta.assessmentsInActiveYear.map((a) => {
               const meta = parseAssessmentDateMeta(a.period, a.periodLabel);
-              const active = a.period === currentAssessment?.period;
+              const active = a.id === currentAssessment?.id;
+              const hasDupPeriod =
+                studentPeriodMeta.assessmentsInActiveYear.filter(
+                  (x) => x.period === a.period
+                ).length > 1;
+              const catTag = isPsikotesCategory(a.category)
+                ? 'Psikotes'
+                : a.category === 'KESAMAPTAAN'
+                ? 'Kesamaptaan'
+                : getCompetencyShortLabel(a.category);
               return (
                 <button
                   key={a.id}
                   type="button"
                   onClick={() => {
-                    setPreferredPeriod('');
+                    setPreferredPeriod(a.period);
+                    setPreferredCategory(a.category);
                     setSelectedPeriod(a.period);
                   }}
                   className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
@@ -1655,7 +1765,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
                 >
-                  {meta.monthLabel}
+                  {hasDupPeriod ? `${meta.monthLabel} (${catTag})` : meta.monthLabel}
                 </button>
               );
             })}
@@ -1914,7 +2024,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
             </div>
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {currentAssessment && isCompetencyCategory(currentAssessment.category)
+                {currentAssessment && isPsikotesCategory(currentAssessment.category)
+                  ? 'Total Nilai Psikotes'
+                  : currentAssessment &&
+                    isCompetencyCategory(currentAssessment.category)
                   ? 'Total Nilai Akhir'
                   : 'Total Nilai Kesamaptaan'}
               </p>
@@ -1927,7 +2040,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 Status Evaluasi
               </p>
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-1">
-                {currentAssessment.statusKelulusan
+                {currentAssessment && isPsikotesCategory(currentAssessment.category)
+                  ? currentAssessment.psikotes ||
+                    (currentAssessment.totalNilai >= 61 ? 'MS' : 'TMS')
+                  : currentAssessment.statusKelulusan
                   ? currentAssessment.statusKelulusan === 'P/L'
                     ? 'Memenuhi Syarat (P/L)'
                     : currentAssessment.statusKelulusan
@@ -2002,6 +2118,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 ? `Grafik Ringkasan Nilai (${currentAssessment?.periodLabel || '-'})`
                 : kesamaptaanSeries.length > 0
                 ? 'Grafik Progres Nilai vs Bulan Sebelumnya'
+                : psikotesSeries.length > 0
+                ? 'Grafik Progres Psikotes TNI & POLRI'
                 : `Grafik Progres Hasil Akhir ${
                     currentAssessment
                       ? getCompetencyShortLabel(currentAssessment.category)
@@ -2013,6 +2131,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 ? `Ringkasan capaian khusus periode ${currentAssessment?.periodLabel || '-'}`
                 : kesamaptaanSeries.length > 0
                 ? `Menampilkan tren dari bulan sebelumnya hingga ${currentAssessment?.periodLabel || '-'}`
+                : psikotesSeries.length > 0
+                ? `Tren Kecerdasan, Kepribadian, Kecermatan & Nilai Akhir hingga ${
+                    currentAssessment?.periodLabel || '-'
+                  }`
                 : `Capaian Total Nilai Akhir ${
                     currentAssessment
                       ? getCategoryDisplayName(currentAssessment.category)
@@ -2087,6 +2209,56 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       type="monotone"
                       dataKey="Baterai B"
                       stroke="#14b8a6"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            ) : psikotesSeries.length > 0 ? (
+              <div className="h-60 sm:h-64 w-full min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={psikotesSeries}
+                    margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      dataKey="periode"
+                      minTickGap={12}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: tickFill, fontSize: 11 }}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line
+                      type="monotone"
+                      dataKey="Nilai Akhir"
+                      stroke="#0F4C81"
+                      strokeWidth={2.5}
+                      dot={{ r: 4 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="Kecerdasan"
+                      stroke="#0ea5e9"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="Kepribadian"
+                      stroke="#14b8a6"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="Kecermatan"
+                      stroke="#f59e0b"
                       strokeWidth={2}
                       dot={{ r: 3 }}
                     />
@@ -2220,7 +2392,16 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 <th className="py-2.5 pr-3">Periode</th>
                 <th className="py-2.5 px-2 text-right">Peringkat</th>
                 {currentAssessment &&
-                isCompetencyCategory(currentAssessment.category) ? (
+                isPsikotesCategory(currentAssessment.category) ? (
+                  <>
+                    <th className="py-2.5 px-2 text-right">Kecerdasan</th>
+                    <th className="py-2.5 px-2 text-right">Kepribadian</th>
+                    <th className="py-2.5 px-2 text-right">Kecermatan</th>
+                    <th className="py-2.5 px-2 text-center">Keterangan</th>
+                    <th className="py-2.5 pl-2 text-right">Nilai Akhir</th>
+                  </>
+                ) : currentAssessment &&
+                  isCompetencyCategory(currentAssessment.category) ? (
                   isLearnerSide ? (
                     <>
                       <th className="py-2.5 px-2 text-right">Status Kelulusan</th>
@@ -2228,9 +2409,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                     </>
                   ) : (
                     <>
-                      <th className="py-2.5 px-2 text-right">TWK</th>
-                      <th className="py-2.5 px-2 text-right">TIU</th>
-                      <th className="py-2.5 px-2 text-right">TKP</th>
+                      <th className="py-2.5 px-2 text-right">Total SKD</th>
                       <th className="py-2.5 px-2 text-center">Kesehatan</th>
                       <th className="py-2.5 px-2 text-center">Psikotes</th>
                       <th className="py-2.5 px-2 text-right">Kebugaran</th>
@@ -2269,7 +2448,25 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       Semua #{row.ranking}
                     </div>
                   </td>
-                  {isCompetencyCategory(row.category) ? (
+                  {isPsikotesCategory(row.category) ? (
+                    <>
+                      <td className="py-3 px-2 text-right font-mono tabular-nums">
+                        {row.psikotesKecerdasan ?? '-'}
+                      </td>
+                      <td className="py-3 px-2 text-right font-mono tabular-nums">
+                        {row.psikotesKepribadian ?? '-'}
+                      </td>
+                      <td className="py-3 px-2 text-right font-mono tabular-nums">
+                        {row.psikotesKecermatan ?? '-'}
+                      </td>
+                      <td className="py-3 px-2 text-center text-xs font-semibold">
+                        {row.psikotes || row.statusKelulusan || '-'}
+                      </td>
+                      <td className="py-3 pl-2 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
+                        {row.totalNilai.toFixed(2).replace(/\.?0+$/, '')}
+                      </td>
+                    </>
+                  ) : isCompetencyCategory(row.category) ? (
                     isLearnerSide ? (
                       <>
                         <td className="py-3 px-2 text-right font-semibold text-slate-700 dark:text-slate-300">
@@ -2281,14 +2478,13 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       </>
                     ) : (
                       <>
-                        <td className="py-3 px-2 text-right font-mono tabular-nums">
-                          {row.twk ?? '-'}
-                        </td>
-                        <td className="py-3 px-2 text-right font-mono tabular-nums">
-                          {row.tiu ?? '-'}
-                        </td>
-                        <td className="py-3 px-2 text-right font-mono tabular-nums">
-                          {row.tkp ?? '-'}
+                        <td className="py-3 px-2 text-right font-mono tabular-nums font-semibold">
+                          {row.skdTotal ??
+                            (row.twk !== undefined ||
+                            row.tiu !== undefined ||
+                            row.tkp !== undefined
+                              ? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0)
+                              : '-')}
                         </td>
                         <td className="py-3 px-2 text-center text-xs font-semibold">
                           {row.kesehatan || '-'}

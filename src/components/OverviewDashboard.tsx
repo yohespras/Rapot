@@ -131,7 +131,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           .map((a) => a.period)
       )
     ).sort();
-    return kesPeriods[kesPeriods.length - 1] || '2026-11';
+    return kesPeriods[kesPeriods.length - 1] || '';
   }, [scopedAssessments]);
 
   const latestAssessments = useMemo(
@@ -322,7 +322,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span>Bintang Cendekia</span>
             <span aria-hidden="true">·</span>
             <span>
-              Periode Terkini: {latestAssessments[0]?.periodLabel || 'November 2026'}
+              Periode Terkini: {latestAssessments[0]?.periodLabel || 'Belum ada periode'}
             </span>
             {lastSyncedAt && (
               <>
@@ -377,7 +377,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-              <span>Input Nilai Demo</span>
+              <span>Input Nilai</span>
             </button>
           )}
           {roleView !== 'bendahara' && (
@@ -466,7 +466,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             {avgLatest.toFixed(2)}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-            {latestAssessments[0]?.periodLabel || 'Periode Terkini'}
+            {latestAssessments[0]?.periodLabel || 'Belum ada data nilai'}
           </p>
         </div>
 
@@ -629,37 +629,46 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             {(latestAssessments.length > 0
               ? latestAssessments
               : competencyAssessments
-            )
-              .slice(0, 7)
-              .map((item) => {
-                const branchName = resolveAssessmentBranch(
-                  item,
-                  studentById.get(item.studentId),
-                  siteConfig
-                ).branchName;
-                const branchRank = item.branchRanking ?? item.ranking;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onNavigate('rapot', item.studentId)}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 px-2 rounded-lg transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {item.studentName}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Cabang #{branchRank} · Semua #{item.ranking} · {branchName} ·{' '}
-                        {item.periodLabel}
-                      </p>
-                    </div>
-                    <span className="text-sm font-semibold font-mono tabular-nums text-[#0F4C81] dark:text-sky-400 shrink-0">
-                      {item.totalNilai.toFixed(2)}
-                    </span>
-                  </button>
-                );
-              })}
+            ).length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                Belum ada data peringkat nilai.
+              </div>
+            ) : (
+              (latestAssessments.length > 0
+                ? latestAssessments
+                : competencyAssessments
+              )
+                .slice(0, 7)
+                .map((item) => {
+                  const branchName = resolveAssessmentBranch(
+                    item,
+                    studentById.get(item.studentId),
+                    siteConfig
+                  ).branchName;
+                  const branchRank = item.branchRanking ?? item.ranking;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onNavigate('rapot', item.studentId)}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 px-2 rounded-lg transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.studentName}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Cabang #{branchRank} · Semua #{item.ranking} · {branchName} ·{' '}
+                          {item.periodLabel}
+                        </p>
+                      </div>
+                      <span className="text-sm font-semibold font-mono tabular-nums text-[#0F4C81] dark:text-sky-400 shrink-0">
+                        {item.totalNilai.toFixed(2)}
+                      </span>
+                    </button>
+                  );
+                })
+            )}
           </div>
         </div>
       </div>

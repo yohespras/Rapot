@@ -3,6 +3,8 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  createCipheriv,
+  createDecipheriv,
   createHash,
   createHmac,
   createVerify,
@@ -12,11 +14,6 @@ import {
 } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import {
-  SEED_ASSESSMENTS,
-  SEED_PAYMENTS,
-  SEED_STUDENTS,
-} from '../src/data/seedData.ts';
 import type {
   Assessment,
   AttendanceRecord,
@@ -32,8 +29,10 @@ import type {
   StudentSensitivePii,
   SyncConfig,
   TemporaryAccount,
+  TemporaryAccountCredentialExport,
   UserRole,
 } from '../src/types.ts';
+import { formatBirthPlaceDate } from '../src/lib/birthInfo.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,10 +97,13 @@ sqlite.exec(`
     id TEXT PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
+    encrypted_password TEXT,
     display_name TEXT NOT NULL,
     role TEXT NOT NULL,
     finance_access TEXT NOT NULL,
     linked_student_ids TEXT NOT NULL,
+    branch_id TEXT,
+    branch_name TEXT,
     status TEXT NOT NULL,
     expires_at TEXT,
     created_by TEXT NOT NULL,
@@ -164,178 +166,42 @@ function resolveSessionSecret(): string {
 
 const SESSION_SECRET = resolveSessionSecret();
 
-function seedWorkspaceTablesIfEmpty(): void {
-  const countRow = sqlite
-    .prepare('SELECT COUNT(*) as cnt FROM students')
-    .get() as { cnt: number };
-  if (countRow.cnt === 0) {
-    const insertStu = sqlite.prepare(
-      'INSERT INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
-    );
-    for (const s of SEED_STUDENTS) {
-      const stu: Student = {
-        id: s.id,
-        name: s.name,
-        nis: s.nis,
-        nid: s.nid,
-        registrationOrder: s.registrationOrder,
-        registeredAtIso: s.registeredAtIso,
-        branchId: s.branchId,
-        branchName: s.branchName,
-        gender: s.gender,
-        program: s.program,
-        batch: s.batch,
-        authorizedUids: ['system'],
-        createdBy: 'system',
-      };
-      const pii: StudentSensitivePii = {
-        parentName: s.parentName,
-        parentPhone: s.parentPhone,
-        address: 'Indonesia',
-        targetAcademy: s.targetAcademy,
-      };
-      insertStu.run(s.id, JSON.stringify(stu), JSON.stringify(pii));
-    }
-  } else {
-    // Idempotent backfill for pre-existing seeded students missing branchId/branchName
-    const seedStudentById = new Map(SEED_STUDENTS.map((s) => [s.id, s]));
-    const existingRows = sqlite
-      .prepare('SELECT id, data_json FROM students')
-      .all() as { id: string; data_json: string }[];
-    const updateStuStmt = sqlite.prepare('UPDATE students SET data_json = ? WHERE id = ?');
-    for (const row of existingRows) {
-      const stu = JSON.parse(row.data_json) as Student;
-      if (!stu.branchId) {
-        const seedMatch = seedStudentById.get(stu.id);
-        const nextStu: Student = {
-          ...stu,
-          branchId: seedMatch?.branchId || 'pusat',
-          branchName: seedMatch?.branchName || 'Sekretariat Pusat',
+function ensureWorkspaceTablesInitialized(): void {
+  const launchZeroedRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'launch_zeroed_2026_v1'")
+    .get() as { value_json: string } | undefined;
+
+  if (!launchZeroedRow) {
+    sqlite.exec(`
+      DELETE FROM students;
+      DELETE FROM assessments;
+      DELETE FROM payments;
+      DELETE FROM registrations;
+      DELETE FROM attendance_records;
+      UPDATE temp_accounts SET linked_student_ids = '[]';
+    `);
+    const existingSessRow = sqlite
+      .prepare('SELECT data_json FROM attendance_session WHERE id = ?')
+      .get('main') as { data_json: string } | undefined;
+    if (existingSessRow?.data_json) {
+      try {
+        const parsedSess = JSON.parse(existingSessRow.data_json) as AttendanceSession;
+        const resetSess: AttendanceSession = {
+          ...parsedSess,
+          isActive: false,
+          activatedAtIso: '',
+          updatedBy: 'system',
         };
-        updateStuStmt.run(JSON.stringify(nextStu), row.id);
+        sqlite
+          .prepare('UPDATE attendance_session SET data_json = ? WHERE id = ?')
+          .run(JSON.stringify(resetSess), 'main');
+      } catch {
+        // Re-created below if corrupted
       }
     }
-  }
-
-  const assRow = sqlite
-    .prepare('SELECT COUNT(*) as cnt FROM assessments')
-    .get() as { cnt: number };
-  if (assRow.cnt === 0) {
-    const insertAss = sqlite.prepare(
-      'INSERT INTO assessments (id, data_json) VALUES (?, ?)'
-    );
-    for (const a of SEED_ASSESSMENTS) {
-      const ass: Assessment = {
-        ...a,
-        authorizedUids: ['system'],
-        createdBy: 'system',
-        updatedBy: 'system',
-      };
-      insertAss.run(a.id, JSON.stringify(ass));
-    }
-  } else {
-    // Idempotent backfill for pre-existing assessments missing branchId/branchName or branchRanking
-    const stuMetaMap = new Map<
-      string,
-      { branchId: string; branchName: string; program: string }
-    >();
-    const stuRowsForAss = sqlite
-      .prepare('SELECT id, data_json FROM students')
-      .all() as { id: string; data_json: string }[];
-    for (const sr of stuRowsForAss) {
-      const s = JSON.parse(sr.data_json) as Student;
-      stuMetaMap.set(s.id, {
-        branchId: s.branchId || 'pusat',
-        branchName: s.branchName || 'Sekretariat Pusat',
-        program: s.program || 'TNI',
-      });
-    }
-    const existingAssRows = sqlite
-      .prepare('SELECT id, data_json FROM assessments')
-      .all() as { id: string; data_json: string }[];
-    const parsedAss = existingAssRows.map((row) => {
-      const a = JSON.parse(row.data_json) as Assessment;
-      const stuMeta = stuMetaMap.get(a.studentId);
-      return {
-        ...a,
-        branchId: a.branchId || stuMeta?.branchId || 'pusat',
-        branchName: a.branchName || stuMeta?.branchName || 'Sekretariat Pusat',
-      };
-    });
-
-    const needsRankBackfill = parsedAss.some(
-      (a, idx) =>
-        !JSON.parse(existingAssRows[idx].data_json).branchId ||
-        typeof a.branchRanking !== 'number'
-    );
-
-    if (needsRankBackfill) {
-      const overallGroups = new Map<string, Assessment[]>();
-      const branchGroups = new Map<string, Assessment[]>();
-      for (const a of parsedAss) {
-        const prog = stuMetaMap.get(a.studentId)?.program;
-        const isTniPolri =
-          prog === 'TNI' || prog === 'POLRI' || prog === 'TNI/POLRI';
-        const gKey =
-          a.category !== 'KESAMAPTAAN'
-            ? `${a.period}::${a.category}`
-            : `${a.period}::KESAMAPTAAN::${isTniPolri ? 'TNI_POLRI' : 'KEDINASAN'}::${a.gender}`;
-        const oList = overallGroups.get(gKey);
-        if (oList) oList.push(a);
-        else overallGroups.set(gKey, [a]);
-
-        const bKey = `${gKey}::BRANCH::${a.branchId || 'pusat'}`;
-        const bList = branchGroups.get(bKey);
-        if (bList) bList.push(a);
-        else branchGroups.set(bKey, [a]);
-      }
-      const sortItems = (items: Assessment[]) =>
-        [...items].sort((x, y) => {
-          const diff =
-            (y.finalScore ?? y.totalNilai ?? 0) -
-            (x.finalScore ?? x.totalNilai ?? 0);
-          if (Math.abs(diff) > 1e-6) return diff;
-          return x.studentName.localeCompare(y.studentName);
-        });
-      const oRank = new Map<string, number>();
-      const bRank = new Map<string, number>();
-      overallGroups.forEach((items) =>
-        sortItems(items).forEach((item, idx) => oRank.set(item.id, idx + 1))
-      );
-      branchGroups.forEach((items) =>
-        sortItems(items).forEach((item, idx) => bRank.set(item.id, idx + 1))
-      );
-
-      const updateAssStmt = sqlite.prepare(
-        'UPDATE assessments SET data_json = ? WHERE id = ?'
-      );
-      for (const a of parsedAss) {
-        const nextAss: Assessment = {
-          ...a,
-          ranking: oRank.get(a.id) ?? a.ranking ?? 1,
-          branchRanking: bRank.get(a.id) ?? a.branchRanking ?? a.ranking ?? 1,
-        };
-        updateAssStmt.run(JSON.stringify(nextAss), a.id);
-      }
-    }
-  }
-
-  const payRow = sqlite
-    .prepare('SELECT COUNT(*) as cnt FROM payments')
-    .get() as { cnt: number };
-  if (payRow.cnt === 0) {
-    const insertPay = sqlite.prepare(
-      'INSERT INTO payments (id, data_json) VALUES (?, ?)'
-    );
-    for (const p of SEED_PAYMENTS) {
-      const pay: StudentPayment = {
-        ...p,
-        authorizedUids: ['system'],
-        createdBy: 'system',
-        updatedBy: 'system',
-      };
-      insertPay.run(p.id, JSON.stringify(pay));
-    }
+    sqlite
+      .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('launch_zeroed_2026_v1', ?)")
+      .run(JSON.stringify(true));
   }
 
   const sessRow = sqlite
@@ -352,6 +218,9 @@ function seedWorkspaceTablesIfEmpty(): void {
       activatedAtIso: '',
       secretSalt: randomBytes(12).toString('hex'),
       rotationMinutes: 5,
+      requireLocation: true,
+      locationMode: 'BRANCH_AUTO',
+      maxRadiusMeters: 150,
       updatedBy: 'system',
     };
     sqlite
@@ -359,124 +228,22 @@ function seedWorkspaceTablesIfEmpty(): void {
       .run('main', JSON.stringify(initialSession));
   }
 
-  const regRow = sqlite
-    .prepare('SELECT COUNT(*) as cnt FROM registrations')
-    .get() as { cnt: number };
-  if (regRow.cnt === 0) {
-    const sampleRegs: StudentRegistration[] = [
-      {
-        id: 'reg-sample-2026-01',
-        nid: '031-11-2026',
-        registrationOrder: 31,
-        registeredAtIso: '2026-11-18T08:00:00.000Z',
-        branchId: 'pusat',
-        branchName: 'Sekretariat Pusat',
-        program: 'POLRI',
-        gender: 'PUTRA',
-        fullName: 'Muhammad Farhan Al-Rasyid',
-        birthPlaceDate: 'Pekanbaru, 18 Agustus 2006',
-        ethnicity: 'Melayu',
-        religion: 'Islam',
-        address: 'Jl. Arifin Ahmad No. 42, Kec. Marpoyan Damai, Pekanbaru',
-        phone: '081268881102',
-        parentPhone: '081371220091',
-        email: 'farhan.rasyid@example.id',
-        fatherName: 'Hendra Wijaya',
-        fatherJob: 'Wiraswasta',
-        motherName: 'Rina Marlina',
-        motherJob: 'Guru',
-        siblingNames: 'Nadia Putri (16 th), Raka Pratama (12 th)',
-        schoolStatus: 'LULUS',
-        schoolDetail: 'SMAN 8 Pekanbaru · Lulus 2025',
-        educationHistory: {
-          sd: 'SDN 012 Pekanbaru',
-          sdYear: '2018',
-          smp: 'SMPN 4 Pekanbaru',
-          smpYear: '2021',
-          sma: 'SMAN 8 Pekanbaru',
-          smaYear: '2024',
-          pt: '',
-          ptYear: '',
-        },
-        courses: ['Bimbel Matematika Dasar', 'Latihan Renang 50M'],
-        achievements: ['Juara 2 Lari 5K Pelajar Provinsi Riau'],
-        photoDataUrl: '',
-        customFields: {},
-        status: 'DITERIMA',
-        adminNotes: 'Berkas lengkap, pas foto sesuai ketentuan.',
-        authorizedUids: [],
-        createdAt: '2026-11-18T08:00:00.000Z',
-      },
-      {
-        id: 'reg-sample-2026-02',
-        nid: '032-11-2026',
-        registrationOrder: 32,
-        registeredAtIso: '2026-11-25T09:30:00.000Z',
-        branchId: 'cabang-panam',
-        branchName: 'Cabang Panam (Tampan)',
-        program: 'KEDINASAN',
-        gender: 'PUTRI',
-        fullName: 'Putri Salsabila Ramadhani',
-        birthPlaceDate: 'Padang, 04 Oktober 2007',
-        ethnicity: 'Minang',
-        religion: 'Islam',
-        address: 'Jl. Soebrantas KM 11, Kel. Tuah Karya, Pekanbaru',
-        phone: '082174009211',
-        parentPhone: '081275443310',
-        email: 'putri.salsa@example.id',
-        fatherName: 'Darmawan Putra',
-        fatherJob: 'ASN',
-        motherName: 'Yuliana Sari',
-        motherJob: 'Ibu Rumah Tangga',
-        siblingNames: 'Fajar Ramadhan (21 th)',
-        schoolStatus: 'MASIH_SEKOLAH',
-        schoolDetail: 'SMAN 1 Pekanbaru · Kelas XII IPA 2',
-        educationHistory: {
-          sd: 'SDN 005 Pekanbaru',
-          sdYear: '2019',
-          smp: 'SMPN 1 Pekanbaru',
-          smpYear: '2022',
-          sma: 'SMAN 1 Pekanbaru',
-          smaYear: '2026',
-          pt: '',
-          ptYear: '',
-        },
-        courses: ['Tryout SKD BKN'],
-        achievements: ['Finalis Olimpiade Sains Nasional Geografi'],
-        photoDataUrl: '',
-        customFields: {},
-        status: 'BARU',
-        authorizedUids: [],
-        createdAt: '2026-11-25T09:30:00.000Z',
-      },
-    ];
-    const insertReg = sqlite.prepare(
-      'INSERT INTO registrations (id, data_json) VALUES (?, ?)'
-    );
-    for (const r of sampleRegs) {
-      insertReg.run(r.id, JSON.stringify(r));
-    }
-  } else {
-    const existingRegRows = sqlite
-      .prepare('SELECT id, data_json FROM registrations')
-      .all() as { id: string; data_json: string }[];
-    const updateRegStmt = sqlite.prepare('UPDATE registrations SET data_json = ? WHERE id = ?');
-    for (const row of existingRegRows) {
-      const reg = JSON.parse(row.data_json) as StudentRegistration;
-      if (!reg.branchId) {
-        const isSecondSample = row.id === 'reg-sample-2026-02';
-        const nextReg: StudentRegistration = {
-          ...reg,
-          branchId: isSecondSample ? 'cabang-panam' : 'pusat',
-          branchName: isSecondSample ? 'Cabang Panam (Tampan)' : 'Sekretariat Pusat',
-        };
-        updateRegStmt.run(JSON.stringify(nextReg), row.id);
-      }
-    }
+  const tempCols = sqlite
+    .prepare('PRAGMA table_info(temp_accounts)')
+    .all() as Array<{ name: string }>;
+  const existingColNames = new Set(tempCols.map((c) => c.name));
+  if (!existingColNames.has('encrypted_password')) {
+    sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN encrypted_password TEXT');
+  }
+  if (!existingColNames.has('branch_id')) {
+    sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN branch_id TEXT');
+  }
+  if (!existingColNames.has('branch_name')) {
+    sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN branch_name TEXT');
   }
 }
 
-seedWorkspaceTablesIfEmpty();
+ensureWorkspaceTablesInitialized();
 
 // --- Crypto & Auth Helpers ---
 const VALID_ROLES = new Set<UserRole>([
@@ -521,6 +288,54 @@ function verifyPasswordHash(password: string, storedHash: string): boolean {
   const actual = scryptSync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return timingSafeEqual(expected, actual);
+}
+
+const TEMP_CREDENTIAL_KEY = createHash('sha256')
+  .update(`bc-temp-cred-key:${SESSION_SECRET}`)
+  .digest();
+
+function encryptTempPassword(plain: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', TEMP_CREDENTIAL_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `gcm:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptTempPassword(stored?: string | null): string {
+  if (!stored || typeof stored !== 'string') return '';
+  const parts = stored.split(':');
+  if (parts.length !== 4 || parts[0] !== 'gcm') return '';
+  try {
+    const [, ivHex, tagHex, encHex] = parts;
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      TEMP_CREDENTIAL_KEY,
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeOptionalBranch(
+  rawId: unknown,
+  rawName: unknown
+): { branchId?: string; branchName?: string } {
+  const branchId =
+    typeof rawId === 'string' ? rawId.trim().slice(0, 80) : '';
+  const branchName =
+    typeof rawName === 'string' ? rawName.trim().slice(0, 120) : '';
+  return {
+    ...(branchId ? { branchId } : {}),
+    ...(branchName ? { branchName } : {}),
+  };
 }
 
 function safeEqualStrings(a: string, b: string): boolean {
@@ -588,10 +403,13 @@ interface TempAccountRow {
   id: string;
   username: string;
   password_hash: string;
+  encrypted_password: string | null;
   display_name: string;
   role: UserRole;
   finance_access: FinanceAccessLevel;
   linked_student_ids: string;
+  branch_id: string | null;
+  branch_name: string | null;
   status: 'active' | 'disabled';
   expires_at: string | null;
   created_by: string;
@@ -599,16 +417,20 @@ interface TempAccountRow {
   last_login_at: string | null;
 }
 
-function toPublicTempAccount(row: TempAccountRow): TemporaryAccount {
-  let linked: string[] = [];
+function parseLinkedIds(raw: string): string[] {
   try {
-    const parsed = JSON.parse(row.linked_student_ids);
+    const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      linked = parsed.filter((x): x is string => typeof x === 'string');
+      return parsed.filter((x): x is string => typeof x === 'string');
     }
   } catch {
-    linked = [];
+    // Ignore parse error
   }
+  return [];
+}
+
+function toPublicTempAccount(row: TempAccountRow): TemporaryAccount {
+  const linked = parseLinkedIds(row.linked_student_ids);
   return {
     id: row.id,
     username: row.username,
@@ -616,6 +438,8 @@ function toPublicTempAccount(row: TempAccountRow): TemporaryAccount {
     role: row.role,
     financeAccess: row.finance_access,
     linkedStudentIds: linked,
+    ...(row.branch_id ? { branchId: row.branch_id } : {}),
+    ...(row.branch_name ? { branchName: row.branch_name } : {}),
     status: row.status,
     expiresAt: row.expires_at,
     createdBy: row.created_by,
@@ -954,22 +778,26 @@ export function createApiApp(): Express {
     const nowIso = new Date().toISOString();
     const expiresAt = computeExpiryIso(durationHours);
     const passwordHash = hashPassword(password);
+    const encryptedPassword = encryptTempPassword(password);
 
     sqlite
       .prepare(
         `INSERT INTO temp_accounts (
-          id, username, password_hash, display_name, role, finance_access,
-          linked_student_ids, status, expires_at, created_by, created_at, last_login_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, username, password_hash, encrypted_password, display_name, role, finance_access,
+          linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
         username,
         passwordHash,
+        encryptedPassword,
         displayName,
         'team_it',
         'manage',
         '[]',
+        'pusat',
+        'Sekretariat Pusat',
         'active',
         expiresAt,
         'self-bootstrap',
@@ -1238,22 +1066,44 @@ export function createApiApp(): Express {
       const id = `tmp-${role}-${randomBytes(6).toString('hex')}`;
       const nowIso = new Date().toISOString();
       const passwordHash = hashPassword(password);
+      const encryptedPassword = encryptTempPassword(password);
+      let { branchId, branchName } = sanitizeOptionalBranch(
+        body.branchId,
+        body.branchName
+      );
+      if (!branchId && linkedStudentIds.length > 0) {
+        const stuRow = sqlite
+          .prepare('SELECT data_json FROM students WHERE id = ?')
+          .get(linkedStudentIds[0]) as { data_json: string } | undefined;
+        if (stuRow?.data_json) {
+          try {
+            const stu = JSON.parse(stuRow.data_json) as Student;
+            branchId = stu.branchId || branchId;
+            branchName = stu.branchName || branchName;
+          } catch {
+            // Ignore malformed student json
+          }
+        }
+      }
 
       sqlite
         .prepare(
           `INSERT INTO temp_accounts (
-            id, username, password_hash, display_name, role, finance_access,
-            linked_student_ids, status, expires_at, created_by, created_at, last_login_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+            id, username, password_hash, encrypted_password, display_name, role, finance_access,
+            linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
         )
         .run(
           id,
           username,
           passwordHash,
+          encryptedPassword,
           displayName,
           role,
           financeAccess,
           JSON.stringify(linkedStudentIds),
+          branchId || null,
+          branchName || null,
           'active',
           expiresAt,
           actor.uid,
@@ -1264,6 +1114,74 @@ export function createApiApp(): Express {
         .prepare('SELECT * FROM temp_accounts WHERE id = ?')
         .get(id) as unknown as TempAccountRow;
       res.status(201).json({ account: toPublicTempAccount(created) });
+    }
+  );
+
+  app.get(
+    '/api/temp-accounts/export',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error:
+            'Hanya Team IT yang memiliki izin mengunduh daftar username & password.',
+        });
+        return;
+      }
+
+      const branchFilterRaw =
+        typeof req.query.branchId === 'string' ? req.query.branchId.trim() : '';
+
+      const rows = sqlite
+        .prepare('SELECT * FROM temp_accounts ORDER BY created_at DESC')
+        .all() as unknown as TempAccountRow[];
+
+      const studentsList = getAllFromJsonTable<Student>('students');
+      const studentMap = new Map<string, Student>(
+        studentsList.map((s) => [s.id, s])
+      );
+
+      const accounts: TemporaryAccountCredentialExport[] = rows.map((row) => {
+        const pub = toPublicTempAccount(row);
+        const linkedStudents = pub.linkedStudentIds
+          .map((sid) => studentMap.get(sid))
+          .filter((s): s is Student => Boolean(s))
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            nid: s.nid,
+            nis: s.nis,
+            program: s.program,
+            branchId: s.branchId,
+            branchName: s.branchName,
+          }));
+
+        const primaryStu = linkedStudents[0];
+        const resolvedBranchId =
+          primaryStu?.branchId || pub.branchId || undefined;
+        const resolvedBranchName =
+          primaryStu?.branchName || pub.branchName || undefined;
+
+        const decrypted = decryptTempPassword(row.encrypted_password);
+        return {
+          ...pub,
+          ...(resolvedBranchId ? { branchId: resolvedBranchId } : {}),
+          ...(resolvedBranchName ? { branchName: resolvedBranchName } : {}),
+          password: decrypted,
+          hasStoredPassword: Boolean(decrypted),
+          linkedStudents,
+        };
+      });
+
+      const filtered =
+        branchFilterRaw && branchFilterRaw !== 'ALL'
+          ? accounts.filter(
+              (acc) => (acc.branchId || 'pusat') === branchFilterRaw
+            )
+          : accounts;
+
+      res.json({ accounts: filtered });
     }
   );
 
@@ -1361,6 +1279,22 @@ export function createApiApp(): Express {
 
       const nowIso = new Date().toISOString();
       const linkedJson = JSON.stringify([studentId]);
+      let { branchId: pairBranchId, branchName: pairBranchName } =
+        sanitizeOptionalBranch(body.branchId, body.branchName);
+      if (!pairBranchId) {
+        const stuRow = sqlite
+          .prepare('SELECT data_json FROM students WHERE id = ?')
+          .get(studentId) as { data_json: string } | undefined;
+        if (stuRow?.data_json) {
+          try {
+            const stu = JSON.parse(stuRow.data_json) as Student;
+            pairBranchId = stu.branchId || pairBranchId;
+            pairBranchName = stu.branchName || pairBranchName;
+          } catch {
+            // Ignore malformed student json
+          }
+        }
+      }
 
       const upsertOne = (
         role: 'murid' | 'orang_tua',
@@ -1380,15 +1314,27 @@ export function createApiApp(): Express {
           }
         });
         const hash = hashPassword(rawPass);
+        const enc = encryptTempPassword(rawPass);
         if (match) {
           sqlite
             .prepare(
               `UPDATE temp_accounts
-               SET username = ?, password_hash = ?, display_name = ?, finance_access = ?,
-                   status = 'active', expires_at = ?
+               SET username = ?, password_hash = ?, encrypted_password = ?, display_name = ?,
+                   finance_access = ?, branch_id = COALESCE(?, branch_id),
+                   branch_name = COALESCE(?, branch_name), status = 'active', expires_at = ?
                WHERE id = ?`
             )
-            .run(uname, hash, dName, financeAccess, expiresAt, match.id);
+            .run(
+              uname,
+              hash,
+              enc,
+              dName,
+              financeAccess,
+              pairBranchId || null,
+              pairBranchName || null,
+              expiresAt,
+              match.id
+            );
           const updated = sqlite
             .prepare('SELECT * FROM temp_accounts WHERE id = ?')
             .get(match.id) as unknown as TempAccountRow;
@@ -1398,18 +1344,21 @@ export function createApiApp(): Express {
           sqlite
             .prepare(
               `INSERT INTO temp_accounts (
-                id, username, password_hash, display_name, role, finance_access,
-                linked_student_ids, status, expires_at, created_by, created_at, last_login_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL)`
+                id, username, password_hash, encrypted_password, display_name, role, finance_access,
+                linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL)`
             )
             .run(
               newId,
               uname,
               hash,
+              enc,
               dName,
               role,
               financeAccess,
               linkedJson,
+              pairBranchId || null,
+              pairBranchName || null,
               expiresAt,
               actor.uid,
               nowIso
@@ -1500,6 +1449,7 @@ export function createApiApp(): Express {
       }
 
       let nextPasswordHash = row.password_hash;
+      let nextEncryptedPassword = row.encrypted_password;
       if (typeof body.password === 'string' && body.password.trim()) {
         const rawPass = body.password.trim();
         if (rawPass.length < 6 || rawPass.length > 128) {
@@ -1507,13 +1457,25 @@ export function createApiApp(): Express {
           return;
         }
         nextPasswordHash = hashPassword(rawPass);
+        nextEncryptedPassword = encryptTempPassword(rawPass);
       }
+
+      const branchPatch = sanitizeOptionalBranch(body.branchId, body.branchName);
+      const nextBranchId =
+        body.branchId !== undefined
+          ? branchPatch.branchId || null
+          : row.branch_id;
+      const nextBranchName =
+        body.branchName !== undefined
+          ? branchPatch.branchName || null
+          : row.branch_name;
 
       sqlite
         .prepare(
           `UPDATE temp_accounts
            SET display_name = ?, role = ?, finance_access = ?, linked_student_ids = ?,
-               status = ?, expires_at = ?, password_hash = ?
+               branch_id = ?, branch_name = ?, status = ?, expires_at = ?,
+               password_hash = ?, encrypted_password = ?
            WHERE id = ?`
         )
         .run(
@@ -1521,9 +1483,12 @@ export function createApiApp(): Express {
           nextRole,
           nextFinance,
           nextLinked,
+          nextBranchId,
+          nextBranchName,
           nextStatus,
           nextExpiresAt,
           nextPasswordHash,
+          nextEncryptedPassword,
           id
         );
 
@@ -1582,7 +1547,7 @@ export function createApiApp(): Express {
     }
     const existingRegs = getAllFromJsonTable<StudentRegistration>('registrations');
     const existingStudents = getAllFromJsonTable<Student>('students');
-    let highest = Math.max(SEED_STUDENTS.length, existingStudents.length);
+    let highest = existingStudents.length;
     for (const s of existingStudents) {
       if (s.registrationOrder && s.registrationOrder > highest) {
         highest = s.registrationOrder;
@@ -1627,7 +1592,14 @@ export function createApiApp(): Express {
           : 'TNI',
       gender: payload.gender === 'PUTRI' ? 'PUTRI' : 'PUTRA',
       fullName: String(payload.fullName || '').slice(0, 120),
-      birthPlaceDate: String(payload.birthPlaceDate || '').slice(0, 120),
+      birthPlace: String(payload.birthPlace || '').trim().slice(0, 80),
+      birthDate: String(payload.birthDate || '').trim().slice(0, 20),
+      birthPlaceDate: (
+        formatBirthPlaceDate(
+          String(payload.birthPlace || '').trim().slice(0, 80),
+          String(payload.birthDate || '').trim().slice(0, 20)
+        ) || String(payload.birthPlaceDate || '').trim()
+      ).slice(0, 120),
       ethnicity: String(payload.ethnicity || '').slice(0, 60),
       religion: String(payload.religion || '').slice(0, 40),
       address: String(payload.address || '').slice(0, 400),
@@ -2226,11 +2198,124 @@ export function createApiApp(): Express {
         });
         return;
       }
+
+      const siteCfgRow = sqlite
+        .prepare('SELECT data_json FROM site_config WHERE id = ?')
+        .get('public') as { data_json: string } | undefined;
+      const siteCfg = siteCfgRow
+        ? (JSON.parse(siteCfgRow.data_json) as SiteConfigData)
+        : undefined;
+      const stuRow = sqlite
+        .prepare('SELECT data_json FROM students WHERE id = ?')
+        .get(record.studentId) as { data_json: string } | undefined;
+      const student = stuRow
+        ? (JSON.parse(stuRow.data_json) as Student)
+        : undefined;
+
+      const rawRadius = Number(session.maxRadiusMeters);
+      const maxRadiusMeters =
+        Number.isFinite(rawRadius) && rawRadius >= 20
+          ? Math.min(5000, Math.round(rawRadius))
+          : 150;
+
+      let targetLat =
+        typeof siteCfg?.profile?.latitude === 'number' &&
+        Number.isFinite(siteCfg.profile.latitude)
+          ? siteCfg.profile.latitude
+          : 0.507068;
+      let targetLng =
+        typeof siteCfg?.profile?.longitude === 'number' &&
+        Number.isFinite(siteCfg.profile.longitude)
+          ? siteCfg.profile.longitude
+          : 101.447779;
+      let targetLabel = 'Sekretariat Pusat';
+
+      if (
+        session.locationMode === 'FIXED_POINT' &&
+        typeof session.targetLatitude === 'number' &&
+        Number.isFinite(session.targetLatitude) &&
+        typeof session.targetLongitude === 'number' &&
+        Number.isFinite(session.targetLongitude)
+      ) {
+        targetLat = session.targetLatitude;
+        targetLng = session.targetLongitude;
+        targetLabel = (session.locationLabel || 'Titik Lokasi Absensi').trim();
+      } else if (student?.branchId && siteCfg?.branches) {
+        const matchedBranch = siteCfg.branches.find(
+          (b) => b.id === student.branchId
+        );
+        if (
+          matchedBranch &&
+          typeof matchedBranch.latitude === 'number' &&
+          Number.isFinite(matchedBranch.latitude) &&
+          typeof matchedBranch.longitude === 'number' &&
+          Number.isFinite(matchedBranch.longitude)
+        ) {
+          targetLat = matchedBranch.latitude;
+          targetLng = matchedBranch.longitude;
+          targetLabel = matchedBranch.name || student.branchName || targetLabel;
+        }
+      }
+
+      const hasCoords =
+        typeof record.latitude === 'number' &&
+        Number.isFinite(record.latitude) &&
+        record.latitude >= -90 &&
+        record.latitude <= 90 &&
+        typeof record.longitude === 'number' &&
+        Number.isFinite(record.longitude) &&
+        record.longitude >= -180 &&
+        record.longitude <= 180;
+
+      if (session.requireLocation && !hasCoords) {
+        res.status(400).json({
+          error:
+            'Titik koordinat GPS siswa wajib aktif untuk mencatat absensi (anti-curang).',
+        });
+        return;
+      }
+
+      let distanceMeters: number | undefined;
+      let locationVerified: boolean | undefined;
+      if (hasCoords && record.latitude !== undefined && record.longitude !== undefined) {
+        const toRad = (deg: number) => (deg * Math.PI) / 180;
+        const R = 6371000;
+        const dLat = toRad(targetLat - record.latitude);
+        const dLng = toRad(targetLng - record.longitude);
+        const a =
+          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(toRad(record.latitude)) *
+            Math.cos(toRad(targetLat)) *
+            Math.sin(dLng / 2) *
+            Math.sin(dLng / 2);
+        distanceMeters = Math.round(
+          R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+        );
+        locationVerified = distanceMeters <= maxRadiusMeters;
+        if (session.requireLocation && !locationVerified) {
+          res.status(403).json({
+            error: `Jarak Anda ${distanceMeters} m dari ${targetLabel} (maksimal ${maxRadiusMeters} m). Absensi ditolak karena di luar area.`,
+          });
+          return;
+        }
+      }
+
       const cleanRecord: AttendanceRecord = {
         ...record,
         studentUid: actor.uid,
         status: 'HADIR',
         method: 'QR_SCAN',
+        ...(hasCoords &&
+        record.latitude !== undefined &&
+        record.longitude !== undefined
+          ? {
+              latitude: Number(record.latitude.toFixed(6)),
+              longitude: Number(record.longitude.toFixed(6)),
+              distanceMeters,
+              locationVerified,
+              locationLabel: targetLabel.slice(0, 120),
+            }
+          : {}),
       };
       sqlite
         .prepare('INSERT OR REPLACE INTO attendance_records (id, data_json) VALUES (?, ?)')
@@ -2259,6 +2344,66 @@ export function createApiApp(): Express {
         .prepare('INSERT OR REPLACE INTO attendance_records (id, data_json) VALUES (?, ?)')
         .run(record.id, JSON.stringify(record));
       res.json({ record });
+    }
+  );
+
+  app.post(
+    '/api/workspace/reset-launch-data',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error: 'Hanya Team IT yang dapat mengosongkan data operasional.',
+        });
+        return;
+      }
+
+      sqlite.exec(`
+        DELETE FROM students;
+        DELETE FROM assessments;
+        DELETE FROM payments;
+        DELETE FROM registrations;
+        DELETE FROM attendance_records;
+        UPDATE temp_accounts SET linked_student_ids = '[]';
+      `);
+
+      const sessRow = sqlite
+        .prepare('SELECT data_json FROM attendance_session WHERE id = ?')
+        .get('main') as { data_json: string } | undefined;
+      let nextSession: AttendanceSession = {
+        id: 'main',
+        isActive: false,
+        sessionTitle: 'Absensi Pembinaan Harian Bintang Cendikia',
+        activatedByUid: actor.uid,
+        activatedByName: actor.displayName,
+        activatedByRole: 'team_it',
+        activatedAtIso: '',
+        secretSalt: randomBytes(12).toString('hex'),
+        rotationMinutes: 5,
+        updatedBy: actor.uid,
+      };
+      if (sessRow?.data_json) {
+        try {
+          const parsed = JSON.parse(sessRow.data_json) as AttendanceSession;
+          nextSession = {
+            ...parsed,
+            isActive: false,
+            activatedAtIso: '',
+            updatedBy: actor.uid,
+          };
+        } catch {
+          // Keep default inactive session
+        }
+      }
+      sqlite
+        .prepare('INSERT OR REPLACE INTO attendance_session (id, data_json) VALUES (?, ?)')
+        .run('main', JSON.stringify(nextSession));
+      sqlite
+        .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('launch_zeroed_2026_v1', ?)")
+        .run(JSON.stringify(true));
+
+      res.json({ ok: true, session: nextSession });
     }
   );
 

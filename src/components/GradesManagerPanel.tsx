@@ -7,7 +7,6 @@ import {
   FileImage,
   FileSpreadsheet,
   Wand2,
-  Layers,
   BarChart2,
   Building2,
 } from 'lucide-react';
@@ -51,11 +50,6 @@ interface GradesManagerPanelProps {
       'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
     >[]
   ) => Promise<void>;
-  onSeedDemoBatch: (
-    category: AssessmentCategory,
-    scope?: 'TNI_POLRI' | 'KEDINASAN',
-    branchIdFilter?: string
-  ) => Promise<void>;
   readOnly?: boolean;
 }
 
@@ -69,17 +63,29 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   onOpenKebugaranInput,
   onSaveAssessment,
   onImportAssessmentsBatch,
-  onSeedDemoBatch,
   readOnly = false,
 }) => {
-  const isKesamaptaanMode = mode === 'KESAMAPTAAN';
+  const isTniPolriUnified =
+    kesamaptaanScope === 'TNI_POLRI' &&
+    (mode === 'KESAMAPTAAN' || mode === 'PSIKOTES');
+  const [tniPolriSubMode, setTniPolriSubMode] = useState<
+    'KESAMAPTAAN' | 'PSIKOTES'
+  >(mode === 'PSIKOTES' ? 'PSIKOTES' : 'KESAMAPTAAN');
+  const effectiveMode: AssessmentCategory = isTniPolriUnified
+    ? tniPolriSubMode
+    : mode;
+
+  const isKesamaptaanMode = effectiveMode === 'KESAMAPTAAN';
+  const isPsikotesMode = effectiveMode === 'PSIKOTES';
   const isKedinasanSamaptaan =
     isKesamaptaanMode && kesamaptaanScope === 'KEDINASAN';
   const modeLabel = isKesamaptaanMode
     ? isKedinasanSamaptaan
       ? 'Samaptaan Kebugaran Kedinasan'
       : 'TNI & POLRI (Kesamaptaan)'
-    : getCompetencyShortLabel(mode);
+    : isPsikotesMode
+    ? 'TNI & POLRI (Psikotes)'
+    : getCompetencyShortLabel(effectiveMode);
 
   const [search, setSearch] = useState('');
   const [periodFilter, setPeriodFilter] = useState<string>('ALL');
@@ -95,7 +101,6 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [showImportPanel, setShowImportPanel] = useState(false);
   const [showRefImage, setShowRefImage] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [seedingBatch, setSeedingBatch] = useState(false);
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
 
   const studentById = useMemo(() => {
@@ -144,7 +149,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           : isTniOrPolriProgram(s.program);
         if (isPrimary) primary.push(s);
         // Never include TNI/POLRI inside Samaptaan Kebugaran Kedinasan (or vice versa)
-      } else if (s.program === mode) {
+      } else if (isPsikotesMode) {
+        if (isTniOrPolriProgram(s.program)) primary.push(s);
+      } else if (s.program === effectiveMode) {
         primary.push(s);
       } else {
         secondary.push(s);
@@ -160,7 +167,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       });
     }
     return { primaryStudents: primary, secondaryStudents: secondary };
-  }, [branchScopedStudents, isKesamaptaanMode, isKedinasanSamaptaan, mode]);
+  }, [
+    branchScopedStudents,
+    isKesamaptaanMode,
+    isPsikotesMode,
+    isKedinasanSamaptaan,
+    effectiveMode,
+  ]);
 
   const defaultStudentId =
     primaryStudents[0]?.id || secondaryStudents[0]?.id || '';
@@ -175,10 +188,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [formPushUp, setFormPushUp] = useState(100);
   const [formSitUp, setFormSitUp] = useState(96);
   const [formShuttle, setFormShuttle] = useState(64);
+  // Psikotes TNI & POLRI fields
+  const [formPsiKecerdasan, setFormPsiKecerdasan] = useState(78);
+  const [formPsiKepribadian, setFormPsiKepribadian] = useState(80);
+  const [formPsiKecermatan, setFormPsiKecermatan] = useState(76);
   // Kedinasan / CPNS / PPPK / BUMN fields
-  const [formTwk, setFormTwk] = useState(125);
-  const [formTiu, setFormTiu] = useState(145);
-  const [formTkp, setFormTkp] = useState(205);
+  const [formSkdTotal, setFormSkdTotal] = useState(464);
   const [formKebugaran, setFormKebugaran] = useState(84);
   const [formKesamaptaanSourceId, setFormKesamaptaanSourceId] =
     useState<string>('MANUAL');
@@ -192,7 +207,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
   const modeAssessments = useMemo(() => {
     return assessments.filter((a) => {
-      if (a.category !== mode) return false;
+      if (a.category !== effectiveMode) return false;
       if (isKesamaptaanMode) {
         const stu = studentById.get(a.studentId);
         const isTniPolri = isTniOrPolriProgram(stu?.program);
@@ -200,7 +215,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       }
       return true;
     });
-  }, [assessments, mode, isKesamaptaanMode, isKedinasanSamaptaan, studentById]);
+  }, [
+    assessments,
+    effectiveMode,
+    isKesamaptaanMode,
+    isKedinasanSamaptaan,
+    studentById,
+  ]);
 
   const getKesamaptaanForStudent = (studentId: string) =>
     assessments
@@ -246,18 +267,19 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       .filter((a) => {
         if (periodFilter !== 'ALL' && a.period !== periodFilter) return false;
         if (genderFilter !== 'ALL' && a.gender !== genderFilter) return false;
-        if (isKesamaptaanMode) {
+        if ((isKesamaptaanMode && !isKedinasanSamaptaan) || isPsikotesMode) {
           const stu = studentById.get(a.studentId);
-          if (isKedinasanSamaptaan) {
-            if (
-              competencyTrackFilter !== 'ALL' &&
-              stu?.program !== competencyTrackFilter
-            ) {
-              return false;
-            }
-          } else if (tniPolriFilter !== 'ALL') {
+          if (tniPolriFilter !== 'ALL') {
             const resolved = resolveTniOrPolri(stu?.program);
             if (resolved !== tniPolriFilter) return false;
+          }
+        } else if (isKedinasanSamaptaan) {
+          const stu = studentById.get(a.studentId);
+          if (
+            competencyTrackFilter !== 'ALL' &&
+            stu?.program !== competencyTrackFilter
+          ) {
+            return false;
           }
         }
         if (
@@ -283,6 +305,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     periodFilter,
     genderFilter,
     isKesamaptaanMode,
+    isPsikotesMode,
     isKedinasanSamaptaan,
     tniPolriFilter,
     competencyTrackFilter,
@@ -304,9 +327,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPushUp(row.pushUp ?? 95);
     setFormSitUp(row.sitUp ?? 90);
     setFormShuttle(row.shuttleRun ?? 60);
-    setFormTwk(row.twk ?? 110);
-    setFormTiu(row.tiu ?? 130);
-    setFormTkp(row.tkp ?? 198);
+    setFormPsiKecerdasan(row.psikotesKecerdasan ?? 75);
+    setFormPsiKepribadian(row.psikotesKepribadian ?? 75);
+    setFormPsiKecermatan(row.psikotesKecermatan ?? 75);
+    const existingSkdTotal =
+      row.skdTotal ?? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0);
+    setFormSkdTotal(existingSkdTotal > 0 ? existingSkdTotal : 438);
     const existingKes = row.kesehatan ?? '';
     const existingPsi = row.psikotes ?? '';
     setFormKesehatan(existingKes);
@@ -317,7 +343,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setPsikotesCustomMode(
       existingPsi !== '' && !['MS', 'TMS', 'PROSES'].includes(existingPsi)
     );
-    if (!isKesamaptaanMode && matchingKes) {
+    if (!isKesamaptaanMode && !isPsikotesMode && matchingKes) {
       setFormKesamaptaanSourceId(matchingKes.id);
       setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
     } else {
@@ -346,14 +372,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPushUp(100);
     setFormSitUp(96);
     setFormShuttle(68);
-    setFormTwk(120);
-    setFormTiu(140);
-    setFormTkp(204);
+    setFormPsiKecerdasan(78);
+    setFormPsiKepribadian(80);
+    setFormPsiKecermatan(76);
+    setFormSkdTotal(464);
     setFormKesehatan('');
     setKesehatanCustomMode(false);
-    setFormPsikotes('');
+    setFormPsikotes(isPsikotesMode ? 'MS' : '');
     setPsikotesCustomMode(false);
-    if (!isKesamaptaanMode && matchingPeriodKes) {
+    if (!isKesamaptaanMode && !isPsikotesMode && matchingPeriodKes) {
       setFormKesamaptaanSourceId(matchingPeriodKes.id);
       setFormKebugaran(Number(matchingPeriodKes.totalNilai.toFixed(2)));
     } else {
@@ -361,13 +388,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       setFormKebugaran(80);
     }
     setFormWawancara(80);
-    setFormStatus('P/L');
+    setFormStatus(isPsikotesMode ? 'MS' : 'P/L');
     setFormNotes(
       isKesamaptaanMode
         ? isKedinasanSamaptaan
-          ? 'Simulasi Samaptaan Kebugaran Kedinasan: daya tahan dan kebugaran siap seleksi lanjutan.'
-          : 'Simulasi input nilai demo Kesamaptaan: daya tahan dan kekuatan meningkat stabil.'
-        : `Simulasi input nilai demo ${modeLabel}: memenuhi passing grade dan siap seleksi tahap berikutnya.`
+          ? 'Evaluasi Samaptaan Kebugaran Kedinasan: daya tahan dan kebugaran terpantau baik.'
+          : 'Evaluasi Kesamaptaan Jasmani: daya tahan dan kekuatan fisik terukur dengan baik.'
+        : isPsikotesMode
+        ? 'Evaluasi Psikotes TNI & POLRI: kecerdasan, kepribadian, dan kecermatan terjaga baik.'
+        : `Evaluasi ${modeLabel}: memenuhi target kompetensi dan siap seleksi tahap berikutnya.`
     );
     setShowImportPanel(false);
     setShowAddForm(true);
@@ -391,18 +420,27 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       setFormNotes(
         `Nilai demo otomatis Kesamaptaan: Lari ${lari}, Push Up ${push}, Shuttle Run ${shuttle}. Pertahankan ritme latihan!`
       );
+    } else if (isPsikotesMode) {
+      const kecerdasan = randInt(64, 92);
+      const kepribadian = randInt(65, 90);
+      const kecermatan = randInt(60, 94);
+      const avg = Number(((kecerdasan + kepribadian + kecermatan) / 3).toFixed(2));
+      setFormPsiKecerdasan(kecerdasan);
+      setFormPsiKepribadian(kepribadian);
+      setFormPsiKecermatan(kecermatan);
+      setPsikotesCustomMode(false);
+      setFormPsikotes(avg >= 61 ? 'MS' : 'TMS');
+      setFormNotes(
+        `Nilai demo Psikotes TNI & POLRI: Kecerdasan ${kecerdasan}, Kepribadian ${kepribadian}, Kecermatan ${kecermatan} (Rata-rata ${avg}).`
+      );
     } else {
-      const twk = randInt(95, 135);
-      const tiu = randInt(115, 160);
-      const tkp = randInt(188, 215);
+      const skdTotal = randInt(395, 515);
       const latestKes = studentKesamaptaanList[0];
       const keb = latestKes
         ? Number(latestKes.totalNilai.toFixed(2))
         : randInt(70, 92);
       const waw = randInt(72, 90);
-      setFormTwk(twk);
-      setFormTiu(tiu);
-      setFormTkp(tkp);
+      setFormSkdTotal(skdTotal);
       setFormKesehatan('MS');
       setKesehatanCustomMode(false);
       setFormPsikotes('MS');
@@ -410,9 +448,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       setFormKesamaptaanSourceId(latestKes ? latestKes.id : 'MANUAL');
       setFormKebugaran(keb);
       setFormWawancara(waw);
-      setFormStatus(twk + tiu + tkp >= 390 && keb >= 65 ? 'P/L' : 'TL');
+      setFormStatus(skdTotal >= 390 && keb >= 65 ? 'P/L' : 'TL');
       setFormNotes(
-        `Simulasi Try Out ${modeLabel}: Total SKD ${twk + tiu + tkp}, Kebugaran ${keb} (${
+        `Simulasi Try Out ${modeLabel}: Total SKD (TWK+TIU+TKP) ${skdTotal}, Kebugaran ${keb} (${
           latestKes ? `Kesamaptaan ${latestKes.periodLabel}` : 'Manual'
         }), Wawancara ${waw}.`
       );
@@ -425,7 +463,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     if (!stu) return;
     setSaving(true);
     try {
-      const catSlug = isKesamaptaanMode ? '' : `-${mode.toLowerCase()}`;
+      const catSlug = isKesamaptaanMode ? '' : `-${effectiveMode.toLowerCase()}`;
       const docId =
         editing?.id ||
         `ass-${formPeriod.replace(/[^a-zA-Z0-9]/g, '')}${catSlug}-${stu.id}`;
@@ -460,8 +498,42 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           teacherNotes: formNotes,
           published: true,
         });
+      } else if (isPsikotesMode) {
+        const avgPsi = Number(
+          ((formPsiKecerdasan + formPsiKepribadian + formPsiKecermatan) / 3).toFixed(2)
+        );
+        const psiKet =
+          formPsikotes.trim().slice(0, 20) || (avgPsi >= 61 ? 'MS' : 'TMS');
+        const psiStatus: GraduationStatus =
+          psiKet.toUpperCase() === 'TMS'
+            ? 'TL'
+            : psiKet.toUpperCase() === 'PROSES'
+            ? 'PROSES'
+            : 'MS';
+
+        await onSaveAssessment({
+          id: docId,
+          studentId: stu.id,
+          studentName: stu.name,
+          gender: stu.gender,
+          branchId: stuBranch.branchId,
+          branchName: stuBranch.branchName,
+          period: formPeriod,
+          periodLabel: formPeriodLabel,
+          category: 'PSIKOTES',
+          ranking: editing?.ranking || 1,
+          psikotesKecerdasan: formPsiKecerdasan,
+          psikotesKepribadian: formPsiKepribadian,
+          psikotesKecermatan: formPsiKecermatan,
+          psikotes: psiKet,
+          finalScore: avgPsi,
+          totalNilai: avgPsi,
+          statusKelulusan: psiStatus,
+          teacherNotes: formNotes,
+          published: true,
+        });
       } else {
-        const skdTotal = formTwk + formTiu + formTkp;
+        const skdTotal = Number(formSkdTotal) || 0;
         const finalScore = Number(
           (
             0.6 * ((skdTotal * 100) / 550) +
@@ -478,11 +550,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           branchName: stuBranch.branchName,
           period: formPeriod,
           periodLabel: formPeriodLabel,
-          category: mode,
+          category: effectiveMode,
           ranking: editing?.ranking || 1,
-          twk: formTwk,
-          tiu: formTiu,
-          tkp: formTkp,
+          twk: 0,
+          tiu: 0,
+          tkp: 0,
           skdTotal,
           kesehatan: formKesehatan.trim().slice(0, 20),
           psikotes: formPsikotes.trim().slice(0, 20),
@@ -502,16 +574,6 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     }
   };
 
-  const handleRunBatchDemo = async () => {
-    setSeedingBatch(true);
-    try {
-      await onSeedDemoBatch(mode, kesamaptaanScope, branchFilter);
-      setPeriodFilter('2026-12');
-    } finally {
-      setSeedingBatch(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Header + Action */}
@@ -522,19 +584,23 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               ? isKedinasanSamaptaan
                 ? 'Input Samaptaan Kebugaran Kedinasan'
                 : 'Input Nilai Kesamaptaan (TNI & POLRI)'
+              : isPsikotesMode
+              ? 'Input Nilai Psikotes (TNI & POLRI)'
               : `Input Nilai Seleksi ${modeLabel}`}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
             {isKesamaptaanMode
               ? isKedinasanSamaptaan
                 ? 'Nilai Samaptaan Jasmani (Lari, Pull Up, Push Up, Sit Up, Shuttle Run) khusus peserta Kedinasan, CPNS, PPPK & BUMN (terpisah dari TNI & POLRI). Nilai total otomatis masuk ke kolom Kebugaran & Template Excel di Input Kedinasan, CPNS, PPPK & BUMN.'
-                : 'Kategori TNI dan POLRI menggunakan penilaian Tes Kesamaptaan Jasmani (Baterai A & Baterai B).'
-              : `Struktur penilaian ${modeLabel} meliputi SKD/Kompetensi (TWK, TIU, TKP), Kebugaran (otomatis dari Samaptaan Kebugaran), dan Wawancara. Rincian hanya terlihat oleh Admin & Pelatih.`}
+                : 'Menu terpadu TNI & POLRI: kelola Tes Kesamaptaan Jasmani (Baterai A & B) dan Tes Psikotes TNI & POLRI langsung dari satu halaman.'
+              : isPsikotesMode
+              ? 'Penilaian Tes Psikotes khusus peserta TNI & POLRI meliputi Kecerdasan, Kepribadian, dan Kecermatan (skala 0–100) serta keterangan MS/TMS. Nilai otomatis tampil di Rapot Digital, PDF A4, dan Rekapan Master.'
+              : `Struktur penilaian ${modeLabel} meliputi Total SKD (gabungan TWK, TIU, TKP), Kebugaran (otomatis dari Samaptaan Kebugaran), dan Wawancara. Rincian hanya terlihat oleh Admin & Pelatih.`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {mode === 'KEDINASAN' && (
+          {effectiveMode === 'KEDINASAN' && (
             <button
               type="button"
               onClick={() => setShowRefImage(!showRefImage)}
@@ -563,25 +629,6 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleRunBatchDemo}
-                disabled={seedingBatch}
-                className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                <Layers className="w-4 h-4" />
-                <span>
-                  {seedingBatch
-                    ? 'Membuat Batch Demo...'
-                    : `Simulasi Batch ${
-                        isKesamaptaanMode
-                          ? isKedinasanSamaptaan
-                            ? 'Kebugaran Kedinasan'
-                            : 'TNI/POLRI'
-                          : modeLabel
-                      } Des 2026`}
-                </span>
-              </button>
-              <button
-                type="button"
                 onClick={openCreateModal}
                 className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F4C81] text-white text-sm font-medium rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
               >
@@ -592,6 +639,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     ? isKedinasanSamaptaan
                       ? 'Samaptaan'
                       : 'Kesamaptaan'
+                    : isPsikotesMode
+                    ? 'Psikotes'
                     : modeLabel}
                 </span>
               </button>
@@ -600,6 +649,43 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         </div>
       </div>
 
+      {isTniPolriUnified && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(null);
+              setShowAddForm(false);
+              setShowImportPanel(false);
+              setTniPolriSubMode('KESAMAPTAAN');
+            }}
+            className={`flex-1 min-w-[200px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
+              tniPolriSubMode === 'KESAMAPTAAN'
+                ? 'bg-[#0F4C81] text-white shadow-sm'
+                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            Kesamaptaan Jasmani (Baterai A &amp; B)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(null);
+              setShowAddForm(false);
+              setShowImportPanel(false);
+              setTniPolriSubMode('PSIKOTES');
+            }}
+            className={`flex-1 min-w-[200px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
+              tniPolriSubMode === 'PSIKOTES'
+                ? 'bg-[#0F4C81] text-white shadow-sm'
+                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            Psikotes TNI &amp; POLRI
+          </button>
+        </div>
+      )}
+
       {readOnly && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
           Mode Lihat Saja (Admin): Anda dapat memantau tabel nilai, membuka Grafik, dan melihat Rapot siswa. Penginputan, impor, atau pengeditan nilai hanya dilakukan oleh Team IT dan Pengajar.
@@ -607,7 +693,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       )}
 
       {/* Reference Image Viewer (Kedinasan) */}
-      {showRefImage && mode === 'KEDINASAN' && (
+      {showRefImage && effectiveMode === 'KEDINASAN' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3">
             Lampiran Resmi: Hasil Seleksi Kompetensi Lanjutan Sekolah Kedinasan
@@ -697,7 +783,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           ))}
         </select>
 
-        {isKesamaptaanMode && !isKedinasanSamaptaan && (
+        {((isKesamaptaanMode && !isKedinasanSamaptaan) || isPsikotesMode) && (
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
             {(['ALL', 'TNI', 'POLRI'] as const).map((prog) => (
               <button
@@ -762,7 +848,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       {/* Batch Excel / PDF Import Panel */}
       {showImportPanel && (
         <GradeImportPanel
-          mode={mode}
+          key={effectiveMode}
+          mode={effectiveMode}
           kesamaptaanScope={kesamaptaanScope}
           students={students}
           assessments={assessments}
@@ -792,6 +879,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                   ? isKedinasanSamaptaan
                     ? 'Formulir Samaptaan Kebugaran Jasmani khusus Kedinasan, CPNS, PPPK & BUMN (otomatis terhubung ke kolom Kebugaran)'
                     : 'Formulir khusus Tes Kesamaptaan Jasmani (TNI & POLRI)'
+                  : isPsikotesMode
+                  ? 'Formulir khusus Tes Psikotes TNI & POLRI (Kecerdasan, Kepribadian, Kecermatan & Keterangan)'
                   : `Formulir khusus Seleksi ${modeLabel} (SKD, Kebugaran Kesamaptaan & Wawancara)`}
               </p>
             </div>
@@ -972,6 +1061,110 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                 />
               </div>
             </div>
+          ) : isPsikotesMode ? (
+            <div className="space-y-4">
+              <div className="p-3.5 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/80 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#0F4C81] dark:text-sky-300">
+                    Tes Psikotes Khusus TNI &amp; POLRI
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Masukkan skor komponen Kecerdasan, Kepribadian, dan Kecermatan (0–100). Rata-rata otomatis masuk ke Rapot &amp; Grafik Psikotes.
+                  </p>
+                </div>
+                <div className="text-right">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    Estimasi Nilai Akhir Psikotes
+                  </span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-[#0F4C81] dark:text-sky-300">
+                    {(
+                      (formPsiKecerdasan + formPsiKepribadian + formPsiKecermatan) /
+                      3
+                    ).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Kecerdasan (0–100)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formPsiKecerdasan}
+                    onChange={(e) => setFormPsiKecerdasan(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Kepribadian (0–100)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formPsiKepribadian}
+                    onChange={(e) => setFormPsiKepribadian(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Kecermatan (0–100)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formPsiKecermatan}
+                    onChange={(e) => setFormPsiKecermatan(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Keterangan Psikotes
+                  </label>
+                  <select
+                    value={psikotesCustomMode ? '__CUSTOM__' : formPsikotes}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__CUSTOM__') {
+                        setPsikotesCustomMode(true);
+                        setFormPsikotes('');
+                      } else {
+                        setPsikotesCustomMode(false);
+                        setFormPsikotes(val);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  >
+                    <option value="">Otomatis (MS ≥ 61)</option>
+                    <option value="MS">MS (Memenuhi Syarat)</option>
+                    <option value="TMS">TMS (Tidak Memenuhi Syarat)</option>
+                    <option value="PROSES">PROSES</option>
+                    <option value="__CUSTOM__">Isi Keterangan Manual</option>
+                  </select>
+                  {psikotesCustomMode && (
+                    <input
+                      type="text"
+                      maxLength={20}
+                      value={formPsikotes}
+                      onChange={(e) => setFormPsikotes(e.target.value)}
+                      placeholder="Contoh: MS / Disarankan"
+                      className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="space-y-4">
               {/* Kebugaran Source Banner (Admin & Pelatih Only) */}
@@ -1037,7 +1230,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                       Total SKD (TWK+TIU+TKP)
                     </span>
                     <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                      {formTwk + formTiu + formTkp}
+                      {formSkdTotal}
                     </p>
                   </div>
                   <div>
@@ -1054,7 +1247,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     </span>
                     <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
                       {(
-                        0.6 * (((formTwk + formTiu + formTkp) * 100) / 550) +
+                        0.6 * ((formSkdTotal * 100) / 550) +
                         (0.15 * formKebugaran + 0.15 * formWawancara)
                       ).toFixed(3)}
                     </p>
@@ -1062,43 +1255,18 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    TWK
+                    Total SKD (TWK + TIU + TKP)
                   </label>
                   <input
                     type="number"
+                    step="0.01"
                     min={0}
-                    max={150}
-                    value={formTwk}
-                    onChange={(e) => setFormTwk(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    TIU
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={175}
-                    value={formTiu}
-                    onChange={(e) => setFormTiu(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    TKP
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={225}
-                    value={formTkp}
-                    onChange={(e) => setFormTkp(Number(e.target.value))}
+                    max={550}
+                    value={formSkdTotal}
+                    onChange={(e) => setFormSkdTotal(Number(e.target.value))}
                     className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                   />
                 </div>
@@ -1301,13 +1469,19 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         <th className="py-3 px-4">Peringkat</th>
                         <th className="py-3 px-4">Nama Peserta</th>
                         <th className="py-3 px-3">
-                          {isKesamaptaanMode ? 'Program' : 'Kategori'}
+                          {isKesamaptaanMode || isPsikotesMode ? 'Program' : 'Kategori'}
                         </th>
                         <th className="py-3 px-3">Periode</th>
                         {isKesamaptaanMode ? (
                           <>
                             <th className="py-3 px-3 text-right">Baterai A</th>
                             <th className="py-3 px-3 text-right">Baterai B</th>
+                          </>
+                        ) : isPsikotesMode ? (
+                          <>
+                            <th className="py-3 px-3 text-right">Kecerdasan</th>
+                            <th className="py-3 px-3 text-right">Kepribadian</th>
+                            <th className="py-3 px-3 text-right">Kecermatan</th>
                           </>
                         ) : (
                           <>
@@ -1321,7 +1495,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         <th className="py-3 px-3 text-right">
                           {isKesamaptaanMode ? 'Total Nilai' : 'Nilai Akhir'}
                         </th>
-                        {!isKesamaptaanMode && <th className="py-3 px-3">Status</th>}
+                        {!isKesamaptaanMode && (
+                          <th className="py-3 px-3 text-center">
+                            {isPsikotesMode ? 'Keterangan' : 'Status'}
+                          </th>
+                        )}
                         <th className="py-3 px-4 text-right">Aksi</th>
                       </tr>
                     </thead>
@@ -1333,11 +1511,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                           stu,
                           siteConfig
                         );
-                        const resolvedProg = isKesamaptaanMode
-                          ? resolveTniOrPolri(stu?.program) ||
-                            stu?.program ||
-                            (isKedinasanSamaptaan ? 'KEDINASAN' : 'TNI/POLRI')
-                          : modeLabel;
+                        const resolvedProg =
+                          isKesamaptaanMode || isPsikotesMode
+                            ? resolveTniOrPolri(stu?.program) ||
+                              stu?.program ||
+                              (isKedinasanSamaptaan ? 'KEDINASAN' : 'TNI/POLRI')
+                            : modeLabel;
                         return (
                           <tr
                             key={item.id}
@@ -1378,10 +1557,29 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                   {item.bateraiB ?? '-'}
                                 </td>
                               </>
-                            ) : (
+                            ) : isPsikotesMode ? (
                               <>
                                 <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                  {item.skdTotal ?? '-'}
+                                  {item.psikotesKecerdasan ?? '-'}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.psikotesKepribadian ?? '-'}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.psikotesKecermatan ?? '-'}
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                                  {item.skdTotal ??
+                                    (item.twk !== undefined ||
+                                    item.tiu !== undefined ||
+                                    item.tkp !== undefined
+                                      ? (item.twk ?? 0) +
+                                        (item.tiu ?? 0) +
+                                        (item.tkp ?? 0)
+                                      : '-')}
                                 </td>
                                 <td className="py-3 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
                                   {item.kesehatan || '-'}
@@ -1401,8 +1599,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                               {item.totalNilai.toFixed(3).replace(/\.?0+$/, '')}
                             </td>
                             {!isKesamaptaanMode && (
-                              <td className="py-3 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                {item.statusKelulusan || '-'}
+                              <td className="py-3 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                {isPsikotesMode
+                                  ? item.psikotes || item.statusKelulusan || '-'
+                                  : item.statusKelulusan || '-'}
                               </td>
                             )}
                             <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -1448,7 +1648,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                       {genderRows.length === 0 && (
                         <tr>
                           <td
-                            colSpan={isKesamaptaanMode ? 8 : 12}
+                            colSpan={
+                              isKesamaptaanMode ? 8 : isPsikotesMode ? 10 : 12
+                            }
                             className="py-10 text-center text-sm text-slate-500 dark:text-slate-400"
                           >
                             Belum ada data nilai {modeLabel} ({g}) yang cocok
@@ -1457,6 +1659,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                               ? isKedinasanSamaptaan
                                 ? 'Samaptaan'
                                 : 'Kesamaptaan'
+                              : isPsikotesMode
+                              ? 'Psikotes'
                               : modeLabel}
                             &rdquo; untuk menambahkan data baru.
                           </td>

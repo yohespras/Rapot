@@ -13,10 +13,12 @@ import {
   MapPin,
   LocateFixed,
   CalendarClock,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   AlumniGalleryItem,
   BimbelBranch,
+  ConfirmDialogState,
   SiteConfigData,
   TrainingGalleryCategory,
   TrainingGalleryItem,
@@ -32,9 +34,20 @@ import { DEFAULT_LOGO_DATA_URI } from '../lib/brandLogo';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap } from './BimbelLocationMap';
 
+interface OperationalCountsSummary {
+  students: number;
+  assessments: number;
+  payments: number;
+  registrations: number;
+  attendanceRecords: number;
+}
+
 interface SiteSettingsPanelProps {
   siteConfig: SiteConfigData;
+  operationalCounts?: OperationalCountsSummary;
   onSaveSiteConfig: (nextConfig: SiteConfigData) => Promise<void>;
+  onResetOperationalData?: () => Promise<void>;
+  onRequestConfirm?: (state: ConfirmDialogState) => void;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
   readOnly?: boolean;
 }
@@ -52,7 +65,10 @@ const PRESET_OPTIONS = [
 
 export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
   siteConfig,
+  operationalCounts,
   onSaveSiteConfig,
+  onResetOperationalData,
+  onRequestConfirm,
   onStatusToast,
   readOnly = false,
 }) => {
@@ -1068,6 +1084,59 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
               ))}
             </div>
           </div>
+
+          {!readOnly && onResetOperationalData && onRequestConfirm && (
+            <div className="lg:col-span-12 bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900 rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <h2 className="font-display text-base font-bold">
+                    Reset &amp; Persiapan Peluncuran Web (0-kan Data)
+                  </h2>
+                </div>
+                <p className="text-xs text-rose-900/80 dark:text-rose-200/85 leading-relaxed max-w-3xl">
+                  Mengosongkan seluruh data siswa, nilai rapot, pembayaran, pendaftaran baru, catatan absensi, serta mengembalikan urutan NID pendaftar ke <strong className="font-mono">001</strong>. Profil lembaga, cabang, logo, dan akun login tetap aman tersimpan.
+                </p>
+                {operationalCounts && (
+                  <p className="text-xs font-mono text-rose-900 dark:text-rose-200 pt-1">
+                    Data aktif: {operationalCounts.students} Siswa · {operationalCounts.assessments} Nilai · {operationalCounts.payments} Tagihan · {operationalCounts.registrations} Pendaftar · {operationalCounts.attendanceRecords} Absensi
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onRequestConfirm({
+                    open: true,
+                    title: '0-kan Semua Data Operasional?',
+                    description:
+                      'Tindakan ini akan menghapus seluruh data operasional uji coba dan mengembalikan penomoran NID ke 001 untuk peluncuran resmi.',
+                    details: operationalCounts
+                      ? [
+                          `Siswa: ${operationalCounts.students} data akan dihapus`,
+                          `Nilai Rapot: ${operationalCounts.assessments} data akan dihapus`,
+                          `Tagihan & Pembayaran: ${operationalCounts.payments} data akan dihapus`,
+                          `Pendaftar Baru: ${operationalCounts.registrations} data akan dihapus`,
+                          `Catatan Absensi: ${operationalCounts.attendanceRecords} data akan dihapus`,
+                          'Profil lembaga, logo, cabang, jadwal, galeri, dan akun staf tetap dipertahankan.',
+                        ]
+                      : [
+                          'Seluruh data siswa, nilai, pembayaran, pendaftar, absensi, dan counter NID akan direset ke 0.',
+                          'Profil lembaga, logo, cabang, jadwal, galeri, dan akun staf tetap dipertahankan.',
+                        ],
+                    confirmLabel: 'Ya, 0-kan Semua Data',
+                    tone: 'danger',
+                    onConfirm: onResetOperationalData,
+                  })
+                }
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>0-kan Semua Data Operasional</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -18,6 +18,10 @@ export function isCompetencyCategory(category?: AssessmentCategory): boolean {
   );
 }
 
+export function isPsikotesCategory(category?: AssessmentCategory): boolean {
+  return category === 'PSIKOTES';
+}
+
 export function isTniOrPolriProgram(program?: ProgramType): boolean {
   return program === 'TNI' || program === 'POLRI' || program === 'TNI/POLRI';
 }
@@ -40,6 +44,8 @@ export function resolveTniOrPolri(
 
 export function getCompetencyShortLabel(category: AssessmentCategory): string {
   switch (category) {
+    case 'PSIKOTES':
+      return 'Psikotes TNI & POLRI';
     case 'CPNS':
       return 'CPNS';
     case 'PPPK':
@@ -61,6 +67,11 @@ export function getCategoryDisplayName(
     if (program === 'TNI') return 'TNI · Kesamaptaan';
     if (program === 'POLRI') return 'POLRI · Kesamaptaan';
     return 'Kesamaptaan Jasmani';
+  }
+  if (category === 'PSIKOTES') {
+    if (program === 'TNI') return 'TNI · Psikotes';
+    if (program === 'POLRI') return 'POLRI · Psikotes';
+    return 'Psikotes (TNI & POLRI)';
   }
   switch (category) {
     case 'KEDINASAN':

@@ -18,6 +18,9 @@ export function getAssessmentRankGroupKey(
   if (isCompetencyCategory(assessment.category)) {
     return `${assessment.period}::${assessment.category}`;
   }
+  if (assessment.category === 'PSIKOTES') {
+    return `${assessment.period}::PSIKOTES::${assessment.gender}`;
+  }
   const isKedinasanSamaptaan =
     Boolean(student) && !isTniOrPolriProgram(student?.program);
   const scope = isKedinasanSamaptaan ? 'KEDINASAN' : 'TNI_POLRI';

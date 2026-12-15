@@ -181,7 +181,8 @@ service cloud.firestore {
           'id', 'studentId', 'studentName', 'gender', 'period', 'periodLabel',
           'category', 'ranking', 'branchRanking', 'lari', 'pullUpOrChinning', 'pushUp', 'sitUp',
           'shuttleRun', 'bateraiA', 'bateraiB', 'totalNilai', 'twk', 'tiu', 'tkp',
-          'skdTotal', 'kesehatan', 'psikotes', 'kebugaran', 'wawancara', 'prestasi',
+          'skdTotal', 'kesehatan', 'psikotes', 'psikotesKecerdasan', 'psikotesKepribadian',
+          'psikotesKecermatan', 'kebugaran', 'wawancara', 'prestasi',
           'finalScore', 'statusKelulusan', 'teacherNotes', 'branchId', 'branchName',
           'published', 'authorizedUids', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
@@ -191,7 +192,7 @@ service cloud.firestore {
         data.gender in ['PUTRA', 'PUTRI'] &&
         data.period is string && data.period.size() >= 4 && data.period.size() <= 20 &&
         data.periodLabel is string && data.periodLabel.size() >= 2 && data.periodLabel.size() <= 60 &&
-        data.category in ['KESAMAPTAAN', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] &&
+        data.category in ['KESAMAPTAAN', 'PSIKOTES', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] &&
         data.ranking is number &&
         (!('branchRanking' in data) || (data.branchRanking is number && data.branchRanking >= 1)) &&
         data.totalNilai is number &&
@@ -214,6 +215,9 @@ service cloud.firestore {
         (!('skdTotal' in data) || data.skdTotal is number) &&
         (!('kesehatan' in data) || (data.kesehatan is string && data.kesehatan.size() <= 20)) &&
         (!('psikotes' in data) || (data.psikotes is string && data.psikotes.size() <= 20)) &&
+        (!('psikotesKecerdasan' in data) || (data.psikotesKecerdasan is number && data.psikotesKecerdasan >= 0 && data.psikotesKecerdasan <= 100)) &&
+        (!('psikotesKepribadian' in data) || (data.psikotesKepribadian is number && data.psikotesKepribadian >= 0 && data.psikotesKepribadian <= 100)) &&
+        (!('psikotesKecermatan' in data) || (data.psikotesKecermatan is number && data.psikotesKecermatan >= 0 && data.psikotesKecermatan <= 100)) &&
         (!('kebugaran' in data) || data.kebugaran is number) &&
         (!('wawancara' in data) || data.wawancara is number) &&
         (!('prestasi' in data) || data.prestasi is number) &&
@@ -310,7 +314,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'nid', 'registrationOrder', 'registeredAtIso', 'branchId', 'branchName',
           'program', 'gender', 'fullName',
-          'birthPlaceDate', 'ethnicity', 'religion', 'address', 'phone', 'parentPhone', 'email',
+          'birthPlace', 'birthDate', 'birthPlaceDate', 'ethnicity', 'religion', 'address', 'phone', 'parentPhone', 'email',
           'fatherName', 'fatherJob', 'motherName', 'motherJob', 'siblingNames', 'schoolStatus',
           'schoolDetail', 'educationHistory', 'courses', 'achievements', 'photoDataUrl', 'customFields',
           'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'createdAt', 'updatedAt'
@@ -324,6 +328,8 @@ service cloud.firestore {
         data.program in ['TNI', 'POLRI', 'KEDINASAN', 'CPNS', 'PPPK', 'BUMN'] &&
         data.gender in ['PUTRA', 'PUTRI'] &&
         data.fullName is string && data.fullName.size() <= 120 &&
+        (!('birthPlace' in data) || (data.birthPlace is string && data.birthPlace.size() <= 80)) &&
+        (!('birthDate' in data) || (data.birthDate is string && data.birthDate.size() <= 20)) &&
         data.birthPlaceDate is string && data.birthPlaceDate.size() <= 120 &&
         data.ethnicity is string && data.ethnicity.size() <= 60 &&
         data.religion is string && data.religion.size() <= 40 &&
@@ -407,6 +413,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'isActive', 'sessionTitle', 'activatedByUid', 'activatedByName',
           'activatedByRole', 'activatedAtIso', 'secretSalt', 'rotationMinutes',
+          'requireLocation', 'locationMode', 'locationLabel',
+          'targetLatitude', 'targetLongitude', 'maxRadiusMeters',
           'updatedBy', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -418,6 +426,12 @@ service cloud.firestore {
         data.activatedAtIso is string && data.activatedAtIso.size() <= 40 &&
         data.secretSalt is string && data.secretSalt.size() >= 6 && data.secretSalt.size() <= 64 &&
         data.rotationMinutes is number && data.rotationMinutes >= 1 && data.rotationMinutes <= 60 &&
+        (!('requireLocation' in data) || data.requireLocation is bool) &&
+        (!('locationMode' in data) || data.locationMode in ['BRANCH_AUTO', 'FIXED_POINT']) &&
+        (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120)) &&
+        (!('targetLatitude' in data) || (data.targetLatitude is number && data.targetLatitude >= -90 && data.targetLatitude <= 90)) &&
+        (!('targetLongitude' in data) || (data.targetLongitude is number && data.targetLongitude >= -180 && data.targetLongitude <= 180)) &&
+        (!('maxRadiusMeters' in data) || (data.maxRadiusMeters is number && data.maxRadiusMeters >= 20 && data.maxRadiusMeters <= 5000)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
         data.updatedAt is timestamp;
     }
@@ -432,8 +446,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'sessionId', 'dateKey', 'studentId', 'studentName', 'nid',
           'program', 'studentUid', 'status', 'slotIndex', 'tokenUsed',
-          'checkedInAtIso', 'method', 'verifiedByName', 'authorizedUids',
-          'createdBy', 'createdAt', 'updatedAt'
+          'checkedInAtIso', 'method', 'verifiedByName',
+          'latitude', 'longitude', 'gpsAccuracyMeters', 'distanceMeters',
+          'locationVerified', 'locationLabel',
+          'authorizedUids', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.sessionId) &&
@@ -449,6 +465,12 @@ service cloud.firestore {
         data.checkedInAtIso is string && data.checkedInAtIso.size() <= 40 &&
         data.method in ['QR_SCAN', 'MANUAL'] &&
         (!('verifiedByName' in data) || (data.verifiedByName is string && data.verifiedByName.size() <= 120)) &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('gpsAccuracyMeters' in data) || (data.gpsAccuracyMeters is number && data.gpsAccuracyMeters >= 0 && data.gpsAccuracyMeters <= 100000)) &&
+        (!('distanceMeters' in data) || (data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 20000000)) &&
+        (!('locationVerified' in data) || data.locationVerified is bool) &&
+        (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120)) &&
         isValidStringArray(data.authorizedUids, 50) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -635,7 +657,8 @@ service cloud.firestore {
             'studentName', 'gender', 'period', 'periodLabel', 'category', 'ranking', 'branchRanking',
             'lari', 'pullUpOrChinning', 'pushUp', 'sitUp', 'shuttleRun',
             'bateraiA', 'bateraiB', 'totalNilai', 'twk', 'tiu', 'tkp', 'skdTotal',
-            'kesehatan', 'psikotes', 'kebugaran', 'wawancara', 'prestasi',
+            'kesehatan', 'psikotes', 'psikotesKecerdasan', 'psikotesKepribadian',
+            'psikotesKecermatan', 'kebugaran', 'wawancara', 'prestasi',
             'finalScore', 'statusKelulusan', 'teacherNotes', 'branchId', 'branchName', 'published',
             'authorizedUids', 'updatedBy', 'updatedAt'
           ])
@@ -738,15 +761,18 @@ service cloud.firestore {
       allow delete: if isValidId(registrationId) && isTeamIt();
     }
 
-    // 9. Non-PII Registration Sequence Counter
+    // 9. Non-PII Registration Sequence Counter & Launch State Marker
     match /registrationCounters/{counterId} {
-      allow get: if isValidId(counterId) && counterId == 'global';
+      allow get: if isValidId(counterId) && counterId in ['global', 'launch_v1'];
       allow list: if isBootstrapAdmin();
       allow create: if isValidId(counterId) &&
-        counterId == 'global' &&
+        counterId in ['global', 'launch_v1'] &&
         isValidRegistrationCounter(incoming()) &&
         incoming().updatedAt == request.time &&
-        (isTeamIt() || incoming().totalCount == 31 || incoming().totalCount == 1);
+        (
+          (counterId == 'global' && (isTeamIt() || incoming().totalCount == 1)) ||
+          (counterId == 'launch_v1' && isTeamIt())
+        );
       allow update: if isValidId(counterId) &&
         counterId == 'global' &&
         isValidRegistrationCounter(incoming()) &&
@@ -839,7 +865,22 @@ service cloud.firestore {
             incoming().studentUid == request.auth.uid &&
             incoming().method == 'QR_SCAN' &&
             incoming().status == 'HADIR' &&
-            get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data.isActive == true
+            get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data.isActive == true &&
+            (
+              !('requireLocation' in get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data) ||
+              get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data.requireLocation == false ||
+              (
+                'latitude' in incoming() &&
+                'longitude' in incoming() &&
+                'distanceMeters' in incoming() &&
+                'locationVerified' in incoming() &&
+                incoming().locationVerified == true &&
+                (
+                  !('maxRadiusMeters' in get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data) ||
+                  incoming().distanceMeters <= get(/databases/$(database)/documents/attendanceSessions/$(incoming().sessionId)).data.maxRadiusMeters
+                )
+              )
+            )
           )
         );
       allow update: if isValidId(recordId) &&

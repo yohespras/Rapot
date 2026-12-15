@@ -70,14 +70,24 @@ export const DEFAULT_FORM_FIELDS: RegistrationFieldConfig[] = [
     placeholder: 'Sesuai ijazah / KTP / KK',
   },
   {
-    key: 'birthPlaceDate',
-    label: 'Tempat / Tgl Lahir',
+    key: 'birthPlace',
+    label: 'Tempat Lahir',
     type: 'text',
     section: 'identitas',
     enabled: true,
     required: true,
     isCustom: false,
-    placeholder: 'Contoh: Pekanbaru, 14 Mei 2006',
+    placeholder: 'Kota / Kabupaten kelahiran (mis. Pekanbaru)',
+  },
+  {
+    key: 'birthDate',
+    label: 'Tanggal Lahir',
+    type: 'date',
+    section: 'identitas',
+    enabled: true,
+    required: true,
+    isCustom: false,
+    placeholder: 'Pilih tanggal lahir melalui kalender',
   },
   {
     key: 'ethnicity',
@@ -444,13 +454,31 @@ export function mergeSiteConfig(raw?: Partial<SiteConfigData> | null): SiteConfi
   const savedFields = Array.isArray(raw.formFields) ? raw.formFields : [];
   const savedMap = new Map(savedFields.map((f) => [f.key, f]));
 
+  const legacyBirthOverride = savedMap.get('birthPlaceDate');
+
   // Ensure every built-in field exists while honoring admin edits & custom fields
   const mergedBuiltins = DEFAULT_FORM_FIELDS.map((def) => {
     const override = savedMap.get(def.key);
-    return override ? { ...def, ...override, isCustom: false } : def;
+    if (override) {
+      return { ...def, ...override, isCustom: false };
+    }
+    if (
+      (def.key === 'birthPlace' || def.key === 'birthDate') &&
+      legacyBirthOverride
+    ) {
+      return {
+        ...def,
+        enabled: legacyBirthOverride.enabled,
+        required: legacyBirthOverride.required,
+        isCustom: false,
+      };
+    }
+    return def;
   });
   const customFields = savedFields.filter(
-    (f) => f.isCustom || !DEFAULT_FORM_FIELDS.some((def) => def.key === f.key)
+    (f) =>
+      f.key !== 'birthPlaceDate' &&
+      (f.isCustom || !DEFAULT_FORM_FIELDS.some((def) => def.key === f.key))
   );
 
   const rawLat = raw.profile?.latitude;
@@ -540,6 +568,8 @@ export const DEMO_SAMPLE_REGISTRATIONS: StudentRegistration[] = [
     program: 'POLRI',
     gender: 'PUTRA',
     fullName: 'Muhammad Farhan Al-Rasyid',
+    birthPlace: 'Pekanbaru',
+    birthDate: '2006-08-18',
     birthPlaceDate: 'Pekanbaru, 18 Agustus 2006',
     ethnicity: 'Melayu',
     religion: 'Islam',
@@ -582,6 +612,8 @@ export const DEMO_SAMPLE_REGISTRATIONS: StudentRegistration[] = [
     program: 'KEDINASAN',
     gender: 'PUTRI',
     fullName: 'Putri Salsabila Ramadhani',
+    birthPlace: 'Bukittinggi',
+    birthDate: '2007-10-04',
     birthPlaceDate: 'Bukittinggi, 04 Oktober 2007',
     ethnicity: 'Minang',
     religion: 'Islam',

@@ -69,7 +69,7 @@ export function computeNextRegistrationOrder(params: {
     students = [],
     registrations = [],
     counterTotal = 0,
-    minimumBase = 30,
+    minimumBase = 0,
   } = params;
 
   let highest = Math.max(0, Number(counterTotal) || 0, minimumBase, students.length);

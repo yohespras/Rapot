@@ -33,6 +33,7 @@ export type NavTab =
   | 'payments'
   | 'payment-table'
   | 'input-kesamaptaan'
+  | 'input-psikotes-tni-polri'
   | 'input-kebugaran-kedinasan'
   | 'input-kedinasan'
   | 'input-cpns'
@@ -47,6 +48,7 @@ export type NavTab =
 export function isInputNavTab(tab: NavTab): boolean {
   return (
     tab === 'input-kesamaptaan' ||
+    tab === 'input-psikotes-tni-polri' ||
     tab === 'input-kebugaran-kedinasan' ||
     tab === 'input-kedinasan' ||
     tab === 'input-cpns' ||
@@ -156,7 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'input-kesamaptaan',
-      label: 'TNI & POLRI (Kesamaptaan)',
+      label: 'TNI & POLRI (Kesamaptaan & Psikotes)',
       icon: Activity,
       roles: ['team_it', 'admin', 'pengajar'],
       group: 'input',
@@ -252,7 +254,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const renderNavButton = (item: NavItemConfig) => {
     const Icon = item.icon;
-    const isActive = activeTab === item.id;
+    const isActive =
+      activeTab === item.id ||
+      (item.id === 'input-kesamaptaan' && activeTab === 'input-psikotes-tni-polri');
     return (
       <button
         key={item.id}

@@ -53,6 +53,7 @@ export type ProgramType =
   | 'TNI/POLRI';
 export type AssessmentCategory =
   | 'KESAMAPTAAN'
+  | 'PSIKOTES'
   | 'KEDINASAN'
   | 'CPNS'
   | 'PPPK'
@@ -103,13 +104,16 @@ export interface Assessment {
   bateraiA?: number;
   bateraiB?: number;
   totalNilai: number;
-  // Kedinasan SKD & Lanjutan fields
+  // Kedinasan SKD & Lanjutan fields + TNI/POLRI Psikotes sub-scores
   twk?: number;
   tiu?: number;
   tkp?: number;
   skdTotal?: number;
   kesehatan?: string;
   psikotes?: string;
+  psikotesKecerdasan?: number;
+  psikotesKepribadian?: number;
+  psikotesKecermatan?: number;
   kebugaran?: number;
   wawancara?: number;
   prestasi?: number;
@@ -317,6 +321,8 @@ export interface StudentRegistration {
   program: Exclude<ProgramType, 'TNI/POLRI'>;
   gender: GenderType;
   fullName: string;
+  birthPlace?: string;
+  birthDate?: string;
   birthPlaceDate: string;
   ethnicity: string;
   religion: string;
@@ -383,6 +389,8 @@ export interface StudentPayment {
 
 export type AttendanceStatus = 'HADIR' | 'IZIN' | 'SAKIT';
 
+export type AttendanceLocationMode = 'BRANCH_AUTO' | 'FIXED_POINT';
+
 export interface AttendanceSession {
   id: string;
   isActive: boolean;
@@ -393,6 +401,12 @@ export interface AttendanceSession {
   activatedAtIso: string;
   secretSalt: string;
   rotationMinutes: number;
+  requireLocation?: boolean;
+  locationMode?: AttendanceLocationMode;
+  locationLabel?: string;
+  targetLatitude?: number;
+  targetLongitude?: number;
+  maxRadiusMeters?: number;
   updatedBy: string;
   updatedAt?: unknown;
 }
@@ -412,6 +426,12 @@ export interface AttendanceRecord {
   checkedInAtIso: string;
   method: 'QR_SCAN' | 'MANUAL';
   verifiedByName?: string;
+  latitude?: number;
+  longitude?: number;
+  gpsAccuracyMeters?: number;
+  distanceMeters?: number;
+  locationVerified?: boolean;
+  locationLabel?: string;
   authorizedUids: string[];
   createdBy: string;
   createdAt?: unknown;
@@ -425,11 +445,27 @@ export interface TemporaryAccount {
   role: UserRole;
   financeAccess: FinanceAccessLevel;
   linkedStudentIds: string[];
+  branchId?: string;
+  branchName?: string;
   status: 'active' | 'disabled';
   expiresAt: string | null;
   createdBy: string;
   createdAt: string;
   lastLoginAt: string | null;
+}
+
+export interface TemporaryAccountCredentialExport extends TemporaryAccount {
+  password: string;
+  hasStoredPassword: boolean;
+  linkedStudents: Array<{
+    id: string;
+    name: string;
+    nid?: string;
+    nis?: string;
+    program?: ProgramType;
+    branchId?: string;
+    branchName?: string;
+  }>;
 }
 
 export interface TempAuthStatus {

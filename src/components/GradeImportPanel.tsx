@@ -54,10 +54,13 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
   onClose,
 }) => {
   const isKesamaptaan = mode === 'KESAMAPTAAN';
+  const isPsikotes = mode === 'PSIKOTES';
   const modeLabel = isKesamaptaan
     ? kesamaptaanScope === 'KEDINASAN'
       ? 'Samaptaan Kebugaran Kedinasan'
       : 'TNI & POLRI (Kesamaptaan)'
+    : isPsikotes
+    ? 'TNI & POLRI (Psikotes)'
     : getCompetencyShortLabel(mode);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -118,6 +121,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             : isTniOrPolriProgram(s.program);
         if (isPrimary) primary.push(s);
         // Never mix TNI/POLRI into Samaptaan Kedinasan (or vice versa)
+      } else if (isPsikotes) {
+        if (isTniOrPolriProgram(s.program)) primary.push(s);
       } else if (s.program === mode) {
         primary.push(s);
       } else {
@@ -134,7 +139,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       });
     }
     return { primaryStudents: primary, secondaryStudents: secondary };
-  }, [branchStudents, isKesamaptaan, kesamaptaanScope, mode]);
+  }, [branchStudents, isKesamaptaan, isPsikotes, kesamaptaanScope, mode]);
 
   const kedinasanTemplateCount = useMemo(() => {
     if (!(isKesamaptaan && kesamaptaanScope === 'KEDINASAN')) {
@@ -151,6 +156,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
     ? kesamaptaanScope === 'KEDINASAN'
       ? kedinasanTemplateCount
       : primaryStudents.length
+    : isPsikotes
+    ? primaryStudents.length
     : templateScope === 'ALL'
     ? branchStudents.length
     : primaryStudents.length || branchStudents.length;
@@ -206,18 +213,23 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
 
   const handleChangeMatchedStudent = (rowKey: string, nextStudentId: string) => {
     updateRow(rowKey, (row) => {
-      const latestKes = !isKesamaptaan
-        ? [...assessments]
-            .filter(
-              (a) =>
-                a.studentId === nextStudentId && a.category === 'KESAMAPTAAN'
-            )
-            .sort((a, b) => b.period.localeCompare(a.period))[0]
-        : undefined;
+      const latestKes =
+        !isKesamaptaan && !isPsikotes
+          ? [...assessments]
+              .filter(
+                (a) =>
+                  a.studentId === nextStudentId && a.category === 'KESAMAPTAAN'
+              )
+              .sort((a, b) => b.period.localeCompare(a.period))[0]
+          : undefined;
 
       let nextKeb = row.kebugaran;
       let nextFromKes = row.kebugaranFromKesamaptaan;
-      if (!isKesamaptaan && (row.kebugaranFromKesamaptaan || row.kebugaran === 0)) {
+      if (
+        !isKesamaptaan &&
+        !isPsikotes &&
+        (row.kebugaranFromKesamaptaan || row.kebugaran === 0)
+      ) {
         if (latestKes) {
           nextKeb = Number(latestKes.totalNilai.toFixed(2));
           nextFromKes = true;
@@ -226,14 +238,15 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
         }
       }
 
-      const nextTotal = isKesamaptaan
-        ? row.totalNilai
-        : Number(
-            (
-              0.6 * ((row.skdTotal * 100) / 550) +
-              (0.15 * nextKeb + 0.15 * row.wawancara)
-            ).toFixed(3)
-          );
+      const nextTotal =
+        isKesamaptaan || isPsikotes
+          ? row.totalNilai
+          : Number(
+              (
+                0.6 * ((row.skdTotal * 100) / 550) +
+                (0.15 * nextKeb + 0.15 * row.wawancara)
+              ).toFixed(3)
+            );
 
       return {
         ...row,
@@ -255,9 +268,10 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       | 'pushUp'
       | 'sitUp'
       | 'shuttleRun'
-      | 'twk'
-      | 'tiu'
-      | 'tkp'
+      | 'psikotesKecerdasan'
+      | 'psikotesKepribadian'
+      | 'psikotesKecermatan'
+      | 'skdTotal'
       | 'kebugaran'
       | 'wawancara',
     value: number
@@ -287,8 +301,26 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
         updated.totalNilai = Number(
           ((updated.bateraiA + updated.bateraiB) / 2).toFixed(3)
         );
+      } else if (isPsikotes) {
+        const avgPsi = Number(
+          (
+            (updated.psikotesKecerdasan +
+              updated.psikotesKepribadian +
+              updated.psikotesKecermatan) /
+            3
+          ).toFixed(2)
+        );
+        updated.totalNilai = avgPsi;
+        if (!updated.psikotes || updated.psikotes === 'MS' || updated.psikotes === 'TMS') {
+          updated.psikotes = avgPsi >= 61 ? 'MS' : 'TMS';
+          updated.statusKelulusan = avgPsi >= 61 ? 'MS' : 'TL';
+        }
       } else {
-        updated.skdTotal = updated.twk + updated.tiu + updated.tkp;
+        if (field === 'skdTotal') {
+          updated.twk = 0;
+          updated.tiu = 0;
+          updated.tkp = 0;
+        }
         updated.totalNilai = Number(
           (
             0.6 * ((updated.skdTotal * 100) / 550) +
@@ -348,6 +380,38 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
               `Diimpor dari ${fileName || 'Excel/PDF'} (${r.periodLabel}).`,
             published: true,
           });
+        } else if (isPsikotes) {
+          const psiKet =
+            r.psikotes.trim().slice(0, 20) || (r.totalNilai >= 61 ? 'MS' : 'TMS');
+          const psiStatus: GraduationStatus =
+            psiKet.toUpperCase() === 'TMS' || psiKet.toUpperCase() === 'TL'
+              ? 'TL'
+              : psiKet.toUpperCase() === 'PROSES'
+              ? 'PROSES'
+              : 'MS';
+          payloads.push({
+            id: docId,
+            studentId: stu.id,
+            studentName: stu.name,
+            gender: stu.gender,
+            branchId: stuBranch.branchId,
+            branchName: stuBranch.branchName,
+            period: r.period,
+            periodLabel: r.periodLabel,
+            category: 'PSIKOTES',
+            ranking: 1,
+            psikotesKecerdasan: r.psikotesKecerdasan,
+            psikotesKepribadian: r.psikotesKepribadian,
+            psikotesKecermatan: r.psikotesKecermatan,
+            psikotes: psiKet,
+            finalScore: r.totalNilai,
+            totalNilai: r.totalNilai,
+            statusKelulusan: psiStatus,
+            teacherNotes:
+              r.teacherNotes ||
+              `Diimpor dari ${fileName || 'Excel/PDF'} (Psikotes TNI & POLRI · ${r.periodLabel}).`,
+            published: true,
+          });
         } else {
           payloads.push({
             id: docId,
@@ -360,9 +424,9 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             periodLabel: r.periodLabel,
             category: mode,
             ranking: 1,
-            twk: r.twk,
-            tiu: r.tiu,
-            tkp: r.tkp,
+            twk: 0,
+            tiu: 0,
+            tkp: 0,
             skdTotal: r.skdTotal,
             kesehatan: r.kesehatan.trim().slice(0, 20),
             psikotes: r.psikotes.trim().slice(0, 20),
@@ -516,7 +580,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                   }
                 )}
               </select>
-            ) : isKesamaptaan ? (
+            ) : isKesamaptaan || isPsikotes ? (
               <div className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg">
                 Khusus Peserta TNI &amp; POLRI ({primaryStudents.length} Siswa ·
                 Nama, NIS &amp; Periode Terisi)
@@ -546,7 +610,9 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
               {defaultPeriodLabel}
             </span>
             ).{' '}
-            {!isKesamaptaan
+            {isPsikotes
+              ? 'Kolom Kecerdasan, Kepribadian, Kecermatan, dan Keterangan dibiarkan kosong agar tinggal diisi lalu diunggah kembali.'
+              : !isKesamaptaan
               ? 'Kolom Kebugaran otomatis terisi dari Samaptaan Kebugaran Kedinasan peserta terkait; Anda tinggal mengisi nilai lainnya.'
               : kesamaptaanScope === 'KEDINASAN'
               ? 'Khusus peserta Kedinasan, CPNS, PPPK & BUMN. Nilai Samaptaan yang disimpan di sini otomatis masuk ke Input & Template Excel masing-masing jalur.'
@@ -677,11 +743,18 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                         <th className="py-2.5 px-2 text-right">Sit Up</th>
                         <th className="py-2.5 px-2 text-right">Shuttle</th>
                       </>
+                    ) : isPsikotes ? (
+                      <>
+                        <th className="py-2.5 px-2 text-right">Kecerdasan</th>
+                        <th className="py-2.5 px-2 text-right">Kepribadian</th>
+                        <th className="py-2.5 px-2 text-right">Kecermatan</th>
+                        <th className="py-2.5 px-2">Keterangan</th>
+                      </>
                     ) : (
                       <>
-                        <th className="py-2.5 px-2 text-right">TWK</th>
-                        <th className="py-2.5 px-2 text-right">TIU</th>
-                        <th className="py-2.5 px-2 text-right">TKP</th>
+                        <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                          Total SKD (TWK+TIU+TKP)
+                        </th>
                         <th className="py-2.5 px-2">Kesehatan</th>
                         <th className="py-2.5 px-2">Psikotes</th>
                         <th className="py-2.5 px-2 text-right">Kebugaran</th>
@@ -798,14 +871,21 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                             </td>
                           ))}
                         </>
-                      ) : (
+                      ) : isPsikotes ? (
                         <>
-                          {(['twk', 'tiu', 'tkp'] as const).map((field) => (
+                          {(
+                            [
+                              'psikotesKecerdasan',
+                              'psikotesKepribadian',
+                              'psikotesKecermatan',
+                            ] as const
+                          ).map((field) => (
                             <td key={field} className="py-2 px-1.5 text-right">
                               <input
                                 type="number"
+                                step="0.01"
                                 min={0}
-                                max={250}
+                                max={100}
                                 value={row[field]}
                                 onChange={(e) =>
                                   handleUpdateScoreField(
@@ -818,6 +898,41 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                               />
                             </td>
                           ))}
+                          <td className="py-2 px-1.5">
+                            <input
+                              type="text"
+                              maxLength={20}
+                              value={row.psikotes}
+                              placeholder="MS / TMS"
+                              onChange={(e) =>
+                                updateRow(row.rowKey, (r) => ({
+                                  ...r,
+                                  psikotes: e.target.value,
+                                }))
+                              }
+                              className="w-24 px-1.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                            />
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="py-2 px-1.5 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              max={550}
+                              value={row.skdTotal}
+                              onChange={(e) =>
+                                handleUpdateScoreField(
+                                  row.rowKey,
+                                  'skdTotal',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="w-20 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                            />
+                          </td>
                           {(['kesehatan', 'psikotes'] as const).map((field) => (
                             <td key={field} className="py-2 px-1.5">
                               <input
@@ -911,6 +1026,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {!isKesamaptaan &&
+                !isPsikotes &&
                 'Kolom Kebugaran berwarna biru diambil otomatis dari nilai Kesamaptaan Jasmani peserta terkait (dapat diubah manual bila diperlukan).'}
             </p>
             <div className="flex items-center justify-end gap-2.5 shrink-0">

@@ -17,14 +17,20 @@ import {
   RefreshCw,
   UserPlus,
   MessageCircle,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Building2,
 } from 'lucide-react';
 import {
   FinanceAccessLevel,
   RoleInvite,
+  SiteConfigData,
   Student,
   StudentRegistration,
   StudentSensitivePii,
   TemporaryAccount,
+  TemporaryAccountCredentialExport,
   UserAccount,
   UserRole,
 } from '../types';
@@ -39,6 +45,17 @@ import {
   getDefaultFinanceAccessForRole,
 } from '../lib/financeAccess';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
+import {
+  buildBranchFilterOptions,
+  PRIMARY_BRANCH_ID,
+  resolveBranchSelection,
+  resolveStudentBranch,
+} from '../lib/branches';
+import {
+  exportTempCredentialsToExcel,
+  exportTempCredentialsToPdf,
+  resolveTempAccountBranch,
+} from '../lib/credentialsExport';
 
 interface AccessControlPanelProps {
   currentUserUid?: string;
@@ -48,6 +65,10 @@ interface AccessControlPanelProps {
   students: Student[];
   piiMap: Record<string, StudentSensitivePii>;
   registrations?: StudentRegistration[];
+  siteConfig?: SiteConfigData;
+  onFetchTempAccountCredentials: (
+    branchId?: string
+  ) => Promise<TemporaryAccountCredentialExport[]>;
   onCreateTempAccount: (payload: {
     username: string;
     password: string;
@@ -55,6 +76,8 @@ interface AccessControlPanelProps {
     role: UserRole;
     financeAccess: FinanceAccessLevel;
     linkedStudentIds: string[];
+    branchId?: string;
+    branchName?: string;
     durationHours: number | null;
   }) => Promise<TemporaryAccount>;
   onCreateTempStudentPair: (payload: {
@@ -65,6 +88,8 @@ interface AccessControlPanelProps {
     parentUsername: string;
     parentPassword: string;
     financeAccess: FinanceAccessLevel;
+    branchId?: string;
+    branchName?: string;
     durationHours: number | null;
   }) => Promise<{
     studentAccount: TemporaryAccount;
@@ -77,6 +102,8 @@ interface AccessControlPanelProps {
       role?: UserRole;
       financeAccess?: FinanceAccessLevel;
       linkedStudentIds?: string[];
+      branchId?: string;
+      branchName?: string;
       status?: 'active' | 'disabled';
       durationHours?: number | null;
       password?: string;
@@ -166,6 +193,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   students,
   piiMap,
   registrations = [],
+  siteConfig,
+  onFetchTempAccountCredentials,
   onCreateTempAccount,
   onCreateTempStudentPair,
   onUpdateTempAccount,
@@ -186,6 +215,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
   const [tempRole, setTempRole] = useState<TempTargetRole>('murid_ortu');
   const [tempStudentId, setTempStudentId] = useState(firstStudent?.id || '');
+  const [tempStaffBranchId, setTempStaffBranchId] = useState<string>(PRIMARY_BRANCH_ID);
   const [tempDisplayName, setTempDisplayName] = useState('');
   const [tempUsername, setTempUsername] = useState('');
   const [tempPassword, setTempPassword] = useState(() =>
@@ -213,6 +243,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
   // --- 2. Temporary Accounts List Filter & Edit State ---
   const [tempSearch, setTempSearch] = useState('');
+  const [tempBranchFilter, setTempBranchFilter] = useState<string>('ALL');
+  const [exportingCreds, setExportingCreds] = useState<string | null>(null);
   const [busyTempId, setBusyTempId] = useState<string | null>(null);
   const [resetPassTarget, setResetPassTarget] = useState<TemporaryAccount | null>(
     null
@@ -239,6 +271,19 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     [students]
   );
 
+  const studentByIdMap = useMemo(
+    () => new Map(students.map((s) => [s.id, s])),
+    [students]
+  );
+
+  const branchOptions = useMemo(() => {
+    const discovered = [
+      ...students.map((s) => ({ branchId: s.branchId, branchName: s.branchName })),
+      ...tempAccounts.map((a) => ({ branchId: a.branchId, branchName: a.branchName })),
+    ];
+    return buildBranchFilterOptions(siteConfig, discovered);
+  }, [siteConfig, students, tempAccounts]);
+
   const studentContactMap = useMemo(() => {
     const map = new Map<string, { studentPhone: string; parentPhone: string }>();
     const regByStudentId = new Map<string, StudentRegistration>();
@@ -259,18 +304,30 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
   const filteredTempAccounts = useMemo(() => {
     const q = tempSearch.trim().toLowerCase();
-    if (!q) return tempAccounts;
     return tempAccounts.filter((acc) => {
+      const resolvedBranch = resolveTempAccountBranch(
+        acc,
+        studentByIdMap,
+        siteConfig
+      );
+      if (
+        tempBranchFilter !== 'ALL' &&
+        resolvedBranch.branchId !== tempBranchFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
       const stuName =
         acc.linkedStudentIds[0] && studentNameMap.get(acc.linkedStudentIds[0]);
       return (
         acc.username.toLowerCase().includes(q) ||
         acc.displayName.toLowerCase().includes(q) ||
         ROLE_LABELS[acc.role].toLowerCase().includes(q) ||
+        resolvedBranch.branchName.toLowerCase().includes(q) ||
         (stuName ? stuName.toLowerCase().includes(q) : false)
       );
     });
-  }, [tempAccounts, tempSearch, studentNameMap]);
+  }, [tempAccounts, tempSearch, tempBranchFilter, studentNameMap, studentByIdMap, siteConfig]);
 
   const handleSelectTempStudent = (studentId: string) => {
     setTempStudentId(studentId);
@@ -335,6 +392,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         const sPass = tempStudentPass.trim();
         const pPass = tempParentPass.trim();
 
+        const stuBranch = resolveStudentBranch(stu, siteConfig);
         const res = await onCreateTempStudentPair({
           studentId: stu.id,
           studentName: stu.name,
@@ -343,6 +401,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           parentUsername: pUser,
           parentPassword: pPass,
           financeAccess: tempFinanceAccess === 'none' ? 'none' : 'view',
+          branchId: stuBranch.branchId,
+          branchName: stuBranch.branchName,
           durationHours: duration,
         });
 
@@ -388,6 +448,11 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               }`
             : cleanUser);
 
+        const resolvedBranch =
+          linked[0] && studentByIdMap.get(linked[0])
+            ? resolveStudentBranch(studentByIdMap.get(linked[0]), siteConfig)
+            : resolveBranchSelection(siteConfig, tempStaffBranchId);
+
         const created = await onCreateTempAccount({
           username: cleanUser,
           password: cleanPass,
@@ -400,6 +465,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               ? 'view'
               : tempFinanceAccess,
           linkedStudentIds: linked,
+          branchId: resolvedBranch.branchId,
+          branchName: resolvedBranch.branchName,
           durationHours: duration,
         });
 
@@ -739,6 +806,54 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           }
         : null
     );
+  };
+
+  const handleExportCredentials = async (
+    format: 'excel' | 'pdf',
+    branchScope: string
+  ) => {
+    if (readOnly) return;
+    const jobKey = `${format}:${branchScope}`;
+    setExportingCreds(jobKey);
+    try {
+      const exportRows = await onFetchTempAccountCredentials();
+      const count =
+        format === 'excel'
+          ? exportTempCredentialsToExcel({
+              accounts: exportRows,
+              students,
+              siteConfig,
+              branchFilter: branchScope,
+              portalLoginUrl: participantLoginUrl,
+            })
+          : await exportTempCredentialsToPdf({
+              accounts: exportRows,
+              students,
+              siteConfig,
+              branchFilter: branchScope,
+              portalLoginUrl: participantLoginUrl,
+              teamItLoginUrl,
+            });
+      const scopeDesc =
+        branchScope === 'ALL'
+          ? 'Keseluruhan (Semua Cabang)'
+          : resolveBranchSelection(siteConfig, branchScope).branchName;
+      onStatusToast(
+        `${count} akun (${scopeDesc}) berhasil diunduh ke ${
+          format === 'excel' ? 'Excel' : 'PDF'
+        }.`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengunduh daftar username & password.',
+        'error'
+      );
+    } finally {
+      setExportingCreds(null);
+    }
   };
 
   return (
@@ -1176,18 +1291,37 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               </div>
 
               {tempRole !== 'murid' && tempRole !== 'orang_tua' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    No. WhatsApp Penerima (Opsional)
-                  </label>
-                  <input
-                    type="tel"
-                    value={tempManualWhatsapp}
-                    disabled={readOnly}
-                    onChange={(e) => setTempManualWhatsapp(e.target.value)}
-                    placeholder="08xxxxxxxxxx (untuk kirim username & password)"
-                    className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
-                  />
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Cabang Penugasan
+                    </label>
+                    <select
+                      value={tempStaffBranchId}
+                      disabled={readOnly}
+                      onChange={(e) => setTempStaffBranchId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                    >
+                      {branchOptions.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      No. WhatsApp Penerima (Opsional)
+                    </label>
+                    <input
+                      type="tel"
+                      value={tempManualWhatsapp}
+                      disabled={readOnly}
+                      onChange={(e) => setTempManualWhatsapp(e.target.value)}
+                      placeholder="08xxxxxxxxxx (untuk kirim username & password)"
+                      className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -1240,28 +1374,116 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
         {/* List: Daftar Akun */}
         <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-                <span>Daftar Akun Username &amp; Password</span>
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Reset password, perpanjang masa berlaku, nonaktifkan, atau hapus
-                akun aktif.
-              </p>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+                  <span>Daftar Akun Username &amp; Password</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Reset password, perpanjang masa berlaku, nonaktifkan, atau unduh daftar akun keseluruhan maupun per cabang.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={tempBranchFilter}
+                  onChange={(e) => setTempBranchFilter(e.target.value)}
+                  aria-label="Filter cabang akun"
+                  className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                >
+                  <option value="ALL">Semua Cabang ({tempAccounts.length})</option>
+                  {branchOptions.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative w-full sm:w-48">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={tempSearch}
+                    onChange={(e) => setTempSearch(e.target.value)}
+                    placeholder="Cari username / nama..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div className="relative w-full sm:w-56">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={tempSearch}
-                onChange={(e) => setTempSearch(e.target.value)}
-                placeholder="Cari username / nama..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-              />
-            </div>
+            {!readOnly && tempAccounts.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Download className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Unduh Username &amp; Password (AES-256-GCM)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      Cakupan aktif:{' '}
+                      <strong>
+                        {tempBranchFilter === 'ALL'
+                          ? 'Penuh Keseluruhan (Semua Cabang + Sheet Per Cabang)'
+                          : resolveBranchSelection(siteConfig, tempBranchFilter)
+                              .branchName}
+                      </strong>{' '}
+                      ({filteredTempAccounts.length} akun)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={exportingCreds !== null || filteredTempAccounts.length === 0}
+                    onClick={() =>
+                      void handleExportCredentials('excel', tempBranchFilter)
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>
+                      {exportingCreds === `excel:${tempBranchFilter}`
+                        ? 'Menyiapkan...'
+                        : tempBranchFilter === 'ALL'
+                        ? 'Excel Semua Cabang'
+                        : 'Excel Cabang Ini'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingCreds !== null || filteredTempAccounts.length === 0}
+                    onClick={() =>
+                      void handleExportCredentials('pdf', tempBranchFilter)
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-50 transition-colors"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>
+                      {exportingCreds === `pdf:${tempBranchFilter}`
+                        ? 'Menyiapkan...'
+                        : tempBranchFilter === 'ALL'
+                        ? 'PDF Semua Cabang'
+                        : 'PDF Cabang Ini'}
+                    </span>
+                  </button>
+                  {tempBranchFilter !== 'ALL' && (
+                    <button
+                      type="button"
+                      disabled={exportingCreds !== null}
+                      onClick={() => void handleExportCredentials('excel', 'ALL')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                      title="Unduh semua cabang lengkap (Excel)"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Unduh Penuh</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {resetPassTarget && !readOnly && (
@@ -1388,6 +1610,19 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         <span className="text-slate-400">·</span>
                         <span className="font-medium text-slate-700 dark:text-slate-300">
                           {ROLE_LABELS[acc.role]}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400">
+                          <Building2 className="w-3 h-3" />
+                          <span>
+                            {
+                              resolveTempAccountBranch(
+                                acc,
+                                studentByIdMap,
+                                siteConfig
+                              ).branchName
+                            }
+                          </span>
                         </span>
                         {linkedStuName && (
                           <>

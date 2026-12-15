@@ -21,24 +21,44 @@ import {
   Search,
   ShieldCheck,
   AlertCircle,
+  MapPin,
+  Navigation,
+  ExternalLink,
+  Save,
 } from 'lucide-react';
 import {
+  AttendanceLocationMode,
   AttendanceRecord,
   AttendanceSession,
   AttendanceStatus,
+  SiteConfigData,
   Student,
   UserRole,
 } from '../types';
 import {
+  buildGoogleMapsPinUrl,
+  calculateDistanceMeters,
+  DEFAULT_ATTENDANCE_RADIUS_METERS,
+  formatCoordinates,
   formatCountdownMmSs,
   formatSlotWindow,
   generateAttendanceQrPayload,
   getCurrentSlotIndex,
   getSlotRemainingMs,
   getTodayDateKey,
+  resolveAttendanceTargetPoint,
   verifyAttendanceQrPayload,
 } from '../lib/attendance';
 import { getStudentNid } from '../lib/nid';
+
+interface AttendanceLocationConfigPayload {
+  requireLocation: boolean;
+  locationMode: AttendanceLocationMode;
+  locationLabel?: string;
+  targetLatitude?: number;
+  targetLongitude?: number;
+  maxRadiusMeters: number;
+}
 
 interface AttendancePanelProps {
   roleView: UserRole;
@@ -47,13 +67,25 @@ interface AttendancePanelProps {
   session: AttendanceSession;
   records: AttendanceRecord[];
   students: Student[];
+  siteConfig?: SiteConfigData;
   linkedStudentIds: string[];
-  onToggleSession: (nextActive: boolean, sessionTitle: string) => Promise<void>;
+  onToggleSession: (
+    nextActive: boolean,
+    sessionTitle: string,
+    locationConfig?: AttendanceLocationConfigPayload
+  ) => Promise<void>;
+  onSaveLocationSettings?: (
+    sessionTitle: string,
+    locationConfig: AttendanceLocationConfigPayload
+  ) => Promise<void>;
   onRotateSalt: () => Promise<void>;
   onStudentCheckIn: (params: {
     student: Student;
     slotIndex: number;
     tokenUsed: string;
+    latitude?: number;
+    longitude?: number;
+    gpsAccuracyMeters?: number;
   }) => Promise<void>;
   onManualMarkAttendance: (params: {
     student: Student;
@@ -95,8 +127,10 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
   session,
   records,
   students,
+  siteConfig,
   linkedStudentIds,
   onToggleSession,
+  onSaveLocationSettings,
   onRotateSalt,
   onStudentCheckIn,
   onManualMarkAttendance,
@@ -116,6 +150,32 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
   const [rotating, setRotating] = useState(false);
   const [fullscreenQr, setFullscreenQr] = useState(false);
 
+  // Staff Anti-Cheat GPS Geofence Controls
+  const [requireLocation, setRequireLocation] = useState<boolean>(
+    session.requireLocation ?? true
+  );
+  const [locationMode, setLocationMode] = useState<AttendanceLocationMode>(
+    session.locationMode || 'BRANCH_AUTO'
+  );
+  const [locationLabelInput, setLocationLabelInput] = useState<string>(
+    session.locationLabel || 'Lokasi Pembinaan / Lapangan'
+  );
+  const [targetLatInput, setTargetLatInput] = useState<string>(
+    typeof session.targetLatitude === 'number'
+      ? String(session.targetLatitude)
+      : ''
+  );
+  const [targetLngInput, setTargetLngInput] = useState<string>(
+    typeof session.targetLongitude === 'number'
+      ? String(session.targetLongitude)
+      : ''
+  );
+  const [maxRadiusMeters, setMaxRadiusMeters] = useState<number>(
+    session.maxRadiusMeters || DEFAULT_ATTENDANCE_RADIUS_METERS
+  );
+  const [capturingStaffGps, setCapturingStaffGps] = useState(false);
+  const [savingLocation, setSavingLocation] = useState(false);
+
   // Staff filter & manual mark
   const [selectedDateKey, setSelectedDateKey] = useState(() =>
     getTodayDateKey()
@@ -123,13 +183,25 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [markingStudentId, setMarkingStudentId] = useState<string | null>(null);
 
-  // Student QR Scanner states
+  // Student QR Scanner + GPS states
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanningSubmit, setScanningSubmit] = useState(false);
   const [scanResultMsg, setScanResultMsg] = useState<{
     tone: 'success' | 'error';
     text: string;
+  } | null>(null);
+  const [checkingGps, setCheckingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [studentGps, setStudentGps] = useState<{
+    lat: number;
+    lng: number;
+    accuracy?: number;
+    distanceMeters: number;
+    withinRadius: boolean;
+    targetLabel: string;
+    maxRadiusMeters: number;
+    capturedAtIso: string;
   } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -143,7 +215,33 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     setSessionTitleInput(
       session.sessionTitle || 'Absensi Pembinaan Harian Bintang Cendikia'
     );
-  }, [session.sessionTitle]);
+    setRequireLocation(session.requireLocation ?? true);
+    setLocationMode(session.locationMode || 'BRANCH_AUTO');
+    setLocationLabelInput(
+      session.locationLabel || 'Lokasi Pembinaan / Lapangan'
+    );
+    setTargetLatInput(
+      typeof session.targetLatitude === 'number'
+        ? String(session.targetLatitude)
+        : ''
+    );
+    setTargetLngInput(
+      typeof session.targetLongitude === 'number'
+        ? String(session.targetLongitude)
+        : ''
+    );
+    setMaxRadiusMeters(
+      session.maxRadiusMeters || DEFAULT_ATTENDANCE_RADIUS_METERS
+    );
+  }, [
+    session.sessionTitle,
+    session.requireLocation,
+    session.locationMode,
+    session.locationLabel,
+    session.targetLatitude,
+    session.targetLongitude,
+    session.maxRadiusMeters,
+  ]);
 
   // Live 1-second timer to update countdown & trigger automatic 5-minute barcode rotation
   useEffect(() => {
@@ -244,6 +342,187 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     );
   }, [records, todayKey, currentStudent]);
 
+  const studentTargetPoint = useMemo(
+    () => resolveAttendanceTargetPoint(session, currentStudent, siteConfig),
+    [session, currentStudent, siteConfig]
+  );
+
+  const buildCurrentLocationConfig = (): AttendanceLocationConfigPayload | null => {
+    const cleanRadius = Math.max(
+      20,
+      Math.min(
+        5000,
+        Math.round(
+          Number.isFinite(Number(maxRadiusMeters))
+            ? Number(maxRadiusMeters)
+            : DEFAULT_ATTENDANCE_RADIUS_METERS
+        )
+      )
+    );
+    if (locationMode === 'FIXED_POINT') {
+      const parsedLat = Number(targetLatInput.trim().replace(',', '.'));
+      const parsedLng = Number(targetLngInput.trim().replace(',', '.'));
+      if (
+        !Number.isFinite(parsedLat) ||
+        parsedLat < -90 ||
+        parsedLat > 90 ||
+        !Number.isFinite(parsedLng) ||
+        parsedLng < -180 ||
+        parsedLng > 180
+      ) {
+        onStatusToast(
+          'Untuk mode Titik Lokasi Khusus, isi koordinat Latitude (-90..90) dan Longitude (-180..180) yang valid atau klik "Ambil GPS Saya Sekarang".',
+          'error'
+        );
+        return null;
+      }
+      return {
+        requireLocation,
+        locationMode: 'FIXED_POINT',
+        locationLabel:
+          locationLabelInput.trim().slice(0, 120) || 'Titik Lokasi Pembina',
+        targetLatitude: Number(parsedLat.toFixed(6)),
+        targetLongitude: Number(parsedLng.toFixed(6)),
+        maxRadiusMeters: cleanRadius,
+      };
+    }
+
+    return {
+      requireLocation,
+      locationMode: 'BRANCH_AUTO',
+      maxRadiusMeters: cleanRadius,
+    };
+  };
+
+  const handleCaptureStaffGps = () => {
+    if (!navigator.geolocation) {
+      onStatusToast(
+        'Browser/perangkat ini tidak mendukung GPS Geolocation.',
+        'error'
+      );
+      return;
+    }
+    setCapturingStaffGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCapturingStaffGps(false);
+        setLocationMode('FIXED_POINT');
+        setTargetLatInput(pos.coords.latitude.toFixed(6));
+        setTargetLngInput(pos.coords.longitude.toFixed(6));
+        if (!locationLabelInput.trim()) {
+          setLocationLabelInput('Titik Lokasi Pembina Saat Ini');
+        }
+        onStatusToast(
+          `Titik koordinat pembina berhasil diambil (${pos.coords.latitude.toFixed(
+            6
+          )}, ${pos.coords.longitude.toFixed(6)} · ±${Math.round(
+            pos.coords.accuracy
+          )} m).`,
+          'success'
+        );
+      },
+      (err) => {
+        setCapturingStaffGps(false);
+        const msg =
+          err.code === err.PERMISSION_DENIED
+            ? 'Izin lokasi GPS ditolak browser. Aktifkan izin lokasi untuk mengambil koordinat pembina.'
+            : 'Gagal mendapatkan titik GPS saat ini. Pastikan GPS perangkat aktif dan coba lagi.';
+        onStatusToast(msg, 'error');
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
+    );
+  };
+
+  const requestFreshStudentGps = (): Promise<{
+    latitude: number;
+    longitude: number;
+    gpsAccuracyMeters: number;
+    distanceMeters: number;
+    withinRadius: boolean;
+  }> => {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        reject(
+          new Error(
+            'Perangkat atau browser Anda tidak mendukung GPS Lokasi. Gunakan HP/browser dengan GPS aktif.'
+          )
+        );
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const accuracy = Math.round(pos.coords.accuracy || 0);
+          const distanceMeters = calculateDistanceMeters(
+            lat,
+            lng,
+            studentTargetPoint.latitude,
+            studentTargetPoint.longitude
+          );
+          const withinRadius =
+            distanceMeters <= studentTargetPoint.maxRadiusMeters;
+
+          setStudentGps({
+            lat,
+            lng,
+            accuracy,
+            distanceMeters,
+            withinRadius,
+            targetLabel: studentTargetPoint.label,
+            maxRadiusMeters: studentTargetPoint.maxRadiusMeters,
+            capturedAtIso: new Date().toISOString(),
+          });
+          setGpsError(null);
+          resolve({
+            latitude: lat,
+            longitude: lng,
+            gpsAccuracyMeters: accuracy,
+            distanceMeters,
+            withinRadius,
+          });
+        },
+        (err) => {
+          const reason =
+            err.code === err.PERMISSION_DENIED
+              ? 'Izin lokasi GPS ditolak. Aktifkan izin lokasi/GPS pada browser agar absensi anti-curang dapat memverifikasi posisi Anda.'
+              : err.code === err.TIMEOUT
+              ? 'Waktu pencarian sinyal GPS habis. Nyalakan GPS akurasi tinggi dan coba lagi di area terbuka.'
+              : 'Sinyal GPS tidak tersedia saat ini. Pastikan GPS perangkat dalam keadaan menyala.';
+          setGpsError(reason);
+          reject(new Error(reason));
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+      );
+    });
+  };
+
+  const handleCheckStudentGpsOnly = async () => {
+    setCheckingGps(true);
+    setGpsError(null);
+    try {
+      const gps = await requestFreshStudentGps();
+      if (gps.withinRadius) {
+        onStatusToast(
+          `GPS terverifikasi! Jarak Anda ${gps.distanceMeters} m dari ${studentTargetPoint.label} (dalam batas ${studentTargetPoint.maxRadiusMeters} m).`,
+          'success'
+        );
+      } else {
+        onStatusToast(
+          `Anda berjarak ${gps.distanceMeters} m dari ${studentTargetPoint.label} (batas maksimal ${studentTargetPoint.maxRadiusMeters} m). Mendekatlah ke lokasi bimbel/pembina sebelum scan QR.`,
+          'error'
+        );
+      }
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal membaca GPS.',
+        'error'
+      );
+    } finally {
+      setCheckingGps(false);
+    }
+  };
+
   const processDecodedQr = async (rawText: string) => {
     if (scanLockRef.current) return;
     scanLockRef.current = true;
@@ -267,18 +546,66 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
         return;
       }
 
+      const mustVerifyLocation = Boolean(session.requireLocation);
+      let gpsData: {
+        latitude: number;
+        longitude: number;
+        gpsAccuracyMeters: number;
+        distanceMeters: number;
+        withinRadius: boolean;
+      } | null = null;
+
+      try {
+        setCheckingGps(true);
+        gpsData = await requestFreshStudentGps();
+      } catch (gpsErr) {
+        if (mustVerifyLocation) {
+          const msg =
+            gpsErr instanceof Error
+              ? gpsErr.message
+              : 'Koordinat GPS wajib aktif untuk melakukan absensi.';
+          setScanResultMsg({ tone: 'error', text: msg });
+          onStatusToast(msg, 'error');
+          stopCamera();
+          return;
+        }
+      } finally {
+        setCheckingGps(false);
+      }
+
+      if (mustVerifyLocation && gpsData && !gpsData.withinRadius) {
+        const msg = `Absen ditolak (anti-curang): posisi GPS Anda berjarak ${gpsData.distanceMeters} m dari ${studentTargetPoint.label}, melebihi batas radius ${studentTargetPoint.maxRadiusMeters} m.`;
+        setScanResultMsg({ tone: 'error', text: msg });
+        onStatusToast(msg, 'error');
+        stopCamera();
+        return;
+      }
+
       await onStudentCheckIn({
         student: currentStudent,
         slotIndex: check.slotIndex,
         tokenUsed: check.signature,
+        latitude: gpsData?.latitude,
+        longitude: gpsData?.longitude,
+        gpsAccuracyMeters: gpsData?.gpsAccuracyMeters,
       });
       stopCamera();
       setScanResultMsg({
         tone: 'success',
-        text: `Absen HADIR tercatat untuk ${currentStudent.name} (${getStudentNid(
-          currentStudent
-        )}).`,
+        text: gpsData
+          ? `Absen HADIR tercatat untuk ${currentStudent.name} (${getStudentNid(
+              currentStudent
+            )}) · Terverifikasi GPS ${gpsData.distanceMeters} m dari ${
+              studentTargetPoint.label
+            }.`
+          : `Absen HADIR tercatat untuk ${currentStudent.name} (${getStudentNid(
+              currentStudent
+            )}).`,
       });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal memproses absensi.';
+      setScanResultMsg({ tone: 'error', text: msg });
     } finally {
       setScanningSubmit(false);
       setTimeout(() => {
@@ -465,6 +792,20 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
         'Waktu Check-in': rec
           ? new Date(rec.checkedInAtIso).toLocaleTimeString('id-ID')
           : '-',
+        'Titik Koordinat Siswa': rec
+          ? formatCoordinates(rec.latitude, rec.longitude)
+          : '-',
+        'Jarak dari Lokasi (m)':
+          rec?.distanceMeters !== undefined ? rec.distanceMeters : '-',
+        'Akurasi GPS (m)':
+          rec?.gpsAccuracyMeters !== undefined ? rec.gpsAccuracyMeters : '-',
+        'Verifikasi Lokasi':
+          rec?.locationVerified === true
+            ? 'Dalam Radius'
+            : rec?.locationVerified === false
+            ? 'Luar Radius'
+            : '-',
+        'Lokasi Target': rec?.locationLabel || '-',
         'Diverifikasi Oleh': rec?.verifiedByName || '-',
       };
     });
@@ -479,6 +820,11 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
       { wch: 14 },
       { wch: 18 },
       { wch: 16 },
+      { wch: 24 },
+      { wch: 18 },
+      { wch: 15 },
+      { wch: 16 },
+      { wch: 24 },
       { wch: 22 },
     ];
     XLSX.utils.book_append_sheet(wb, ws, 'Absensi Siswa');
@@ -531,9 +877,16 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
               type="button"
               disabled={toggling}
               onClick={async () => {
+                const nextActive = !session.isActive;
+                const locCfg = nextActive ? buildCurrentLocationConfig() : undefined;
+                if (nextActive && !locCfg) return;
                 setToggling(true);
                 try {
-                  await onToggleSession(!session.isActive, sessionTitleInput);
+                  await onToggleSession(
+                    nextActive,
+                    sessionTitleInput,
+                    locCfg || undefined
+                  );
                 } finally {
                   setToggling(false);
                 }
@@ -592,6 +945,185 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                     placeholder="Absensi Pembinaan Harian Bintang Cendikia"
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
+                </div>
+
+                {/* Anti-Cheat GPS Geofence Controls */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={requireLocation}
+                        onChange={(e) => setRequireLocation(e.target.checked)}
+                        className="rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
+                      />
+                      <MapPin className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      <span>Wajib Titik Koordinat GPS Siswa (Anti-Curang)</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        Mode Lokasi Target
+                      </label>
+                      <select
+                        value={locationMode}
+                        onChange={(e) =>
+                          setLocationMode(
+                            e.target.value as AttendanceLocationMode
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="BRANCH_AUTO">
+                          Sesuai Cabang Siswa (Otomatis)
+                        </option>
+                        <option value="FIXED_POINT">
+                          Titik Koordinat Khusus (GPS Pembina/Lapangan)
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        Radius Maksimal di Lokasi
+                      </label>
+                      <select
+                        value={maxRadiusMeters}
+                        onChange={(e) =>
+                          setMaxRadiusMeters(Number(e.target.value))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                      >
+                        <option value={50}>50 meter (Sangat Ketat)</option>
+                        <option value={100}>100 meter</option>
+                        <option value={150}>150 meter (Disarankan)</option>
+                        <option value={250}>250 meter (Lapangan Luas)</option>
+                        <option value={500}>500 meter</option>
+                        <option value={1000}>1.000 meter</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {locationMode === 'FIXED_POINT' && (
+                    <div className="space-y-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Titik Koordinat Khusus
+                        </span>
+                        <button
+                          type="button"
+                          disabled={capturingStaffGps}
+                          onClick={handleCaptureStaffGps}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-sky-50 dark:bg-sky-950/60 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-md hover:bg-sky-100 disabled:opacity-60"
+                        >
+                          <Navigation className="w-3 h-3" />
+                          <span>
+                            {capturingStaffGps
+                              ? 'Mengambil GPS...'
+                              : 'Ambil GPS Saya Sekarang'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {siteConfig && (
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocationLabelInput('Sekretariat Pusat');
+                              setTargetLatInput(
+                                String(siteConfig.profile.latitude ?? 0.507068)
+                              );
+                              setTargetLngInput(
+                                String(
+                                  siteConfig.profile.longitude ?? 101.447779
+                                )
+                              );
+                            }}
+                            className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                          >
+                            Preset: Pusat
+                          </button>
+                          {(siteConfig.branches || [])
+                            .filter(
+                              (b) =>
+                                typeof b.latitude === 'number' &&
+                                typeof b.longitude === 'number'
+                            )
+                            .map((b) => (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => {
+                                  setLocationLabelInput(b.name);
+                                  setTargetLatInput(String(b.latitude));
+                                  setTargetLngInput(String(b.longitude));
+                                }}
+                                className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                              >
+                                Preset: {b.name}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={locationLabelInput}
+                        onChange={(e) => setLocationLabelInput(e.target.value)}
+                        placeholder="Nama Lokasi (mis. GOR Panam / Lapangan Latihan)"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={targetLatInput}
+                          onChange={(e) => setTargetLatInput(e.target.value)}
+                          placeholder="Latitude (0.467...)"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                        />
+                        <input
+                          type="text"
+                          value={targetLngInput}
+                          onChange={(e) => setTargetLngInput(e.target.value)}
+                          placeholder="Longitude (101.38...)"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {onSaveLocationSettings && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingLocation}
+                        onClick={async () => {
+                          const locCfg = buildCurrentLocationConfig();
+                          if (!locCfg) return;
+                          setSavingLocation(true);
+                          try {
+                            await onSaveLocationSettings(
+                              sessionTitleInput,
+                              locCfg
+                            );
+                          } finally {
+                            setSavingLocation(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+                      >
+                        <Save className="w-3 h-3" />
+                        <span>
+                          {savingLocation
+                            ? 'Menyimpan...'
+                            : 'Simpan Pengaturan Lokasi'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -764,12 +1296,13 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                 </div>
 
                 <div className="overflow-x-auto custom-scrollbar max-h-[420px]">
-                  <table className="w-full text-left border-collapse text-xs min-w-[600px]">
+                  <table className="w-full text-left border-collapse text-xs min-w-[740px]">
                     <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 sticky top-0">
                       <tr>
                         <th className="px-3 py-2.5">Siswa &amp; NID</th>
                         <th className="px-3 py-2.5">Status</th>
                         <th className="px-3 py-2.5">Metode &amp; Waktu</th>
+                        <th className="px-3 py-2.5">Titik Koordinat GPS</th>
                         <th className="px-3 py-2.5 text-right">Ubah Status</th>
                       </tr>
                     </thead>
@@ -777,6 +1310,9 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                       {filteredStaffStudents.map((stu) => {
                         const rec = recordByStudentOnDate.get(stu.id);
                         const isBusy = markingStudentId === stu.id;
+                        const mapUrl = rec
+                          ? buildGoogleMapsPinUrl(rec.latitude, rec.longitude)
+                          : null;
                         return (
                           <tr
                             key={stu.id}
@@ -825,6 +1361,55 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                                 </div>
                               ) : (
                                 <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {rec &&
+                              rec.latitude !== undefined &&
+                              rec.longitude !== undefined ? (
+                                <div className="space-y-0.5">
+                                  {mapUrl ? (
+                                    <a
+                                      href={mapUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+                                    >
+                                      <MapPin className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        {formatCoordinates(
+                                          rec.latitude,
+                                          rec.longitude
+                                        )}
+                                      </span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                    </a>
+                                  ) : (
+                                    <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                                      {formatCoordinates(
+                                        rec.latitude,
+                                        rec.longitude
+                                      )}
+                                    </span>
+                                  )}
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {rec.distanceMeters !== undefined
+                                      ? `${rec.distanceMeters} m`
+                                      : '-'}
+                                    {rec.locationLabel
+                                      ? ` · ${rec.locationLabel}`
+                                      : ''}
+                                    {rec.gpsAccuracyMeters !== undefined
+                                      ? ` · ±${rec.gpsAccuracyMeters} m`
+                                      : ''}
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">
+                                  {rec?.method === 'MANUAL'
+                                    ? 'Dicatat manual staf'
+                                    : '-'}
+                                </span>
                               )}
                             </td>
                             <td className="px-3 py-2.5 text-right">
@@ -921,6 +1506,91 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                     <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                     <span>Ganti barcode dalam {countdownText}</span>
                   </div>
+                </div>
+
+                {/* Anti-Cheat Student GPS Verification Box */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                      <span>
+                        Verifikasi Titik Koordinat GPS (
+                        {session.requireLocation ? 'Wajib' : 'Opsional'})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={checkingGps}
+                      onClick={() => void handleCheckStudentGpsOnly()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0F4C81] dark:text-sky-300 rounded-md hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      <Navigation className="w-3 h-3" />
+                      <span>
+                        {checkingGps ? 'Membaca GPS...' : 'Cek Titik GPS Saya'}
+                      </span>
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Lokasi Target:{' '}
+                    <strong>{studentTargetPoint.label}</strong> · Batas radius{' '}
+                    <strong className="font-mono">
+                      {studentTargetPoint.maxRadiusMeters} m
+                    </strong>{' '}
+                    ({formatCoordinates(
+                      studentTargetPoint.latitude,
+                      studentTargetPoint.longitude
+                    )})
+                  </p>
+
+                  {studentGps && (
+                    <div
+                      className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                        studentGps.withinRadius
+                          ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200'
+                          : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                      }`}
+                    >
+                      <div>
+                        <span className="font-semibold">
+                          {studentGps.withinRadius
+                            ? 'Di dalam radius lokasi'
+                            : 'Di luar batas radius'}
+                        </span>{' '}
+                        · Jarak:{' '}
+                        <strong className="font-mono">
+                          {studentGps.distanceMeters} m
+                        </strong>
+                        {studentGps.accuracy !== undefined
+                          ? ` (±${studentGps.accuracy} m)`
+                          : ''}
+                      </div>
+                      {buildGoogleMapsPinUrl(studentGps.lat, studentGps.lng) && (
+                        <a
+                          href={
+                            buildGoogleMapsPinUrl(
+                              studentGps.lat,
+                              studentGps.lng
+                            ) || '#'
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono font-semibold underline"
+                        >
+                          <span>
+                            {formatCoordinates(studentGps.lat, studentGps.lng)}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {gpsError && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                      {gpsError}
+                    </p>
+                  )}
                 </div>
 
                 {scanResultMsg && (
@@ -1035,7 +1705,16 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                         {rec.method === 'QR_SCAN'
                           ? 'Scan Barcode 5 Menit'
                           : 'Dicatat Staf'}
+                        {rec.distanceMeters !== undefined
+                          ? ` · ${rec.distanceMeters} m`
+                          : ''}
                       </p>
+                      {rec.latitude !== undefined &&
+                        rec.longitude !== undefined && (
+                          <p className="text-[10px] font-mono text-slate-400">
+                            {formatCoordinates(rec.latitude, rec.longitude)}
+                          </p>
+                        )}
                     </div>
                     <span
                       className={`inline-flex items-center px-2.5 py-0.5 text-[11px] font-semibold rounded-md border ${

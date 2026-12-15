@@ -30,6 +30,10 @@ export interface ParsedImportRow {
   shuttleRun: number;
   bateraiA: number;
   bateraiB: number;
+  // Psikotes TNI & POLRI
+  psikotesKecerdasan: number;
+  psikotesKepribadian: number;
+  psikotesKecermatan: number;
   // Competency (Kedinasan, CPNS, PPPK, BUMN)
   twk: number;
   tiu: number;
@@ -190,10 +194,14 @@ function matchStudent(
       ? kesamaptaanScope === 'KEDINASAN'
         ? !isTniOrPolriProgram(s.program)
         : isTniOrPolriProgram(s.program)
+      : mode === 'PSIKOTES'
+      ? isTniOrPolriProgram(s.program)
       : s.program === mode;
 
   const scopedPool =
-    mode === 'KESAMAPTAAN' ? students.filter(isTargetProgram) : students;
+    mode === 'KESAMAPTAAN' || mode === 'PSIKOTES'
+      ? students.filter(isTargetProgram)
+      : students;
   const searchPool = scopedPool.length > 0 ? scopedPool : students;
 
   // 1. Exact NID / NIS match
@@ -272,6 +280,9 @@ type ColumnKey =
   | 'shuttleRun'
   | 'bateraiA'
   | 'bateraiB'
+  | 'psikotesKecerdasan'
+  | 'psikotesKepribadian'
+  | 'psikotesKecermatan'
   | 'twk'
   | 'tiu'
   | 'tkp'
@@ -339,6 +350,14 @@ function classifyHeaderCell(cell: string): ColumnKey | null {
   if (norm === 'baterai b' || norm === 'bat b') {
     return 'bateraiB';
   }
+  if (
+    norm.includes('total skd') ||
+    norm === 'skd' ||
+    norm.includes('jumlah skd') ||
+    norm.includes('twk tiu tkp')
+  ) {
+    return 'skdTotal';
+  }
   if (norm === 'twk' || norm.includes('wawasan kebangsaan')) {
     return 'twk';
   }
@@ -348,8 +367,18 @@ function classifyHeaderCell(cell: string): ColumnKey | null {
   if (norm === 'tkp' || norm.includes('karakteristik')) {
     return 'tkp';
   }
-  if (norm.includes('total skd') || norm === 'skd' || norm.includes('jumlah skd')) {
-    return 'skdTotal';
+  if (
+    norm.includes('kecerdasan') ||
+    norm.includes('intelegensi') ||
+    norm.includes('inteligensi')
+  ) {
+    return 'psikotesKecerdasan';
+  }
+  if (norm.includes('kepribadian')) {
+    return 'psikotesKepribadian';
+  }
+  if (norm.includes('kecermatan') || norm.includes('sikap kerja')) {
+    return 'psikotesKecermatan';
   }
   if (norm.includes('kesehatan') || norm === 'rikkes' || norm === 'kes') {
     return 'kesehatan';
@@ -493,6 +522,9 @@ function buildParsedRow(
       shuttleRun,
       bateraiA,
       bateraiB,
+      psikotesKecerdasan: 0,
+      psikotesKepribadian: 0,
+      psikotesKecermatan: 0,
       twk: 0,
       tiu: 0,
       tkp: 0,
@@ -503,6 +535,84 @@ function buildParsedRow(
       kebugaranFromKesamaptaan: false,
       wawancara: 0,
       statusKelulusan: 'P/L',
+      totalNilai,
+      teacherNotes: String(rawValues.notes ?? '').trim().slice(0, 1500),
+    };
+  }
+
+  if (mode === 'PSIKOTES') {
+    const kecerdasanParsed = parseNumericCell(rawValues.psikotesKecerdasan);
+    const kepribadianParsed = parseNumericCell(rawValues.psikotesKepribadian);
+    const kecermatanParsed = parseNumericCell(rawValues.psikotesKecermatan);
+    const totalParsed = parseNumericCell(rawValues.totalNilai);
+    const psiRaw = normalizeCheckField(rawValues.psikotes);
+    const ketFallback = normalizeCheckField(rawValues.status);
+
+    const hasAnyScore =
+      kecerdasanParsed !== null ||
+      kepribadianParsed !== null ||
+      kecermatanParsed !== null ||
+      totalParsed !== null ||
+      psiRaw !== '' ||
+      ketFallback !== '';
+
+    if (!hasAnyScore && matched.matchConfidence === 'unmatched') return null;
+
+    const psikotesKecerdasan = kecerdasanParsed ?? totalParsed ?? 0;
+    const psikotesKepribadian = kepribadianParsed ?? totalParsed ?? 0;
+    const psikotesKecermatan = kecermatanParsed ?? totalParsed ?? 0;
+    const hasComponent =
+      kecerdasanParsed !== null ||
+      kepribadianParsed !== null ||
+      kecermatanParsed !== null;
+    const totalNilai = hasComponent
+      ? Number(
+          (
+            (psikotesKecerdasan + psikotesKepribadian + psikotesKecermatan) /
+            3
+          ).toFixed(2)
+        )
+      : totalParsed ?? 0;
+
+    const psikotes = psiRaw || ketFallback || (totalNilai >= 61 ? 'MS' : 'TMS');
+    const upperKet = psikotes.toUpperCase();
+    const statusKelulusan: GraduationStatus =
+      upperKet === 'TMS' || upperKet === 'TL'
+        ? 'TL'
+        : upperKet === 'PROSES'
+        ? 'PROSES'
+        : 'MS';
+
+    return {
+      rowKey: `imp-${idx}-${matched.studentId || idx}`,
+      sourceRowIndex: idx + 1,
+      rawName: rawName || rawNis,
+      rawNis,
+      matchedStudentId: matched.studentId,
+      matchConfidence: matched.matchConfidence,
+      include: Boolean(matched.studentId) && hasAnyScore,
+      period,
+      periodLabel,
+      lari: 0,
+      pullUpOrChinning: 0,
+      pushUp: 0,
+      sitUp: 0,
+      shuttleRun: 0,
+      bateraiA: 0,
+      bateraiB: 0,
+      psikotesKecerdasan,
+      psikotesKepribadian,
+      psikotesKecermatan,
+      twk: 0,
+      tiu: 0,
+      tkp: 0,
+      skdTotal: 0,
+      kesehatan: '',
+      psikotes,
+      kebugaran: 0,
+      kebugaranFromKesamaptaan: false,
+      wawancara: 0,
+      statusKelulusan,
       totalNilai,
       teacherNotes: String(rawValues.notes ?? '').trim().slice(0, 1500),
     };
@@ -577,6 +687,9 @@ function buildParsedRow(
     shuttleRun: 0,
     bateraiA: 0,
     bateraiB: 0,
+    psikotesKecerdasan: 0,
+    psikotesKepribadian: 0,
+    psikotesKecermatan: 0,
     twk,
     tiu,
     tkp,
@@ -632,7 +745,7 @@ function parseTabularGrid(
       rows: [],
       detectedColumns: [],
       warnings: [
-        'Header kolom tidak dikenali otomatis. Gunakan template Excel atau pastikan ada kolom seperti "Nama Peserta", "Lari", "Push Up" / "TWK", "TIU", "TKP".',
+        'Header kolom tidak dikenali otomatis. Gunakan template Excel atau pastikan ada kolom seperti "Nama Peserta", "Lari", "Push Up" / "Total SKD (TWK+TIU+TKP)".',
       ],
     };
   }
@@ -950,6 +1063,9 @@ export function downloadImportTemplate(
         ? !isTniOrPolriProgram(s.program)
         : isTniOrPolriProgram(s.program);
     }
+    if (mode === 'PSIKOTES') {
+      return isTniOrPolriProgram(s.program);
+    }
     return s.program === mode;
   };
 
@@ -969,6 +1085,9 @@ export function downloadImportTemplate(
       // Strictly exclusive to TNI & POLRI
       targetList = matchingStudents;
     }
+  } else if (mode === 'PSIKOTES') {
+    // Strictly exclusive to TNI & POLRI
+    targetList = matchingStudents;
   } else {
     targetList = includeAllStudents
       ? [...matchingStudents, ...otherStudents]
@@ -992,6 +1111,7 @@ export function downloadImportTemplate(
   });
 
   const isKes = mode === 'KESAMAPTAAN';
+  const isPsi = mode === 'PSIKOTES';
   const headers = isKes
     ? [
         'NIS',
@@ -1006,15 +1126,26 @@ export function downloadImportTemplate(
         'Shuttle Run',
         'Catatan Pembina',
       ]
+    : isPsi
+    ? [
+        'NIS',
+        'Nama Peserta',
+        'Program',
+        'Cabang',
+        'Periode',
+        'Kecerdasan',
+        'Kepribadian',
+        'Kecermatan',
+        'Keterangan (MS/TMS)',
+        'Catatan Pembina',
+      ]
     : [
         'NIS',
         'Nama Peserta',
         'Program',
         'Cabang',
         'Periode',
-        'TWK',
-        'TIU',
-        'TKP',
+        'Total SKD (TWK+TIU+TKP)',
         'Kesehatan',
         'Psikotes',
         'Kebugaran',
@@ -1050,7 +1181,8 @@ export function downloadImportTemplate(
           '',
           '',
         ]
-      : [
+      : isPsi
+      ? [
           s.nis,
           s.name,
           s.program,
@@ -1058,6 +1190,16 @@ export function downloadImportTemplate(
           defaultPeriodLabel,
           '',
           '',
+          '',
+          '',
+          '',
+        ]
+      : [
+          s.nis,
+          s.name,
+          s.program,
+          s.branchName || PRIMARY_BRANCH_LABEL,
+          defaultPeriodLabel,
           '',
           '',
           '',
@@ -1082,12 +1224,16 @@ export function downloadImportTemplate(
     ? kesamaptaanScope === 'KEDINASAN'
       ? 'Template_Samaptaan_Kedinasan'
       : 'Template_Kesamaptaan'
+    : isPsi
+    ? 'Template_Psikotes_TNI_POLRI'
     : `Template_${getCompetencyShortLabel(mode)}`;
   XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
   const labelSlug = isKes
     ? kesamaptaanScope === 'KEDINASAN'
       ? 'Samaptaan_Kebugaran_Kedinasan'
       : 'Kesamaptaan_TNI_POLRI'
+    : isPsi
+    ? 'Psikotes_TNI_POLRI'
     : getCompetencyShortLabel(mode);
   const cleanBranchSlug =
     branchLabel && branchLabel !== 'Semua Cabang'

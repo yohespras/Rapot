@@ -45,6 +45,7 @@ import {
   resolveBranchSelection,
   resolveRegistrationBranch,
 } from '../lib/branches';
+import { formatBirthPlaceDate, splitBirthPlaceDate } from '../lib/birthInfo';
 
 interface RegistrationsDashboardPanelProps {
   roleView: UserRole;
@@ -452,6 +453,7 @@ export const RegistrationsDashboardPanel: React.FC<
     const toRows = (list: StudentRegistration[]) =>
       list.map((r, idx) => {
         const resolvedBranch = resolveRegistrationBranch(r, siteConfig);
+        const birthSplit = splitBirthPlaceDate(r);
         return {
           No: idx + 1,
           NID: r.nid || '-',
@@ -461,7 +463,8 @@ export const RegistrationsDashboardPanel: React.FC<
           Program: r.program,
           Kategori: r.gender,
           'Nama Lengkap': r.fullName,
-          'Tempat/Tgl Lahir': r.birthPlaceDate,
+          'Tempat Lahir': birthSplit.birthPlace,
+          'Tanggal Lahir': birthSplit.birthDateDisplay,
           Suku: r.ethnicity,
           Agama: r.religion,
           Alamat: r.address,
@@ -1062,7 +1065,9 @@ export const RegistrationsDashboardPanel: React.FC<
                             {reg.registrationOrder ? ` (#${reg.registrationOrder})` : ''}
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {reg.birthPlaceDate || reg.id}
+                            {reg.birthPlaceDate ||
+                              formatBirthPlaceDate(reg.birthPlace, reg.birthDate) ||
+                              reg.id}
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -1497,10 +1502,21 @@ export const RegistrationsDashboardPanel: React.FC<
                       {selectedReg.schoolDetail ? `(${selectedReg.schoolDetail})` : ''}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Tempat / Tgl Lahir</p>
-                    <p className="font-medium">{selectedReg.birthPlaceDate || '-'}</p>
-                  </div>
+                  {(() => {
+                    const birthSplit = splitBirthPlaceDate(selectedReg);
+                    return (
+                      <>
+                        <div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">Tempat Lahir</p>
+                          <p className="font-medium">{birthSplit.birthPlace}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">Tanggal Lahir</p>
+                          <p className="font-medium">{birthSplit.birthDateDisplay}</p>
+                        </div>
+                      </>
+                    );
+                  })()}
                   <div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">Suku / Agama</p>
                     <p className="font-medium">

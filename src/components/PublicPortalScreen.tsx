@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   LogIn,
   Sun,
@@ -25,6 +25,7 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Calendar,
   CalendarClock,
   Building2,
   MessageCircle,
@@ -54,6 +55,11 @@ import {
   PRIMARY_BRANCH_ID,
   resolveBranchSelection,
 } from '../lib/branches';
+import {
+  formatBirthPlaceDate,
+  formatIndonesianBirthDate,
+  splitBirthPlaceDate,
+} from '../lib/birthInfo';
 
 interface PublicPortalScreenProps {
   siteConfig: SiteConfigData;
@@ -114,7 +120,9 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   const [program, setProgram] = useState<Exclude<ProgramType, 'TNI/POLRI'>>('TNI');
   const [gender, setGender] = useState<GenderType>('PUTRA');
   const [fullName, setFullName] = useState('');
-  const [birthPlaceDate, setBirthPlaceDate] = useState('');
+  const [birthPlace, setBirthPlace] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const birthDateInputRef = useRef<HTMLInputElement>(null);
   const [ethnicity, setEthnicity] = useState('');
   const [religion, setReligion] = useState('Islam');
   const [address, setAddress] = useState('');
@@ -329,7 +337,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
         : PRIMARY_BRANCH_ID
     );
     setFullName('');
-    setBirthPlaceDate('');
+    setBirthPlace('');
+    setBirthDate('');
     setEthnicity('');
     setReligion('Islam');
     setAddress('');
@@ -368,7 +377,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
     }
 
     checkText('fullName', fullName, 'Nama Lengkap');
-    checkText('birthPlaceDate', birthPlaceDate, 'Tempat / Tgl Lahir');
+    checkText('birthPlace', birthPlace, 'Tempat Lahir');
+    checkText('birthDate', birthDate, 'Tanggal Lahir');
     checkText('ethnicity', ethnicity, 'Suku');
     checkText('religion', religion, 'Agama');
     checkText('address', address, 'Alamat Lengkap');
@@ -432,6 +442,13 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
 
     const resolvedBranch = resolveBranchSelection(siteConfig, selectedBranchId);
 
+    const cleanBirthPlace = birthPlace.trim().slice(0, 80);
+    const cleanBirthDate = birthDate.trim().slice(0, 20);
+    const combinedBirthPlaceDate = formatBirthPlaceDate(
+      cleanBirthPlace,
+      cleanBirthDate
+    ).slice(0, 120);
+
     const payload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'> = {
       id: regId,
       branchId: resolvedBranch.branchId,
@@ -439,7 +456,9 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
       program,
       gender,
       fullName: fullName.trim().slice(0, 120),
-      birthPlaceDate: birthPlaceDate.trim().slice(0, 120),
+      birthPlace: cleanBirthPlace,
+      birthDate: cleanBirthDate,
+      birthPlaceDate: combinedBirthPlaceDate,
       ethnicity: ethnicity.trim().slice(0, 60),
       religion: religion.trim().slice(0, 40),
       address: address.trim().slice(0, 400),
@@ -1418,6 +1437,17 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                   </div>
                   <div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Tempat / Tanggal Lahir
+                    </p>
+                    <p className="font-medium text-slate-800 dark:text-slate-200">
+                      {(() => {
+                        const split = splitBirthPlaceDate(submittedRecord);
+                        return `${split.birthPlace}, ${split.birthDateDisplay}`;
+                      })()}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
                       Cabang Bimbel Tujuan
                     </p>
                     <p className="font-semibold text-slate-900 dark:text-slate-100">
@@ -1628,19 +1658,62 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                       </div>
                     )}
 
-                    {isFieldEnabled('birthPlaceDate') && (
-                      <div className="sm:col-span-2">
-                        {renderFieldLabel('birthPlaceDate', 'Tempat / Tgl Lahir')}
+                    {isFieldEnabled('birthPlace') && (
+                      <div className={isFieldEnabled('birthDate') ? '' : 'sm:col-span-2'}>
+                        {renderFieldLabel('birthPlace', 'Tempat Lahir')}
                         <input
                           type="text"
-                          value={birthPlaceDate}
-                          onChange={(e) => setBirthPlaceDate(e.target.value)}
+                          value={birthPlace}
+                          onChange={(e) => setBirthPlace(e.target.value)}
                           placeholder={getFieldPlaceholder(
-                            'birthPlaceDate',
-                            'Contoh: Pekanbaru, 14 Mei 2006'
+                            'birthPlace',
+                            'Contoh: Pekanbaru'
                           )}
+                          maxLength={80}
                           className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
                         />
+                      </div>
+                    )}
+
+                    {isFieldEnabled('birthDate') && (
+                      <div className={isFieldEnabled('birthPlace') ? '' : 'sm:col-span-2'}>
+                        {renderFieldLabel('birthDate', 'Tanggal Lahir')}
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = birthDateInputRef.current;
+                              if (!el) return;
+                              if (typeof el.showPicker === 'function') {
+                                try {
+                                  el.showPicker();
+                                } catch {
+                                  el.focus();
+                                }
+                              } else {
+                                el.focus();
+                              }
+                            }}
+                            title="Buka kalender tanggal lahir"
+                            aria-label="Buka kalender tanggal lahir"
+                            className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#0F4C81] dark:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                          >
+                            <Calendar className="w-4 h-4" />
+                          </button>
+                          <input
+                            ref={birthDateInputRef}
+                            type="date"
+                            value={birthDate}
+                            max={new Date().toISOString().slice(0, 10)}
+                            onChange={(e) => setBirthDate(e.target.value)}
+                            className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                          {birthDate
+                            ? `Terpilih: ${formatIndonesianBirthDate(birthDate)}`
+                            : 'Pilih tanggal lahir melalui kalender.'}
+                        </p>
                       </div>
                     )}
 

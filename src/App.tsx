@@ -43,13 +43,13 @@ import {
   generateSecureInviteCode,
   sha256Hex,
 } from './lib/crypto';
-import { SEED_ASSESSMENTS, SEED_PAYMENTS, SEED_STUDENTS } from './data/seedData';
 import {
   DEFAULT_SITE_CONFIG,
   mergeSiteConfig,
 } from './data/siteDefaults';
 import { sanitizeLogoUrl, setActiveBrandLogoUrl } from './lib/brandLogo';
 import {
+  AttendanceLocationMode,
   Assessment,
   AssessmentCategory,
   AttendanceRecord,
@@ -76,11 +76,6 @@ import {
   resolveEffectiveFinanceAccess,
 } from './lib/financeAccess';
 import {
-  getCompetencyShortLabel,
-  isCompetencyCategory,
-  isTniOrPolriProgram,
-} from './lib/categories';
-import {
   computeNextRegistrationOrder,
   formatNid,
   getStudentNid,
@@ -89,9 +84,12 @@ import {
 } from './lib/nid';
 import {
   ATTENDANCE_ROTATION_MINUTES,
+  calculateDistanceMeters,
+  DEFAULT_ATTENDANCE_RADIUS_METERS,
   generateAttendanceSalt,
   getCurrentSlotIndex,
   getTodayDateKey,
+  resolveAttendanceTargetPoint,
 } from './lib/attendance';
 import {
   batchWorkspaceAssessments,
@@ -104,12 +102,14 @@ import {
   deleteWorkspaceRegistration,
   fetchPublicSiteConfig,
   fetchTempAccounts,
+  fetchTempAccountsExport,
   fetchTempSessionMe,
   fetchWorkspaceBootstrap,
   loginWithTempAccount,
   manualMarkWorkspaceAttendance,
   promoteWorkspaceRegistration,
   recordWorkspaceInstallment,
+  resetWorkspaceLaunchData,
   saveWorkspaceAssessment,
   saveWorkspaceAttendanceSession,
   saveWorkspacePayment,
@@ -152,7 +152,6 @@ import { TeamItGuidePanel } from './components/TeamItGuidePanel';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const INSTITUTION_CRYPTO_SEED = 'BINTANG-CENDEKIA-2026-SECURE-KEY';
-const SEED_STUDENT_MAP = new Map(SEED_STUDENTS.map((s) => [s.id, s]));
 const DEFAULT_ATTENDANCE_SESSION: AttendanceSession = {
   id: 'main',
   isActive: false,
@@ -163,8 +162,88 @@ const DEFAULT_ATTENDANCE_SESSION: AttendanceSession = {
   activatedAtIso: '',
   secretSalt: 'BC2026ATTN',
   rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+  requireLocation: true,
+  locationMode: 'BRANCH_AUTO',
+  maxRadiusMeters: DEFAULT_ATTENDANCE_RADIUS_METERS,
   updatedBy: 'system',
 };
+
+async function clearFirestoreOperationalData(
+  uid: string,
+  onProgress?: (op: OperationType, path: string) => void
+): Promise<void> {
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+  onProgress?.(OperationType.LIST, 'students');
+  const studentsSnap = await getDocs(query(collection(db, 'students')));
+  for (const stuDoc of studentsSnap.docs) {
+    ops.push((b) => b.delete(doc(db, 'students', stuDoc.id, 'private', 'pii')));
+    ops.push((b) => b.delete(stuDoc.ref));
+  }
+
+  for (const colName of [
+    'assessments',
+    'payments',
+    'registrations',
+    'attendanceRecords',
+  ] as const) {
+    onProgress?.(OperationType.LIST, colName);
+    const snap = await getDocs(query(collection(db, colName)));
+    for (const d of snap.docs) {
+      ops.push((b) => b.delete(d.ref));
+    }
+  }
+
+  onProgress?.(OperationType.LIST, 'users');
+  const usersSnap = await getDocs(query(collection(db, 'users')));
+  for (const uDoc of usersSnap.docs) {
+    const data = uDoc.data() as Partial<UserAccount>;
+    if (
+      data.role !== 'team_it' &&
+      Array.isArray(data.linkedStudentIds) &&
+      data.linkedStudentIds.length > 0
+    ) {
+      ops.push((b) =>
+        b.update(uDoc.ref, {
+          linkedStudentIds: [],
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  }
+
+  for (let i = 0; i < ops.length; i += 400) {
+    onProgress?.(OperationType.WRITE, 'launch-zero-batch');
+    const batch = writeBatch(db);
+    for (const applyOp of ops.slice(i, i + 400)) {
+      applyOp(batch);
+    }
+    await batch.commit();
+  }
+
+  onProgress?.(OperationType.WRITE, 'registrationCounters/global');
+  await setDoc(doc(db, 'registrationCounters', 'global'), {
+    totalCount: 0,
+    updatedAt: serverTimestamp(),
+  });
+
+  const sessRef = doc(db, 'attendanceSessions', 'main');
+  onProgress?.(OperationType.GET, 'attendanceSessions/main');
+  const sessSnap = await getDoc(sessRef);
+  if (sessSnap.exists()) {
+    const prev = sessSnap.data() as Partial<AttendanceSession>;
+    onProgress?.(OperationType.UPDATE, 'attendanceSessions/main');
+    await setDoc(sessRef, {
+      ...DEFAULT_ATTENDANCE_SESSION,
+      ...prev,
+      id: 'main',
+      isActive: false,
+      activatedAtIso: '',
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
 
 function MainApp() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -550,7 +629,7 @@ function MainApp() {
           setUserAccount(acc);
           setActiveRoleView(acc.role);
 
-          // If Team IT, ensure authentic Bintang Cendekia seed data & attendance session exist
+          // If Team IT, ensure attendance session exists and run one-time launch zero-out if not yet recorded
           if (acc.role === 'team_it' && acc.status === 'active') {
             const sessRef = doc(db, 'attendanceSessions', 'main');
             activeOp = OperationType.GET;
@@ -574,115 +653,22 @@ function MainApp() {
               });
             }
 
-            activeOp = OperationType.LIST;
-            activePath = 'students';
-            const existingStudents = await getDocs(
-              query(collection(db, 'students'))
-            );
-            if (existingStudents.empty) {
-              // Step 1: Commit parent student documents first so dependent writes always pass parent checks
-              activeOp = OperationType.WRITE;
-              activePath = 'students';
-              const studentsBatch = writeBatch(db);
-              for (const stu of SEED_STUDENTS) {
-                studentsBatch.set(doc(db, 'students', stu.id), {
-                  id: stu.id,
-                  name: stu.name,
-                  nis: stu.nis,
-                  nid: stu.nid,
-                  registrationOrder: stu.registrationOrder,
-                  registeredAtIso: stu.registeredAtIso,
-                  gender: stu.gender,
-                  program: stu.program,
-                  batch: stu.batch,
-                  branchId: stu.branchId || 'pusat',
-                  branchName: stu.branchName || 'Sekretariat Pusat',
-                  authorizedUids: [uid],
-                  createdBy: uid,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              }
-              await studentsBatch.commit();
+            const launchMarkerRef = doc(db, 'registrationCounters', 'launch_v1');
+            activeOp = OperationType.GET;
+            activePath = 'registrationCounters/launch_v1';
+            const launchSnap = await getDoc(launchMarkerRef);
 
-              // Step 2: Commit dependent PII, assessments, payments, and registration counter
-              activeOp = OperationType.WRITE;
-              activePath = 'assessments';
-              const dependentBatch = writeBatch(db);
-              for (const stu of SEED_STUDENTS) {
-                const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
-                  {
-                    parentName: stu.parentName,
-                    parentPhone: stu.parentPhone,
-                    address: 'Indonesia',
-                    targetAcademy: stu.targetAcademy,
-                  },
-                  INSTITUTION_CRYPTO_SEED
-                );
-
-                dependentBatch.set(doc(db, 'students', stu.id, 'private', 'pii'), {
-                  studentId: stu.id,
-                  encryptedPayload: encrypted.encryptedPayload,
-                  iv: encrypted.iv,
-                  updatedBy: uid,
-                  updatedAt: serverTimestamp(),
-                });
-              }
-
-              const seedStudentsForRanking: Student[] = SEED_STUDENTS.map((stu) => ({
-                id: stu.id,
-                name: stu.name,
-                nis: stu.nis,
-                nid: stu.nid,
-                registrationOrder: stu.registrationOrder,
-                registeredAtIso: stu.registeredAtIso,
-                gender: stu.gender,
-                program: stu.program,
-                batch: stu.batch,
-                branchId: stu.branchId || 'pusat',
-                branchName: stu.branchName || 'Sekretariat Pusat',
-                authorizedUids: [uid],
-                createdBy: uid,
-              }));
-              const seedAssessmentsForRanking: Assessment[] = SEED_ASSESSMENTS.map((ass) => ({
-                ...ass,
-                authorizedUids: [uid],
-                createdBy: uid,
-                updatedBy: uid,
-              }));
-              const rankedSeedAssessments = recomputeAllAssessmentRankings(
-                seedAssessmentsForRanking,
-                seedStudentsForRanking,
-                siteConfig
-              );
-              for (const ass of rankedSeedAssessments) {
-                dependentBatch.set(doc(db, 'assessments', ass.id), {
-                  ...ass,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              }
-
-              for (const pay of SEED_PAYMENTS) {
-                const { paidDate, paymentNotes, ...restPay } = pay;
-                dependentBatch.set(doc(db, 'payments', pay.id), {
-                  ...restPay,
-                  ...(paidDate ? { paidDate } : {}),
-                  ...(paymentNotes ? { paymentNotes } : {}),
-                  authorizedUids: [uid],
-                  createdBy: uid,
-                  updatedBy: uid,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              }
-
-              dependentBatch.set(doc(db, 'registrationCounters', 'global'), {
-                totalCount: SEED_STUDENTS.length,
+            if (!launchSnap.exists()) {
+              await clearFirestoreOperationalData(uid, (op, path) => {
+                activeOp = op;
+                activePath = path;
+              });
+              activeOp = OperationType.CREATE;
+              activePath = 'registrationCounters/launch_v1';
+              await setDoc(launchMarkerRef, {
+                totalCount: 1,
                 updatedAt: serverTimestamp(),
               });
-
-              await dependentBatch.commit();
             } else {
               const counterRef = doc(db, 'registrationCounters', 'global');
               activeOp = OperationType.GET;
@@ -692,33 +678,9 @@ function MainApp() {
                 activeOp = OperationType.CREATE;
                 activePath = 'registrationCounters/global';
                 await setDoc(counterRef, {
-                  totalCount: Math.max(SEED_STUDENTS.length, existingStudents.size),
+                  totalCount: 0,
                   updatedAt: serverTimestamp(),
                 });
-              }
-              activeOp = OperationType.LIST;
-              activePath = 'payments';
-              const existingPayments = await getDocs(
-                query(collection(db, 'payments'))
-              );
-              if (existingPayments.empty) {
-                activeOp = OperationType.WRITE;
-                activePath = 'payments';
-                const payBatch = writeBatch(db);
-                for (const pay of SEED_PAYMENTS) {
-                  const { paidDate, paymentNotes, ...restPay } = pay;
-                  payBatch.set(doc(db, 'payments', pay.id), {
-                    ...restPay,
-                    ...(paidDate ? { paidDate } : {}),
-                    ...(paymentNotes ? { paymentNotes } : {}),
-                    authorizedUids: [uid],
-                    createdBy: uid,
-                    updatedBy: uid,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                  });
-                }
-                await payBatch.commit();
               }
             }
           }
@@ -810,21 +772,16 @@ function MainApp() {
       async (snapshot) => {
         const list = snapshot.docs.map((d, idx) => {
           const raw = d.data() as Student;
-          const seedMatch = SEED_STUDENT_MAP.get(raw.id);
-          const fallbackOrder =
-            seedMatch?.registrationOrder || raw.registrationOrder || idx + 1;
+          const fallbackOrder = raw.registrationOrder || idx + 1;
           const fallbackIso =
             raw.registeredAtIso ||
-            seedMatch?.registeredAtIso ||
             parseRegistrationDate(raw.createdAt).toISOString();
           const fallbackNid =
-            (raw.nid || '').trim() ||
-            seedMatch?.nid ||
-            formatNid(fallbackOrder, fallbackIso);
+            (raw.nid || '').trim() || formatNid(fallbackOrder, fallbackIso);
           const resolvedBranch = resolveStudentBranch(
             {
-              branchId: raw.branchId || seedMatch?.branchId,
-              branchName: raw.branchName || seedMatch?.branchName,
+              branchId: raw.branchId,
+              branchName: raw.branchName,
             },
             siteConfig
           );
@@ -874,8 +831,7 @@ function MainApp() {
       (snapshot) => {
         const list = snapshot.docs.map((d) => {
           const raw = d.data() as Assessment;
-          const seedStu = SEED_STUDENT_MAP.get(raw.studentId);
-          const resolved = resolveAssessmentBranch(raw, seedStu, siteConfig);
+          const resolved = resolveAssessmentBranch(raw, undefined, siteConfig);
           return {
             ...raw,
             branchId: resolved.branchId,
@@ -1100,11 +1056,10 @@ function MainApp() {
       ? mergeSiteConfig(boot.siteConfig)
       : siteConfig;
     const bootStudents = boot.students.map((s) => {
-      const seedMatch = SEED_STUDENT_MAP.get(s.id);
       const resolved = resolveStudentBranch(
         {
-          branchId: s.branchId || seedMatch?.branchId,
-          branchName: s.branchName || seedMatch?.branchName,
+          branchId: s.branchId,
+          branchName: s.branchName,
         },
         mergedCfg
       );
@@ -1121,7 +1076,7 @@ function MainApp() {
       boot.assessments.map((a) => {
         const resolved = resolveAssessmentBranch(
           a,
-          bootStuMap.get(a.studentId) || SEED_STUDENT_MAP.get(a.studentId),
+          bootStuMap.get(a.studentId),
           mergedCfg
         );
         return {
@@ -1664,252 +1619,48 @@ function MainApp() {
     }
   };
 
-  const handleSeedDemoBatch = async (
-    targetCategory: AssessmentCategory,
-    kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
-    branchIdFilter: string = 'ALL'
-  ) => {
-    const actorUid =
-      authMode === 'temp'
-        ? userAccount?.uid || 'temp-staff'
-        : firebaseUser?.uid;
-    if (!actorUid) return;
-
-    const randInt = (min: number, max: number) =>
-      Math.floor(Math.random() * (max - min + 1)) + min;
-
-    const scopedStudents =
-      branchIdFilter && branchIdFilter !== 'ALL'
-        ? students.filter(
-            (s) => resolveStudentBranch(s, siteConfig).branchId === branchIdFilter
-          )
-        : students;
-
-    const buildKesamaptaanGroup = (group: Student[]): Assessment[] => {
-      const raw = group.map((stu, idx) => {
-        const lari = idx === 0 ? randInt(78, 86) : randInt(60, 82);
-        const pull = randInt(74, 100);
-        const push = randInt(82, 100);
-        const sit = randInt(84, 100);
-        const shuttle = randInt(58, 92);
-        const batA = lari;
-        const batB = Number(((pull + push + sit + shuttle) / 4).toFixed(2));
-        const total = Number(((batA + batB) / 2).toFixed(3));
-        const stuBranch = resolveStudentBranch(stu, siteConfig);
-        return {
-          id: `ass-202612-${stu.id}`,
-          studentId: stu.id,
-          studentName: stu.name,
-          gender: stu.gender,
-          branchId: stuBranch.branchId,
-          branchName: stuBranch.branchName,
-          period: '2026-12',
-          periodLabel: 'Desember 2026',
-          category: 'KESAMAPTAAN' as const,
-          ranking: 1,
-          lari,
-          pullUpOrChinning: pull,
-          pushUp: push,
-          sitUp: sit,
-          shuttleRun: shuttle,
-          bateraiA: batA,
-          bateraiB: batB,
-          totalNilai: total,
-          teacherNotes:
-            'Simulasi evaluasi Desember 2026: peningkatan daya tahan dan kelincahan sangat baik.',
-          published: true,
-          authorizedUids: Array.from(
-            new Set([...(stu.authorizedUids || []), actorUid])
-          ).slice(0, 50),
-          createdBy: actorUid,
-          updatedBy: actorUid,
-        };
-      });
-      return raw
-        .sort((a, b) => b.totalNilai - a.totalNilai)
-        .map((item, idx) => ({ ...item, ranking: idx + 1 }));
-    };
-
-    const buildCompetencyGroup = (
-      group: Student[],
-      cat: Exclude<AssessmentCategory, 'KESAMAPTAAN'>
-    ): Assessment[] => {
-      const catLabel = getCompetencyShortLabel(cat);
-      const raw = group.map((stu) => {
-        const twk = randInt(105, 138);
-        const tiu = randInt(120, 160);
-        const tkp = randInt(195, 215);
-        const skdTotal = twk + tiu + tkp;
-        const latestKes = [...assessments]
-          .filter((a) => a.studentId === stu.id && a.category === 'KESAMAPTAAN')
-          .sort((a, b) => b.period.localeCompare(a.period))[0];
-        const kebugaran = latestKes
-          ? Number(latestKes.totalNilai.toFixed(2))
-          : randInt(74, 90);
-        const wawancara = randInt(75, 88);
-        const finalScore = Number(
-          (
-            0.6 * ((skdTotal * 100) / 550) +
-            (0.15 * kebugaran + 0.15 * wawancara)
-          ).toFixed(3)
-        );
-        const stuBranch = resolveStudentBranch(stu, siteConfig);
-        return {
-          id: `ass-202612-${cat.toLowerCase()}-${stu.id}`,
-          studentId: stu.id,
-          studentName: stu.name,
-          gender: stu.gender,
-          branchId: stuBranch.branchId,
-          branchName: stuBranch.branchName,
-          period: '2026-12',
-          periodLabel: 'Desember 2026',
-          category: cat,
-          ranking: 1,
-          twk,
-          tiu,
-          tkp,
-          skdTotal,
-          kesehatan: 'MS',
-          psikotes: 'MS',
-          kebugaran,
-          wawancara,
-          prestasi: 0,
-          finalScore,
-          totalNilai: finalScore,
-          statusKelulusan: 'P/L' as const,
-          teacherNotes: latestKes
-            ? `Simulasi ${catLabel} Desember 2026: Kebugaran diambil dari Kesamaptaan ${latestKes.periodLabel} (${kebugaran}).`
-            : `Simulasi ${catLabel} Desember 2026: memenuhi passing grade SKD & kebugaran.`,
-          published: true,
-          authorizedUids: Array.from(
-            new Set([...(stu.authorizedUids || []), actorUid])
-          ).slice(0, 50),
-          createdBy: actorUid,
-          updatedBy: actorUid,
-        };
-      });
-      return raw
-        .sort((a, b) => b.totalNilai - a.totalNilai)
-        .map((item, idx) => ({ ...item, ranking: idx + 1 }));
-    };
-
-    let generated: Assessment[] = [];
-    if (targetCategory === 'KESAMAPTAAN') {
-      if (kesamaptaanScope === 'KEDINASAN') {
-        const kedinasanPutra = scopedStudents.filter(
-          (s) => !isTniOrPolriProgram(s.program) && s.gender === 'PUTRA'
-        );
-        const kedinasanPutri = scopedStudents.filter(
-          (s) => !isTniOrPolriProgram(s.program) && s.gender === 'PUTRI'
-        );
-        generated = [
-          ...buildKesamaptaanGroup(kedinasanPutra),
-          ...buildKesamaptaanGroup(kedinasanPutri),
-        ];
-      } else {
-        const putraStudents = scopedStudents
-          .filter((s) => isTniOrPolriProgram(s.program) && s.gender === 'PUTRA')
-          .slice(0, 6);
-        const putriStudents = scopedStudents
-          .filter((s) => isTniOrPolriProgram(s.program) && s.gender === 'PUTRI')
-          .slice(0, 4);
-        generated = [
-          ...buildKesamaptaanGroup(putraStudents),
-          ...buildKesamaptaanGroup(putriStudents),
-        ];
-      }
-    } else {
-      const matchingStudents = scopedStudents.filter(
-        (s) => s.program === targetCategory
-      );
-      const fallbackStudents =
-        matchingStudents.length > 0
-          ? matchingStudents
-          : scopedStudents.slice(0, 2);
-      generated = buildCompetencyGroup(fallbackStudents, targetCategory);
-    }
-
-    if (generated.length === 0) {
-      showToast('Data siswa belum tersedia untuk simulasi batch.', 'error');
-      return;
-    }
-
-    const catDisplay =
-      targetCategory === 'KESAMAPTAAN'
-        ? kesamaptaanScope === 'KEDINASAN'
-          ? 'Samaptaan Kebugaran Kedinasan'
-          : 'Kesamaptaan TNI/POLRI'
-        : getCompetencyShortLabel(targetCategory);
-
-    const generatedIds = new Set(generated.map((g) => g.id));
-    const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
-    const studentByIdMap = new Map(students.map((s) => [s.id, s]));
-    const affectedGroupKeys = new Set(
-      generated.map((g) =>
-        getAssessmentRankGroupKey(g, studentByIdMap.get(g.studentId))
-      )
-    );
-    const rankedAll = recomputeAllAssessmentRankings(
-      [...assessments.filter((a) => !generatedIds.has(a.id)), ...generated],
-      students,
-      siteConfig
-    );
-    const rankedGenerated = rankedAll.filter((a) => generatedIds.has(a.id));
-    const changedPeers = rankedAll.filter((a) => {
-      if (generatedIds.has(a.id)) return false;
-      const prev = existingAssessmentMap.get(a.id);
-      if (!prev) return false;
-      const stu = studentByIdMap.get(a.studentId);
-      if (!affectedGroupKeys.has(getAssessmentRankGroupKey(a, stu))) {
-        return false;
-      }
-      return (
-        prev.ranking !== a.ranking ||
-        prev.branchRanking !== a.branchRanking ||
-        prev.branchId !== a.branchId ||
-        prev.branchName !== a.branchName
-      );
-    });
+  const handleResetOperationalData = async () => {
+    if (userAccount?.role !== 'team_it') return;
 
     if (authMode === 'temp' && tempToken) {
-      await batchWorkspaceAssessments(tempToken, [
-        ...rankedGenerated,
-        ...changedPeers,
-      ]);
-      setAssessments(rankedAll);
+      const res = await resetWorkspaceLaunchData(tempToken);
+      setStudents([]);
+      setPiiMap({});
+      setAssessments([]);
+      setPayments([]);
+      setRegistrations([]);
+      setAttendanceRecords([]);
+      setAttendanceSession(res.session || DEFAULT_ATTENDANCE_SESSION);
+      setTempAccounts((prev) =>
+        prev.map((acc) => ({ ...acc, linkedStudentIds: [] }))
+      );
       showToast(
-        `Simulasi batch ${catDisplay} Desember 2026 (${rankedGenerated.length} nilai siswa) berhasil dibuat!`,
+        'Seluruh data operasional berhasil di-0-kan untuk peluncuran web.',
         'success'
       );
       return;
     }
 
+    if (!firebaseUser) return;
+    let resetOp = OperationType.WRITE;
+    let resetPath = 'launch-reset';
     try {
-      const batch = writeBatch(db);
-      for (const item of rankedGenerated) {
-        batch.set(doc(db, 'assessments', item.id), {
-          ...item,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      for (const peer of changedPeers.slice(0, 200)) {
-        batch.update(doc(db, 'assessments', peer.id), {
-          ranking: peer.ranking,
-          branchRanking: peer.branchRanking ?? peer.ranking,
-          branchId: peer.branchId || 'pusat',
-          branchName: peer.branchName || 'Sekretariat Pusat',
-          updatedBy: actorUid,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
+      await clearFirestoreOperationalData(firebaseUser.uid, (op, path) => {
+        resetOp = op;
+        resetPath = path;
+      });
+      setStudents([]);
+      setPiiMap({});
+      setAssessments([]);
+      setPayments([]);
+      setRegistrations([]);
+      setAttendanceRecords([]);
       showToast(
-        `Simulasi batch ${catDisplay} Desember 2026 (${rankedGenerated.length} nilai) disimpan ke Firestore.`,
+        'Seluruh data operasional (siswa, nilai, pembayaran, pendaftar, absensi & NID) berhasil di-0-kan.',
         'success'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'assessments/batch-202612');
+      handleFirestoreError(err, resetOp, resetPath);
     }
   };
 
@@ -1929,10 +1680,11 @@ function MainApp() {
       if (!stu) continue;
 
       const gender = r[3] === 'PUTRI' ? 'PUTRI' : 'PUTRA';
-      const period = (r[4] || '2026-11').trim();
-      const periodLabel = (r[5] || 'November 2026').trim();
+      const period = (r[4] || '2026-12').trim();
+      const periodLabel = (r[5] || '').trim() || period;
       const rawCat = (r[6] || '').trim().toUpperCase();
       const category: AssessmentCategory =
+        rawCat === 'PSIKOTES' ||
         rawCat === 'KEDINASAN' ||
         rawCat === 'CPNS' ||
         rawCat === 'PPPK' ||
@@ -2097,6 +1849,8 @@ function MainApp() {
     role: UserRole;
     financeAccess: FinanceAccessLevel;
     linkedStudentIds: string[];
+    branchId?: string;
+    branchName?: string;
     durationHours: number | null;
   }): Promise<TemporaryAccount> => {
     const token = await getActiveBearerToken();
@@ -2137,6 +1891,8 @@ function MainApp() {
       role?: UserRole;
       financeAccess?: FinanceAccessLevel;
       linkedStudentIds?: string[];
+      branchId?: string;
+      branchName?: string;
       status?: 'active' | 'disabled';
       durationHours?: number | null;
       password?: string;
@@ -2751,7 +2507,7 @@ function MainApp() {
 
       const assigned = await runTransaction(db, async (tx) => {
         const counterSnap = await tx.get(counterRef);
-        let nextOrder = SEED_STUDENTS.length + 1;
+        let nextOrder = 1;
         if (counterSnap.exists()) {
           const currentTotal = Number(counterSnap.data().totalCount || 0);
           nextOrder = Math.max(1, currentTotal + 1);
@@ -2992,7 +2748,7 @@ function MainApp() {
       computeNextRegistrationOrder({
         students,
         registrations: registrations.filter((r) => r.id !== reg.id),
-        minimumBase: SEED_STUDENTS.length,
+        minimumBase: 0,
       });
     const finalNid = sanitizeNidInput(reg.nid || '') || formatNid(order, regIso);
     const nis = finalNid;
@@ -3128,9 +2884,98 @@ function MainApp() {
     ).slice(0, 50);
   };
 
+  const buildCleanAttendanceSessionPayload = (params: {
+    base: AttendanceSession;
+    isActive: boolean;
+    sessionTitle: string;
+    actorUid: string;
+    actorName: string;
+    actorRole: 'team_it' | 'admin' | 'pengajar';
+    secretSalt: string;
+    locationConfig?: {
+      requireLocation: boolean;
+      locationMode: AttendanceLocationMode;
+      locationLabel?: string;
+      targetLatitude?: number;
+      targetLongitude?: number;
+      maxRadiusMeters: number;
+    };
+  }): AttendanceSession => {
+    const loc = params.locationConfig;
+    const requireLocation =
+      loc !== undefined
+        ? loc.requireLocation
+        : params.base.requireLocation ?? true;
+    const locationMode: AttendanceLocationMode =
+      loc !== undefined
+        ? loc.locationMode
+        : params.base.locationMode || 'BRANCH_AUTO';
+    const rawRadius =
+      loc !== undefined
+        ? loc.maxRadiusMeters
+        : params.base.maxRadiusMeters ?? DEFAULT_ATTENDANCE_RADIUS_METERS;
+    const maxRadiusMeters = Math.max(
+      20,
+      Math.min(5000, Math.round(Number.isFinite(rawRadius) ? rawRadius : DEFAULT_ATTENDANCE_RADIUS_METERS))
+    );
+
+    const payload: AttendanceSession = {
+      id: 'main',
+      isActive: params.isActive,
+      sessionTitle:
+        params.sessionTitle.trim().slice(0, 160) ||
+        'Absensi Pembinaan Harian Bintang Cendikia',
+      activatedByUid: params.actorUid.slice(0, 128),
+      activatedByName: params.actorName.slice(0, 120),
+      activatedByRole: params.actorRole,
+      activatedAtIso: new Date().toISOString().slice(0, 40),
+      secretSalt: params.secretSalt.slice(0, 64),
+      rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+      requireLocation,
+      locationMode,
+      maxRadiusMeters,
+      updatedBy: params.actorUid.slice(0, 128),
+    };
+
+    const rawLabel =
+      loc !== undefined ? loc.locationLabel : params.base.locationLabel;
+    if (typeof rawLabel === 'string' && rawLabel.trim()) {
+      payload.locationLabel = rawLabel.trim().slice(0, 120);
+    }
+
+    const rawLat =
+      loc !== undefined ? loc.targetLatitude : params.base.targetLatitude;
+    const rawLng =
+      loc !== undefined ? loc.targetLongitude : params.base.targetLongitude;
+    if (
+      locationMode === 'FIXED_POINT' &&
+      typeof rawLat === 'number' &&
+      Number.isFinite(rawLat) &&
+      rawLat >= -90 &&
+      rawLat <= 90 &&
+      typeof rawLng === 'number' &&
+      Number.isFinite(rawLng) &&
+      rawLng >= -180 &&
+      rawLng <= 180
+    ) {
+      payload.targetLatitude = Number(rawLat.toFixed(6));
+      payload.targetLongitude = Number(rawLng.toFixed(6));
+    }
+
+    return payload;
+  };
+
   const handleToggleAttendanceSession = async (
     nextActive: boolean,
-    sessionTitle: string
+    sessionTitle: string,
+    locationConfig?: {
+      requireLocation: boolean;
+      locationMode: AttendanceLocationMode;
+      locationLabel?: string;
+      targetLatitude?: number;
+      targetLongitude?: number;
+      maxRadiusMeters: number;
+    }
   ) => {
     const canManage =
       effectiveRoleView === 'team_it' ||
@@ -3150,9 +2995,6 @@ function MainApp() {
         : firebaseUser?.uid;
     if (!actorUid) return;
 
-    const cleanTitle =
-      sessionTitle.trim().slice(0, 160) ||
-      'Absensi Pembinaan Harian Bintang Cendikia';
     const actorName = (userAccount?.displayName || 'Petugas').slice(0, 120);
     const actorRole: 'team_it' | 'admin' | 'pengajar' =
       effectiveRoleView === 'admin'
@@ -3163,27 +3005,24 @@ function MainApp() {
     const nextSalt = nextActive
       ? generateAttendanceSalt()
       : attendanceSession.secretSalt || generateAttendanceSalt();
-    const nowIso = new Date().toISOString().slice(0, 40);
 
-    const payload: AttendanceSession = {
-      id: 'main',
+    const payload = buildCleanAttendanceSessionPayload({
+      base: attendanceSession,
       isActive: nextActive,
-      sessionTitle: cleanTitle,
-      activatedByUid: actorUid.slice(0, 128),
-      activatedByName: actorName,
-      activatedByRole: actorRole,
-      activatedAtIso: nowIso,
-      secretSalt: nextSalt.slice(0, 64),
-      rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
-      updatedBy: actorUid.slice(0, 128),
-    };
+      sessionTitle,
+      actorUid,
+      actorName,
+      actorRole,
+      secretSalt: nextSalt,
+      locationConfig,
+    });
 
     if (authMode === 'temp' && tempToken) {
       const saved = await saveWorkspaceAttendanceSession(tempToken, payload);
       setAttendanceSession(saved);
       showToast(
         nextActive
-          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR (rotasi tiap 5 menit).'
+          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR & verifikasi titik koordinat.'
           : 'Sesi absensi ditutup. Scan barcode murid dinonaktifkan.',
         'success'
       );
@@ -3197,10 +3036,70 @@ function MainApp() {
       });
       showToast(
         nextActive
-          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR (rotasi tiap 5 menit).'
+          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR & verifikasi titik koordinat.'
           : 'Sesi absensi ditutup. Scan barcode murid dinonaktifkan.',
         'success'
       );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'attendanceSessions/main');
+    }
+  };
+
+  const handleSaveAttendanceLocation = async (
+    sessionTitle: string,
+    locationConfig: {
+      requireLocation: boolean;
+      locationMode: AttendanceLocationMode;
+      locationLabel?: string;
+      targetLatitude?: number;
+      targetLongitude?: number;
+      maxRadiusMeters: number;
+    }
+  ) => {
+    const canManage =
+      effectiveRoleView === 'team_it' ||
+      effectiveRoleView === 'admin' ||
+      effectiveRoleView === 'pengajar';
+    if (!canManage) return;
+
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || 'temp-staff'
+        : firebaseUser?.uid;
+    if (!actorUid) return;
+
+    const actorName = (userAccount?.displayName || 'Petugas').slice(0, 120);
+    const actorRole: 'team_it' | 'admin' | 'pengajar' =
+      effectiveRoleView === 'admin'
+        ? 'admin'
+        : effectiveRoleView === 'pengajar'
+        ? 'pengajar'
+        : 'team_it';
+
+    const payload = buildCleanAttendanceSessionPayload({
+      base: attendanceSession,
+      isActive: attendanceSession.isActive,
+      sessionTitle,
+      actorUid,
+      actorName,
+      actorRole,
+      secretSalt: attendanceSession.secretSalt || generateAttendanceSalt(),
+      locationConfig,
+    });
+
+    if (authMode === 'temp' && tempToken) {
+      const saved = await saveWorkspaceAttendanceSession(tempToken, payload);
+      setAttendanceSession(saved);
+      showToast('Pengaturan titik koordinat & radius absensi disimpan.', 'success');
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'attendanceSessions', 'main'), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Pengaturan titik koordinat & radius absensi disimpan.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'attendanceSessions/main');
     }
@@ -3228,17 +3127,15 @@ function MainApp() {
         : 'team_it';
     const nextSalt = generateAttendanceSalt();
 
-    const payload: AttendanceSession = {
-      ...attendanceSession,
-      id: 'main',
-      activatedByUid: actorUid.slice(0, 128),
-      activatedByName: actorName,
-      activatedByRole: actorRole,
-      activatedAtIso: new Date().toISOString().slice(0, 40),
+    const payload = buildCleanAttendanceSessionPayload({
+      base: attendanceSession,
+      isActive: attendanceSession.isActive,
+      sessionTitle: attendanceSession.sessionTitle,
+      actorUid,
+      actorName,
+      actorRole,
       secretSalt: nextSalt,
-      rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
-      updatedBy: actorUid.slice(0, 128),
-    };
+    });
 
     if (authMode === 'temp' && tempToken) {
       const saved = await saveWorkspaceAttendanceSession(tempToken, payload);
@@ -3262,6 +3159,9 @@ function MainApp() {
     student: Student;
     slotIndex: number;
     tokenUsed: string;
+    latitude?: number;
+    longitude?: number;
+    gpsAccuracyMeters?: number;
   }) => {
     if (!attendanceSession.isActive) {
       showToast(
@@ -3276,6 +3176,42 @@ function MainApp() {
         ? userAccount?.uid || `temp-murid-${params.student.id}`
         : firebaseUser?.uid;
     if (!actorUid) return;
+
+    const requireLocation = Boolean(attendanceSession.requireLocation);
+    const targetPoint = resolveAttendanceTargetPoint(
+      attendanceSession,
+      params.student,
+      siteConfig
+    );
+    const hasCoords =
+      typeof params.latitude === 'number' &&
+      Number.isFinite(params.latitude) &&
+      typeof params.longitude === 'number' &&
+      Number.isFinite(params.longitude);
+
+    if (requireLocation && !hasCoords) {
+      const msg =
+        'Titik koordinat GPS siswa wajib aktif untuk melakukan absensi (anti-curang).';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    let distanceMeters: number | undefined;
+    let locationVerified: boolean | undefined;
+    if (hasCoords && params.latitude !== undefined && params.longitude !== undefined) {
+      distanceMeters = calculateDistanceMeters(
+        params.latitude,
+        params.longitude,
+        targetPoint.latitude,
+        targetPoint.longitude
+      );
+      locationVerified = distanceMeters <= targetPoint.maxRadiusMeters;
+      if (requireLocation && !locationVerified) {
+        const msg = `Lokasi Anda berjarak ${distanceMeters} m dari ${targetPoint.label} (maksimal ${targetPoint.maxRadiusMeters} m). Absen ditolak karena di luar area bimbel.`;
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+    }
 
     const dateKey = getTodayDateKey();
     const recordId = `att-${dateKey}-${params.student.id}`.slice(0, 128);
@@ -3309,13 +3245,40 @@ function MainApp() {
       createdBy: actorUid.slice(0, 128),
     };
 
+    if (hasCoords && params.latitude !== undefined && params.longitude !== undefined) {
+      cleanRecord.latitude = Number(params.latitude.toFixed(6));
+      cleanRecord.longitude = Number(params.longitude.toFixed(6));
+      if (
+        typeof params.gpsAccuracyMeters === 'number' &&
+        Number.isFinite(params.gpsAccuracyMeters) &&
+        params.gpsAccuracyMeters >= 0
+      ) {
+        cleanRecord.gpsAccuracyMeters = Math.min(
+          100000,
+          Math.round(params.gpsAccuracyMeters)
+        );
+      }
+      if (distanceMeters !== undefined) {
+        cleanRecord.distanceMeters = Math.min(20000000, Math.round(distanceMeters));
+      }
+      if (locationVerified !== undefined) {
+        cleanRecord.locationVerified = locationVerified;
+      }
+      cleanRecord.locationLabel = targetPoint.label.slice(0, 120);
+    }
+
     if (authMode === 'temp' && tempToken) {
       const saved = await checkInWorkspaceAttendance(tempToken, cleanRecord);
       setAttendanceRecords((prev) => [
         saved,
         ...prev.filter((r) => r.id !== recordId),
       ]);
-      showToast(`Absen HADIR tercatat untuk ${params.student.name}!`, 'success');
+      showToast(
+        distanceMeters !== undefined
+          ? `Absen HADIR tercatat untuk ${params.student.name} (${distanceMeters} m dari ${targetPoint.label})!`
+          : `Absen HADIR tercatat untuk ${params.student.name}!`,
+        'success'
+      );
       return;
     }
 
@@ -3325,7 +3288,12 @@ function MainApp() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast(`Absen HADIR tercatat untuk ${params.student.name}!`, 'success');
+      showToast(
+        distanceMeters !== undefined
+          ? `Absen HADIR tercatat untuk ${params.student.name} (${distanceMeters} m dari ${targetPoint.label})!`
+          : `Absen HADIR tercatat untuk ${params.student.name}!`,
+        'success'
+      );
     } catch (err) {
       handleFirestoreError(
         err,
@@ -3848,7 +3816,8 @@ function MainApp() {
     registrations: 'Dashboard Pendaftaran Siswa',
     payments: 'Administrasi & Pembayaran Biaya',
     'payment-table': 'Tabel Pembayaran & Tagihan Siswa',
-    'input-kesamaptaan': 'Input Nilai Kesamaptaan (TNI & POLRI)',
+    'input-kesamaptaan': 'TNI & POLRI (Kesamaptaan & Psikotes)',
+    'input-psikotes-tni-polri': 'TNI & POLRI (Kesamaptaan & Psikotes)',
     'input-kebugaran-kedinasan': 'Input Samaptaan Kebugaran Kedinasan',
     'input-kedinasan': 'Input Nilai Seleksi Kedinasan',
     'input-cpns': 'Input Nilai Seleksi CPNS',
@@ -3864,6 +3833,8 @@ function MainApp() {
   const activeInputMode: AssessmentCategory | null =
     activeTab === 'input-kesamaptaan' || activeTab === 'input-kebugaran-kedinasan'
       ? 'KESAMAPTAAN'
+      : activeTab === 'input-psikotes-tni-polri'
+      ? 'PSIKOTES'
       : activeTab === 'input-kedinasan'
       ? 'KEDINASAN'
       : activeTab === 'input-cpns'
@@ -4010,8 +3981,10 @@ function MainApp() {
                   session={attendanceSession}
                   records={attendanceRecords}
                   students={students}
+                  siteConfig={siteConfig}
                   linkedStudentIds={effectiveLinkedIds}
                   onToggleSession={handleToggleAttendanceSession}
+                  onSaveLocationSettings={handleSaveAttendanceLocation}
                   onRotateSalt={handleRotateAttendanceSalt}
                   onStudentCheckIn={handleStudentCheckIn}
                   onManualMarkAttendance={handleManualMarkAttendance}
@@ -4109,13 +4082,13 @@ function MainApp() {
                     handleNavigate('rapot', sid, section)
                   }
                   onOpenKebugaranInput={
-                    activeInputMode !== 'KESAMAPTAAN'
+                    activeInputMode !== 'KESAMAPTAAN' &&
+                    activeInputMode !== 'PSIKOTES'
                       ? () => handleNavigate('input-kebugaran-kedinasan')
                       : undefined
                   }
                   onSaveAssessment={handleSaveAssessment}
                   onImportAssessmentsBatch={handleImportAssessmentsBatch}
-                  onSeedDemoBatch={handleSeedDemoBatch}
                 />
               )}
 
@@ -4152,7 +4125,16 @@ function MainApp() {
                 <SiteSettingsPanel
                   siteConfig={siteConfig}
                   readOnly={effectiveRoleView === 'admin'}
+                  operationalCounts={{
+                    students: students.length,
+                    assessments: assessments.length,
+                    payments: payments.length,
+                    registrations: registrations.length,
+                    attendanceRecords: attendanceRecords.length,
+                  }}
                   onSaveSiteConfig={handleSaveSiteConfig}
+                  onResetOperationalData={handleResetOperationalData}
+                  onRequestConfirm={setConfirmDialog}
                   onStatusToast={showToast}
                 />
               )}
@@ -4166,11 +4148,16 @@ function MainApp() {
                 students={students}
                 piiMap={piiMap}
                 registrations={registrations}
+                siteConfig={siteConfig}
                 readOnly={false}
                 onCreateTempAccount={handleCreateTempAccount}
                 onCreateTempStudentPair={handleCreateTempStudentPair}
                 onUpdateTempAccount={handleUpdateTempAccount}
                 onDeleteTempAccount={handleDeleteTempAccount}
+                onFetchTempAccountCredentials={async (branchId?: string) => {
+                  const token = await getActiveBearerToken();
+                  return fetchTempAccountsExport(token, branchId);
+                }}
                 onCreateInvite={handleCreateInvite}
                 onUpdateUserRole={handleUpdateUserRole}
                 onUpdateUserFinanceAccess={handleUpdateUserFinanceAccess}
