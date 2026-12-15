@@ -271,6 +271,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       | 'psikotesKecerdasan'
       | 'psikotesKepribadian'
       | 'psikotesKecermatan'
+      | 'totalNilai'
       | 'skdTotal'
       | 'kebugaran'
       | 'wawancara',
@@ -278,7 +279,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
   ) => {
     const safeVal = Number.isFinite(value) ? Math.max(0, value) : 0;
     updateRow(rowKey, (row) => {
-      const updated = {
+      const updated: ParsedImportRow = {
         ...row,
         [field]: safeVal,
         include: Boolean(row.matchedStudentId),
@@ -302,18 +303,18 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
           ((updated.bateraiA + updated.bateraiB) / 2).toFixed(3)
         );
       } else if (isPsikotes) {
-        const avgPsi = Number(
-          (
-            (updated.psikotesKecerdasan +
-              updated.psikotesKepribadian +
-              updated.psikotesKecermatan) /
-            3
-          ).toFixed(2)
-        );
-        updated.totalNilai = avgPsi;
+        if (field === 'totalNilai') {
+          updated.totalNilai = Number(safeVal.toFixed(2));
+        } else {
+          updated.hasPsikotesComponents = true;
+          const kec = updated.psikotesKecerdasan ?? 0;
+          const kep = updated.psikotesKepribadian ?? 0;
+          const kecm = updated.psikotesKecermatan ?? 0;
+          updated.totalNilai = Number(((kec + kep + kecm) / 3).toFixed(2));
+        }
         if (!updated.psikotes || updated.psikotes === 'MS' || updated.psikotes === 'TMS') {
-          updated.psikotes = avgPsi >= 61 ? 'MS' : 'TMS';
-          updated.statusKelulusan = avgPsi >= 61 ? 'MS' : 'TL';
+          updated.psikotes = updated.totalNilai >= 61 ? 'MS' : 'TMS';
+          updated.statusKelulusan = updated.totalNilai >= 61 ? 'MS' : 'TL';
         }
       } else {
         if (field === 'skdTotal') {
@@ -389,6 +390,12 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
               : psiKet.toUpperCase() === 'PROSES'
               ? 'PROSES'
               : 'MS';
+          const hasPsiComps = Boolean(
+            r.hasPsikotesComponents &&
+              (r.psikotesKecerdasan !== undefined ||
+                r.psikotesKepribadian !== undefined ||
+                r.psikotesKecermatan !== undefined)
+          );
           payloads.push({
             id: docId,
             studentId: stu.id,
@@ -400,9 +407,19 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             periodLabel: r.periodLabel,
             category: 'PSIKOTES',
             ranking: 1,
-            psikotesKecerdasan: r.psikotesKecerdasan,
-            psikotesKepribadian: r.psikotesKepribadian,
-            psikotesKecermatan: r.psikotesKecermatan,
+            ...(hasPsiComps
+              ? {
+                  ...(r.psikotesKecerdasan !== undefined
+                    ? { psikotesKecerdasan: r.psikotesKecerdasan }
+                    : {}),
+                  ...(r.psikotesKepribadian !== undefined
+                    ? { psikotesKepribadian: r.psikotesKepribadian }
+                    : {}),
+                  ...(r.psikotesKecermatan !== undefined
+                    ? { psikotesKecermatan: r.psikotesKecermatan }
+                    : {}),
+                }
+              : {}),
             psikotes: psiKet,
             finalScore: r.totalNilai,
             totalNilai: r.totalNilai,
@@ -611,7 +628,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             </span>
             ).{' '}
             {isPsikotes
-              ? 'Kolom Kecerdasan, Kepribadian, Kecermatan, dan Keterangan dibiarkan kosong agar tinggal diisi lalu diunggah kembali.'
+              ? 'Kolom Total Nilai (0–100) dan Keterangan dibiarkan kosong agar tinggal diisi nilai total langsung (mis. 67,6 atau 45,6) lalu diunggah kembali.'
               : !isKesamaptaan
               ? 'Kolom Kebugaran otomatis terisi dari Samaptaan Kebugaran Kedinasan peserta terkait; Anda tinggal mengisi nilai lainnya.'
               : kesamaptaanScope === 'KEDINASAN'
@@ -745,9 +762,14 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                       </>
                     ) : isPsikotes ? (
                       <>
-                        <th className="py-2.5 px-2 text-right">Kecerdasan</th>
-                        <th className="py-2.5 px-2 text-right">Kepribadian</th>
-                        <th className="py-2.5 px-2 text-right">Kecermatan</th>
+                        {rows.some((r) => r.hasPsikotesComponents) && (
+                          <>
+                            <th className="py-2.5 px-2 text-right">Kecerdasan</th>
+                            <th className="py-2.5 px-2 text-right">Kepribadian</th>
+                            <th className="py-2.5 px-2 text-right">Kecermatan</th>
+                          </>
+                        )}
+                        <th className="py-2.5 px-2 text-right">Total Nilai</th>
                         <th className="py-2.5 px-2">Keterangan</th>
                       </>
                     ) : (
@@ -763,7 +785,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                       </>
                     )}
                     <th className="py-2.5 px-3 text-right">
-                      {isKesamaptaan ? 'Total' : 'Akhir'}
+                      {isKesamaptaan || isPsikotes ? 'Total' : 'Akhir'}
                     </th>
                   </tr>
                 </thead>
@@ -873,31 +895,49 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                         </>
                       ) : isPsikotes ? (
                         <>
-                          {(
-                            [
-                              'psikotesKecerdasan',
-                              'psikotesKepribadian',
-                              'psikotesKecermatan',
-                            ] as const
-                          ).map((field) => (
-                            <td key={field} className="py-2 px-1.5 text-right">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min={0}
-                                max={100}
-                                value={row[field]}
-                                onChange={(e) =>
-                                  handleUpdateScoreField(
-                                    row.rowKey,
-                                    field,
-                                    Number(e.target.value)
-                                  )
-                                }
-                                className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                              />
-                            </td>
-                          ))}
+                          {rows.some((r) => r.hasPsikotesComponents) &&
+                            (
+                              [
+                                'psikotesKecerdasan',
+                                'psikotesKepribadian',
+                                'psikotesKecermatan',
+                              ] as const
+                            ).map((field) => (
+                              <td key={field} className="py-2 px-1.5 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min={0}
+                                  max={100}
+                                  value={row[field] ?? 0}
+                                  onChange={(e) =>
+                                    handleUpdateScoreField(
+                                      row.rowKey,
+                                      field,
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                />
+                              </td>
+                            ))}
+                          <td className="py-2 px-1.5 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              max={100}
+                              value={row.totalNilai}
+                              onChange={(e) =>
+                                handleUpdateScoreField(
+                                  row.rowKey,
+                                  'totalNilai',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="w-20 px-1.5 py-1 text-right font-mono tabular-nums font-semibold bg-sky-50/70 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded"
+                            />
+                          </td>
                           <td className="py-2 px-1.5">
                             <input
                               type="text"

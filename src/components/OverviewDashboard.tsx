@@ -356,7 +356,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   ? attendanceActive
                     ? 'Scan Barcode Absen (Aktif)'
                     : 'Absensi Barcode'
-                  : 'Absensi Barcode 5 Menit'}
+                  : 'Absensi Barcode & Jadwal'}
               </span>
             </button>
           )}

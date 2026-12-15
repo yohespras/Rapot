@@ -326,6 +326,53 @@ export async function updateWorkspaceStudentNid(
   return data.student;
 }
 
+export async function updateWorkspaceStudentBiodata(
+  bearerToken: string,
+  studentId: string,
+  payload: {
+    name: string;
+    nis: string;
+    nid: string;
+    gender: Student['gender'];
+    program: Student['program'];
+    batch: string;
+    branchId: string;
+    branchName: string;
+    pii: StudentSensitivePii;
+  }
+): Promise<{
+  student: Student;
+  pii: StudentSensitivePii;
+  updatedAssessments: Assessment[];
+  updatedPayments: StudentPayment[];
+}> {
+  return apiJson<{
+    student: Student;
+    pii: StudentSensitivePii;
+    updatedAssessments: Assessment[];
+    updatedPayments: StudentPayment[];
+  }>(
+    `/api/workspace/students/${encodeURIComponent(studentId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    bearerToken
+  );
+}
+
+export async function importWorkspaceNovember2026(
+  bearerToken: string
+): Promise<{ ok: boolean; addedStudents: number; addedAssessments: number }> {
+  return apiJson<{ ok: boolean; addedStudents: number; addedAssessments: number }>(
+    '/api/workspace/import-november-2026',
+    {
+      method: 'POST',
+    },
+    bearerToken
+  );
+}
+
 export async function saveWorkspacePayment(
   bearerToken: string,
   payment: StudentPayment

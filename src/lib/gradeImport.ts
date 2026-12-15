@@ -31,9 +31,10 @@ export interface ParsedImportRow {
   bateraiA: number;
   bateraiB: number;
   // Psikotes TNI & POLRI
-  psikotesKecerdasan: number;
-  psikotesKepribadian: number;
-  psikotesKecermatan: number;
+  psikotesKecerdasan?: number;
+  psikotesKepribadian?: number;
+  psikotesKecermatan?: number;
+  hasPsikotesComponents?: boolean;
   // Competency (Kedinasan, CPNS, PPPK, BUMN)
   twk: number;
   tiu: number;
@@ -522,9 +523,10 @@ function buildParsedRow(
       shuttleRun,
       bateraiA,
       bateraiB,
-      psikotesKecerdasan: 0,
-      psikotesKepribadian: 0,
-      psikotesKecermatan: 0,
+      psikotesKecerdasan: undefined,
+      psikotesKepribadian: undefined,
+      psikotesKecermatan: undefined,
+      hasPsikotesComponents: false,
       twk: 0,
       tiu: 0,
       tkp: 0,
@@ -545,34 +547,43 @@ function buildParsedRow(
     const kepribadianParsed = parseNumericCell(rawValues.psikotesKepribadian);
     const kecermatanParsed = parseNumericCell(rawValues.psikotesKecermatan);
     const totalParsed = parseNumericCell(rawValues.totalNilai);
+    const twkParsed = parseNumericCell(rawValues.twk);
+    const tiuParsed = parseNumericCell(rawValues.tiu);
+    const tkpParsed = parseNumericCell(rawValues.tkp);
     const psiRaw = normalizeCheckField(rawValues.psikotes);
     const ketFallback = normalizeCheckField(rawValues.status);
 
-    const hasAnyScore =
+    const hasComponent =
       kecerdasanParsed !== null ||
       kepribadianParsed !== null ||
-      kecermatanParsed !== null ||
+      kecermatanParsed !== null;
+    const hasTwkTiuTkp =
+      twkParsed !== null || tiuParsed !== null || tkpParsed !== null;
+
+    const hasAnyScore =
+      hasComponent ||
       totalParsed !== null ||
+      hasTwkTiuTkp ||
       psiRaw !== '' ||
       ketFallback !== '';
 
     if (!hasAnyScore && matched.matchConfidence === 'unmatched') return null;
 
-    const psikotesKecerdasan = kecerdasanParsed ?? totalParsed ?? 0;
-    const psikotesKepribadian = kepribadianParsed ?? totalParsed ?? 0;
-    const psikotesKecermatan = kecermatanParsed ?? totalParsed ?? 0;
-    const hasComponent =
-      kecerdasanParsed !== null ||
-      kepribadianParsed !== null ||
-      kecermatanParsed !== null;
-    const totalNilai = hasComponent
-      ? Number(
-          (
-            (psikotesKecerdasan + psikotesKepribadian + psikotesKecermatan) /
-            3
-          ).toFixed(2)
-        )
-      : totalParsed ?? 0;
+    let totalNilai = 0;
+    if (totalParsed !== null) {
+      totalNilai = Number(totalParsed.toFixed(2));
+    } else if (hasComponent) {
+      const comps = [kecerdasanParsed, kepribadianParsed, kecermatanParsed].filter(
+        (n): n is number => n !== null
+      );
+      totalNilai = Number(
+        (comps.reduce((acc, v) => acc + v, 0) / Math.max(1, comps.length)).toFixed(2)
+      );
+    } else if (hasTwkTiuTkp) {
+      totalNilai = Number(
+        (((twkParsed ?? 0) + (tiuParsed ?? 0) + (tkpParsed ?? 0)) * 0.4).toFixed(2)
+      );
+    }
 
     const psikotes = psiRaw || ketFallback || (totalNilai >= 61 ? 'MS' : 'TMS');
     const upperKet = psikotes.toUpperCase();
@@ -600,9 +611,10 @@ function buildParsedRow(
       shuttleRun: 0,
       bateraiA: 0,
       bateraiB: 0,
-      psikotesKecerdasan,
-      psikotesKepribadian,
-      psikotesKecermatan,
+      ...(kecerdasanParsed !== null ? { psikotesKecerdasan: kecerdasanParsed } : {}),
+      ...(kepribadianParsed !== null ? { psikotesKepribadian: kepribadianParsed } : {}),
+      ...(kecermatanParsed !== null ? { psikotesKecermatan: kecermatanParsed } : {}),
+      hasPsikotesComponents: hasComponent,
       twk: 0,
       tiu: 0,
       tkp: 0,
@@ -687,9 +699,10 @@ function buildParsedRow(
     shuttleRun: 0,
     bateraiA: 0,
     bateraiB: 0,
-    psikotesKecerdasan: 0,
-    psikotesKepribadian: 0,
-    psikotesKecermatan: 0,
+    psikotesKecerdasan: undefined,
+    psikotesKepribadian: undefined,
+    psikotesKecermatan: undefined,
+    hasPsikotesComponents: false,
     twk,
     tiu,
     tkp,
@@ -705,6 +718,42 @@ function buildParsedRow(
   };
 }
 
+type SectionHint = 'TNI_POLRI' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN' | null;
+
+function detectSectionBanner(text: string): SectionHint {
+  const norm = normalizeText(text);
+  if (!norm) return null;
+  if (
+    /\btni\b/.test(norm) ||
+    /\bpolri\b/.test(norm) ||
+    /\bpsikotes\b/.test(norm)
+  ) {
+    return 'TNI_POLRI';
+  }
+  if (/\bkedinasan\b/.test(norm)) {
+    return 'KEDINASAN';
+  }
+  if (/\bcpns\b/.test(norm)) return 'CPNS';
+  if (/\bpppk\b/.test(norm)) return 'PPPK';
+  if (/\bbumn\b/.test(norm)) return 'BUMN';
+  return null;
+}
+
+function matchesTargetSection(
+  hint: SectionHint,
+  mode: AssessmentCategory,
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN'
+): boolean {
+  if (!hint) return false;
+  if (mode === 'PSIKOTES') return hint === 'TNI_POLRI';
+  if (mode === 'KESAMAPTAAN') {
+    return kesamaptaanScope === 'TNI_POLRI'
+      ? hint === 'TNI_POLRI'
+      : hint !== 'TNI_POLRI';
+  }
+  return hint === mode;
+}
+
 function parseTabularGrid(
   grid: unknown[][],
   mode: AssessmentCategory,
@@ -713,19 +762,40 @@ function parseTabularGrid(
   fallbackPeriod: string,
   fallbackLabel: string,
   kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
-): { rows: ParsedImportRow[]; detectedColumns: string[]; warnings: string[] } {
+): {
+  rows: ParsedImportRow[];
+  detectedColumns: string[];
+  warnings: string[];
+  matchedSection: boolean;
+} {
   const warnings: string[] = [];
   if (grid.length === 0) {
-    return { rows: [], detectedColumns: [], warnings: ['File kosong atau tidak memiliki baris data.'] };
+    return {
+      rows: [],
+      detectedColumns: [],
+      warnings: ['File kosong atau tidak memiliki baris data.'],
+      matchedSection: false,
+    };
   }
 
-  // Scan top 15 rows to locate header row
-  let headerRowIdx = -1;
-  let bestMatchCount = 0;
-  let bestColMap = new Map<number, ColumnKey>();
+  interface GridBlock {
+    sectionHint: SectionHint;
+    headerRowIdx: number;
+    colMap: Map<number, ColumnKey>;
+    rowIndices: number[];
+  }
 
-  for (let r = 0; r < Math.min(15, grid.length); r++) {
+  const blocks: GridBlock[] = [];
+  let activeBlock: GridBlock | null = null;
+  let pendingSection: SectionHint = null;
+
+  for (let r = 0; r < grid.length; r++) {
     const row = grid[r] || [];
+    const nonEmptyCells = row
+      .map((cell) => String(cell ?? '').trim())
+      .filter((s) => s !== '');
+    if (nonEmptyCells.length === 0) continue;
+
     const colMap = new Map<number, ColumnKey>();
     row.forEach((cell, cIdx) => {
       const key = classifyHeaderCell(String(cell ?? ''));
@@ -733,52 +803,105 @@ function parseTabularGrid(
         colMap.set(cIdx, key);
       }
     });
-    if (colMap.size > bestMatchCount) {
-      bestMatchCount = colMap.size;
-      headerRowIdx = r;
-      bestColMap = colMap;
+
+    const mappedKeys = Array.from(colMap.values());
+    const hasIdentityCol =
+      mappedKeys.includes('name') || mappedKeys.includes('nis');
+    const isHeaderRow =
+      colMap.size >= 2 && (hasIdentityCol || colMap.size >= 3);
+
+    if (isHeaderRow) {
+      activeBlock = {
+        sectionHint: pendingSection,
+        headerRowIdx: r,
+        colMap,
+        rowIndices: [],
+      };
+      blocks.push(activeBlock);
+      pendingSection = null;
+      continue;
+    }
+
+    if (nonEmptyCells.length <= 3) {
+      const bannerHint = detectSectionBanner(nonEmptyCells.join(' '));
+      if (bannerHint) {
+        pendingSection = bannerHint;
+        activeBlock = null;
+        continue;
+      }
+    }
+
+    if (activeBlock) {
+      activeBlock.rowIndices.push(r);
     }
   }
 
-  if (headerRowIdx === -1 || bestMatchCount < 2) {
+  if (blocks.length === 0) {
     return {
       rows: [],
       detectedColumns: [],
       warnings: [
-        'Header kolom tidak dikenali otomatis. Gunakan template Excel atau pastikan ada kolom seperti "Nama Peserta", "Lari", "Push Up" / "Total SKD (TWK+TIU+TKP)".',
+        'Header kolom tidak dikenali otomatis. Gunakan template Excel atau pastikan ada kolom seperti "Nama Peserta", "Total Nilai", "Lari" / "Total SKD (TWK+TIU+TKP)".',
       ],
+      matchedSection: false,
     };
   }
 
-  const detectedColumns = Array.from(bestColMap.values());
-  if (!bestColMap.size || (!detectedColumns.includes('name') && !detectedColumns.includes('nis'))) {
+  const sectionMatchedBlocks = blocks.filter(
+    (b) =>
+      b.rowIndices.length > 0 &&
+      matchesTargetSection(b.sectionHint, mode, kesamaptaanScope)
+  );
+  const selectedBlocks =
+    sectionMatchedBlocks.length > 0
+      ? sectionMatchedBlocks
+      : [
+          blocks.reduce((best, cur) => {
+            const bestScore =
+              best.colMap.size * 10 + Math.min(best.rowIndices.length, 5);
+            const curScore =
+              cur.colMap.size * 10 + Math.min(cur.rowIndices.length, 5);
+            return curScore > bestScore ? cur : best;
+          }),
+        ];
+
+  const primaryColMap = selectedBlocks[0].colMap;
+  const detectedColumns = Array.from(primaryColMap.values());
+  if (!detectedColumns.includes('name') && !detectedColumns.includes('nis')) {
     warnings.push('Kolom Nama Peserta atau NIS tidak ditemukan di header.');
   }
 
   const parsedRows: ParsedImportRow[] = [];
-  for (let r = headerRowIdx + 1; r < grid.length; r++) {
-    const row = grid[r];
-    if (!row || row.every((c) => String(c ?? '').trim() === '')) continue;
+  for (const block of selectedBlocks) {
+    for (const r of block.rowIndices) {
+      const row = grid[r];
+      if (!row || row.every((c) => String(c ?? '').trim() === '')) continue;
 
-    const rawValues: Partial<Record<ColumnKey, unknown>> = {};
-    bestColMap.forEach((colKey, colIdx) => {
-      rawValues[colKey] = row[colIdx];
-    });
+      const rawValues: Partial<Record<ColumnKey, unknown>> = {};
+      block.colMap.forEach((colKey, colIdx) => {
+        rawValues[colKey] = row[colIdx];
+      });
 
-    const parsed = buildParsedRow(
-      r,
-      rawValues,
-      mode,
-      students,
-      assessments,
-      fallbackPeriod,
-      fallbackLabel,
-      kesamaptaanScope
-    );
-    if (parsed) parsedRows.push(parsed);
+      const parsed = buildParsedRow(
+        r,
+        rawValues,
+        mode,
+        students,
+        assessments,
+        fallbackPeriod,
+        fallbackLabel,
+        kesamaptaanScope
+      );
+      if (parsed) parsedRows.push(parsed);
+    }
   }
 
-  return { rows: parsedRows, detectedColumns, warnings };
+  return {
+    rows: parsedRows,
+    detectedColumns,
+    warnings,
+    matchedSection: sectionMatchedBlocks.length > 0,
+  };
 }
 
 interface PdfTextItem {
@@ -883,13 +1006,31 @@ async function parsePdfFile(
     }
   }
 
-  // Try coordinate-aligned table extraction
-  let headerIdx = -1;
-  let bestCols: { key: ColumnKey; xCenter: number; label: string }[] = [];
+  // Try coordinate-aligned multi-table extraction across all pages/sections
+  type PdfColDef = { key: ColumnKey; xCenter: number; label: string };
+  interface PdfBlock {
+    sectionHint: SectionHint;
+    cols: PdfColDef[];
+    lineIndices: number[];
+  }
+
+  const pdfBlocks: PdfBlock[] = [];
+  let activePdfBlock: PdfBlock | null = null;
+  let pendingSection: SectionHint = null;
 
   for (let i = 0; i < mergedLines.length; i++) {
     const cells = mergedLines[i];
-    const matchedCols: { key: ColumnKey; xCenter: number; label: string }[] = [];
+    const joined = cells.map((c) => c.text).join(' ').trim();
+    if (!joined) continue;
+
+    if (/^(B\.|C\.|Catatan Evaluasi|Diterbitkan:|Dokumen Resmi)/i.test(joined)) {
+      if (activePdfBlock && activePdfBlock.lineIndices.length > 0) {
+        activePdfBlock = null;
+      }
+      continue;
+    }
+
+    const matchedCols: PdfColDef[] = [];
     for (const c of cells) {
       const key = classifyHeaderCell(c.text);
       if (key && !matchedCols.some((mc) => mc.key === key)) {
@@ -900,42 +1041,84 @@ async function parsePdfFile(
         });
       }
     }
-    if (matchedCols.length > bestCols.length) {
-      bestCols = matchedCols;
-      headerIdx = i;
+
+    const hasIdentityCol = matchedCols.some(
+      (c) => c.key === 'name' || c.key === 'nis'
+    );
+    const isHeaderLine =
+      (matchedCols.length >= 3) || (matchedCols.length >= 2 && hasIdentityCol);
+
+    if (isHeaderLine) {
+      matchedCols.sort((a, b) => a.xCenter - b.xCenter);
+      const sameHeaderAsActive =
+        activePdfBlock &&
+        activePdfBlock.cols.length === matchedCols.length &&
+        activePdfBlock.cols.every((c, idx) => c.key === matchedCols[idx].key) &&
+        !pendingSection;
+      if (sameHeaderAsActive) {
+        // Repeated table header on page 2+
+        continue;
+      }
+      activePdfBlock = {
+        sectionHint: pendingSection,
+        cols: matchedCols,
+        lineIndices: [],
+      };
+      pdfBlocks.push(activePdfBlock);
+      pendingSection = null;
+      continue;
+    }
+
+    if (cells.length <= 3) {
+      const bannerHint = detectSectionBanner(joined);
+      if (bannerHint) {
+        pendingSection = bannerHint;
+        activePdfBlock = null;
+        continue;
+      }
+    }
+
+    if (activePdfBlock) {
+      activePdfBlock.lineIndices.push(i);
     }
   }
 
+  const matchedPdfBlocks = pdfBlocks.filter(
+    (b) =>
+      b.lineIndices.length > 0 &&
+      matchesTargetSection(b.sectionHint, mode, kesamaptaanScope)
+  );
+  const selectedPdfBlocks =
+    matchedPdfBlocks.length > 0
+      ? matchedPdfBlocks
+      : pdfBlocks.length > 0
+      ? [
+          pdfBlocks.reduce((best, cur) =>
+            cur.cols.length * 10 + Math.min(cur.lineIndices.length, 5) >
+            best.cols.length * 10 + Math.min(best.lineIndices.length, 5)
+              ? cur
+              : best
+          ),
+        ]
+      : [];
+
   const parsedRows: ParsedImportRow[] = [];
-  if (headerIdx !== -1 && bestCols.length >= 3) {
-    bestCols.sort((a, b) => a.xCenter - b.xCenter);
+  const bestCols = selectedPdfBlocks[0]?.cols || [];
 
-    for (let r = headerIdx + 1; r < mergedLines.length; r++) {
+  for (const block of selectedPdfBlocks) {
+    const cols = block.cols;
+    for (const r of block.lineIndices) {
       const line = mergedLines[r];
-      const joined = line.map((c) => c.text).join(' ').trim();
-      if (!joined) continue;
-
-      // Stop if another section heading starts (e.g. "B. Grafik", "Catatan Evaluasi")
-      if (
-        /^(B\.|C\.|Catatan Evaluasi|Diterbitkan:|Dokumen Resmi)/i.test(joined)
-      ) {
-        if (parsedRows.length > 0) break;
-      }
-
-      // If we hit a repeated header on page 2+, skip it
-      const headerHitCount = line.filter((c) => classifyHeaderCell(c.text) !== null).length;
-      if (headerHitCount >= 3) continue;
-
       const rawValues: Partial<Record<ColumnKey, unknown>> = {};
       for (const cell of line) {
         const cx = cell.x + cell.width / 2;
-        let nearest = bestCols[0];
+        let nearest = cols[0];
         let minDist = Math.abs(cx - nearest.xCenter);
-        for (let k = 1; k < bestCols.length; k++) {
-          const dist = Math.abs(cx - bestCols[k].xCenter);
+        for (let k = 1; k < cols.length; k++) {
+          const dist = Math.abs(cx - cols[k].xCenter);
           if (dist < minDist) {
             minDist = dist;
-            nearest = bestCols[k];
+            nearest = cols[k];
           }
         }
         if (minDist <= 85) {
@@ -1004,8 +1187,7 @@ export async function parseGradeImportFile(
   }
 
   const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) {
+  if (workbook.SheetNames.length === 0) {
     return {
       rows: [],
       sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
@@ -1014,28 +1196,54 @@ export async function parseGradeImportFile(
     };
   }
 
-  const sheet = workbook.Sheets[firstSheetName];
-  const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-  });
+  let fallbackResult: {
+    rows: ParsedImportRow[];
+    detectedColumns: string[];
+    warnings: string[];
+    matchedSection: boolean;
+  } | null = null;
 
-  const result = parseTabularGrid(
-    grid,
-    mode,
-    students,
-    assessments,
-    fallbackPeriod,
-    fallbackLabel,
-    kesamaptaanScope
-  );
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      blankrows: false,
+    });
+    const res = parseTabularGrid(
+      grid,
+      mode,
+      students,
+      assessments,
+      fallbackPeriod,
+      fallbackLabel,
+      kesamaptaanScope
+    );
+    if (res.matchedSection && res.rows.length > 0) {
+      return {
+        rows: res.rows,
+        sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
+        detectedColumns: res.detectedColumns,
+        warnings: res.warnings,
+      };
+    }
+    if (!fallbackResult || (fallbackResult.rows.length === 0 && res.rows.length > 0)) {
+      fallbackResult = res;
+    }
+  }
+
+  const finalResult = fallbackResult || {
+    rows: [],
+    detectedColumns: [],
+    warnings: ['Workbook Excel tidak memiliki sheet yang dapat dibaca.'],
+  };
 
   return {
-    rows: result.rows,
+    rows: finalResult.rows,
     sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
-    detectedColumns: result.detectedColumns,
-    warnings: result.warnings,
+    detectedColumns: finalResult.detectedColumns,
+    warnings: finalResult.warnings,
   };
 }
 
@@ -1133,9 +1341,7 @@ export function downloadImportTemplate(
         'Program',
         'Cabang',
         'Periode',
-        'Kecerdasan',
-        'Kepribadian',
-        'Kecermatan',
+        'Total Nilai',
         'Keterangan (MS/TMS)',
         'Catatan Pembina',
       ]
@@ -1188,8 +1394,6 @@ export function downloadImportTemplate(
           s.program,
           s.branchName || PRIMARY_BRANCH_LABEL,
           defaultPeriodLabel,
-          '',
-          '',
           '',
           '',
           '',

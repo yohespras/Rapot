@@ -406,6 +406,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'isActive', 'sessionTitle', 'activatedByUid', 'activatedByName',
           'activatedByRole', 'activatedAtIso', 'secretSalt', 'rotationMinutes',
+          'scheduleEnabled', 'openTime', 'closeTime', 'lateAfterTime',
+          'requireLocation', 'locationMode', 'locationLabel',
+          'targetLatitude', 'targetLongitude', 'maxRadiusMeters',
           'updatedBy', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -417,6 +420,16 @@ service cloud.firestore {
         data.activatedAtIso is string && data.activatedAtIso.size() <= 40 &&
         data.secretSalt is string && data.secretSalt.size() >= 6 && data.secretSalt.size() <= 64 &&
         data.rotationMinutes is number && data.rotationMinutes >= 1 && data.rotationMinutes <= 60 &&
+        (!('scheduleEnabled' in data) || data.scheduleEnabled is bool) &&
+        (!('openTime' in data) || (data.openTime is string && data.openTime.size() == 5 && data.openTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$'))) &&
+        (!('closeTime' in data) || (data.closeTime is string && data.closeTime.size() == 5 && data.closeTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$'))) &&
+        (!('lateAfterTime' in data) || (data.lateAfterTime is string && data.lateAfterTime.size() <= 5 && (data.lateAfterTime == '' || data.lateAfterTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))) &&
+        (!('requireLocation' in data) || data.requireLocation is bool) &&
+        (!('locationMode' in data) || data.locationMode in ['BRANCH_AUTO', 'FIXED_POINT']) &&
+        (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120)) &&
+        (!('targetLatitude' in data) || (data.targetLatitude is number && data.targetLatitude >= -90 && data.targetLatitude <= 90)) &&
+        (!('targetLongitude' in data) || (data.targetLongitude is number && data.targetLongitude >= -180 && data.targetLongitude <= 180)) &&
+        (!('maxRadiusMeters' in data) || (data.maxRadiusMeters is number && data.maxRadiusMeters >= 20 && data.maxRadiusMeters <= 5000)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
         data.updatedAt is timestamp;
     }
@@ -431,8 +444,11 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'sessionId', 'dateKey', 'studentId', 'studentName', 'nid',
           'program', 'studentUid', 'status', 'slotIndex', 'tokenUsed',
-          'checkedInAtIso', 'method', 'verifiedByName', 'authorizedUids',
-          'createdBy', 'createdAt', 'updatedAt'
+          'checkedInAtIso', 'method', 'verifiedByName',
+          'isLate', 'lateMinutes',
+          'latitude', 'longitude', 'gpsAccuracyMeters', 'distanceMeters',
+          'locationVerified', 'locationLabel',
+          'authorizedUids', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.sessionId) &&
@@ -448,6 +464,14 @@ service cloud.firestore {
         data.checkedInAtIso is string && data.checkedInAtIso.size() <= 40 &&
         data.method in ['QR_SCAN', 'MANUAL'] &&
         (!('verifiedByName' in data) || (data.verifiedByName is string && data.verifiedByName.size() <= 120)) &&
+        (!('isLate' in data) || data.isLate is bool) &&
+        (!('lateMinutes' in data) || (data.lateMinutes is number && data.lateMinutes >= 0 && data.lateMinutes <= 1440)) &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('gpsAccuracyMeters' in data) || (data.gpsAccuracyMeters is number && data.gpsAccuracyMeters >= 0 && data.gpsAccuracyMeters <= 100000)) &&
+        (!('distanceMeters' in data) || (data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 20000000)) &&
+        (!('locationVerified' in data) || data.locationVerified is bool) &&
+        (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120)) &&
         isValidStringArray(data.authorizedUids, 50) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         data.createdAt is timestamp &&

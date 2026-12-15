@@ -20,8 +20,10 @@ import type {
   AttendanceSession,
   AttendanceStatus,
   FinanceAccessLevel,
+  GenderType,
   PaymentMethod,
   PaymentStatus,
+  ProgramType,
   SiteConfigData,
   Student,
   StudentPayment,
@@ -33,6 +35,12 @@ import type {
   UserRole,
 } from '../src/types.ts';
 import { formatBirthPlaceDate } from '../src/lib/birthInfo.ts';
+import {
+  NOVEMBER_2026_PARTICIPANTS,
+  buildNovember2026AssessmentRecord,
+  buildNovember2026DefaultPii,
+  buildNovember2026StudentRecord,
+} from '../src/data/november2026Students.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -218,6 +226,10 @@ function ensureWorkspaceTablesInitialized(): void {
       activatedAtIso: '',
       secretSalt: randomBytes(12).toString('hex'),
       rotationMinutes: 5,
+      scheduleEnabled: false,
+      openTime: '06:30',
+      closeTime: '09:00',
+      lateAfterTime: '07:30',
       requireLocation: true,
       locationMode: 'BRANCH_AUTO',
       maxRadiusMeters: 150,
@@ -240,6 +252,31 @@ function ensureWorkspaceTablesInitialized(): void {
   }
   if (!existingColNames.has('branch_name')) {
     sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN branch_name TEXT');
+  }
+
+  const nov2026ImportedRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'november_2026_revisi_imported_v1'")
+    .get() as { value_json: string } | undefined;
+
+  if (!nov2026ImportedRow) {
+    const insertStuStmt = sqlite.prepare(
+      'INSERT OR IGNORE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
+    );
+    const insertAssStmt = sqlite.prepare(
+      'INSERT OR IGNORE INTO assessments (id, data_json) VALUES (?, ?)'
+    );
+    for (const row of NOVEMBER_2026_PARTICIPANTS) {
+      const stu = buildNovember2026StudentRecord(row, 'system-import');
+      const pii = buildNovember2026DefaultPii(row);
+      const ass = buildNovember2026AssessmentRecord(row, 'system-import');
+      insertStuStmt.run(stu.id, JSON.stringify(stu), JSON.stringify(pii));
+      insertAssStmt.run(ass.id, JSON.stringify(ass));
+    }
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
+      )
+      .run(JSON.stringify(true));
   }
 }
 
@@ -1889,6 +1926,228 @@ export function createApiApp(): Express {
   );
 
   app.put(
+    '/api/workspace/students/:id',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
+        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mengubah biodata siswa.' });
+        return;
+      }
+      const id = String(req.params.id || '').slice(0, 128);
+      const row = sqlite
+        .prepare('SELECT data_json, pii_json FROM students WHERE id = ?')
+        .get(id) as { data_json: string; pii_json: string } | undefined;
+      if (!row) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+      const existingStu = JSON.parse(row.data_json) as Student;
+      const existingPii = JSON.parse(row.pii_json) as StudentSensitivePii;
+      const body = req.body as Partial<{
+        name: string;
+        nis: string;
+        nid: string;
+        gender: GenderType;
+        program: ProgramType;
+        batch: string;
+        branchId: string;
+        branchName: string;
+        pii: Partial<StudentSensitivePii>;
+      }>;
+
+      const nextName = String(body.name ?? existingStu.name).trim().slice(0, 120);
+      if (!nextName) {
+        res.status(400).json({ error: 'Nama siswa tidak boleh kosong.' });
+        return;
+      }
+      const rawNid = String(body.nid ?? existingStu.nid ?? existingStu.nis ?? '')
+        .trim()
+        .replace(/[^a-zA-Z0-9-]/g, '')
+        .slice(0, 40);
+      if (!rawNid) {
+        res.status(400).json({ error: 'NID tidak valid.' });
+        return;
+      }
+
+      const allStuRows = sqlite
+        .prepare('SELECT id, data_json FROM students')
+        .all() as Array<{ id: string; data_json: string }>;
+      for (const r of allStuRows) {
+        if (r.id === id) continue;
+        const other = JSON.parse(r.data_json) as Student;
+        const otherNid = (other.nid || other.nis || '').toLowerCase();
+        if (otherNid && otherNid === rawNid.toLowerCase()) {
+          res.status(409).json({
+            error: `NID ${rawNid} sudah digunakan oleh ${other.name}.`,
+          });
+          return;
+        }
+      }
+
+      const nextNis = String(body.nis ?? existingStu.nis ?? rawNid)
+        .trim()
+        .slice(0, 40) || rawNid;
+      const nextGender: GenderType =
+        body.gender === 'PUTRI' || body.gender === 'PUTRA'
+          ? body.gender
+          : existingStu.gender;
+      const validPrograms = new Set<ProgramType>([
+        'TNI',
+        'POLRI',
+        'KEDINASAN',
+        'CPNS',
+        'PPPK',
+        'BUMN',
+        'TNI/POLRI',
+      ]);
+      const nextProgram: ProgramType =
+        body.program && validPrograms.has(body.program)
+          ? body.program
+          : existingStu.program;
+      const nextBatch =
+        String(body.batch ?? existingStu.batch).trim().slice(0, 40) ||
+        'Gelombang I 2026';
+      const nextBranchId =
+        String(body.branchId ?? existingStu.branchId ?? 'pusat')
+          .trim()
+          .slice(0, 80) || 'pusat';
+      const nextBranchName =
+        String(body.branchName ?? existingStu.branchName ?? 'Sekretariat Pusat')
+          .trim()
+          .slice(0, 120) || 'Sekretariat Pusat';
+
+      const nextStudent: Student = {
+        ...existingStu,
+        name: nextName,
+        nis: nextNis,
+        nid: rawNid,
+        gender: nextGender,
+        program: nextProgram,
+        batch: nextBatch,
+        branchId: nextBranchId,
+        branchName: nextBranchName,
+      };
+      const nextPii: StudentSensitivePii = {
+        parentName: String(
+          body.pii?.parentName ?? existingPii.parentName ?? 'Belum diisi'
+        )
+          .trim()
+          .slice(0, 120),
+        parentPhone: String(body.pii?.parentPhone ?? existingPii.parentPhone ?? '-')
+          .trim()
+          .slice(0, 40),
+        address: String(
+          body.pii?.address ?? existingPii.address ?? 'Belum diisi'
+        )
+          .trim()
+          .slice(0, 300),
+        targetAcademy: String(
+          body.pii?.targetAcademy ?? existingPii.targetAcademy ?? nextProgram
+        )
+          .trim()
+          .slice(0, 120),
+      };
+
+      sqlite
+        .prepare('UPDATE students SET data_json = ?, pii_json = ? WHERE id = ?')
+        .run(JSON.stringify(nextStudent), JSON.stringify(nextPii), id);
+
+      // Keep matching assessments and payments aligned with edited student biodata
+      const updatedAssessments: Assessment[] = [];
+      const assRows = sqlite
+        .prepare('SELECT id, data_json FROM assessments')
+        .all() as Array<{ id: string; data_json: string }>;
+      const updAssStmt = sqlite.prepare('UPDATE assessments SET data_json = ? WHERE id = ?');
+      for (const aRow of assRows) {
+        const ass = JSON.parse(aRow.data_json) as Assessment;
+        if (ass.studentId === id) {
+          const updatedAss: Assessment = {
+            ...ass,
+            studentName: nextName,
+            gender: nextGender,
+            branchId: nextBranchId,
+            branchName: nextBranchName,
+            updatedBy: actor.uid,
+          };
+          updAssStmt.run(JSON.stringify(updatedAss), aRow.id);
+          updatedAssessments.push(updatedAss);
+        }
+      }
+
+      const updatedPayments: StudentPayment[] = [];
+      const payRows = sqlite
+        .prepare('SELECT id, data_json FROM payments')
+        .all() as Array<{ id: string; data_json: string }>;
+      const updPayStmt = sqlite.prepare('UPDATE payments SET data_json = ? WHERE id = ?');
+      for (const pRow of payRows) {
+        const pay = JSON.parse(pRow.data_json) as StudentPayment;
+        if (pay.studentId === id) {
+          const updatedPay: StudentPayment = {
+            ...pay,
+            studentName: nextName,
+            nid: rawNid,
+            program: nextProgram,
+            updatedBy: actor.uid,
+          };
+          updPayStmt.run(JSON.stringify(updatedPay), pRow.id);
+          updatedPayments.push(updatedPay);
+        }
+      }
+
+      res.json({
+        student: nextStudent,
+        pii: nextPii,
+        updatedAssessments,
+        updatedPayments,
+      });
+    }
+  );
+
+  app.post(
+    '/api/workspace/import-november-2026',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
+        res.status(403).json({
+          error: 'Hanya Team IT atau Pengajar yang dapat mengimpor daftar peserta November 2026.',
+        });
+        return;
+      }
+
+      const insertStuStmt = sqlite.prepare(
+        'INSERT OR IGNORE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
+      );
+      const insertAssStmt = sqlite.prepare(
+        'INSERT OR IGNORE INTO assessments (id, data_json) VALUES (?, ?)'
+      );
+      let addedStudents = 0;
+      let addedAssessments = 0;
+      for (const row of NOVEMBER_2026_PARTICIPANTS) {
+        const stu = buildNovember2026StudentRecord(row, actor.uid);
+        const pii = buildNovember2026DefaultPii(row);
+        const ass = buildNovember2026AssessmentRecord(row, actor.uid);
+        const sRes = insertStuStmt.run(
+          stu.id,
+          JSON.stringify(stu),
+          JSON.stringify(pii)
+        );
+        const aRes = insertAssStmt.run(ass.id, JSON.stringify(ass));
+        if (Number(sRes.changes || 0) > 0) addedStudents += 1;
+        if (Number(aRes.changes || 0) > 0) addedAssessments += 1;
+      }
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
+        )
+        .run(JSON.stringify(true));
+
+      res.json({ ok: true, addedStudents, addedAssessments });
+    }
+  );
+
+  app.put(
     '/api/workspace/payments/:id',
     requireAuth,
     (req: AuthedRequest, res: Response) => {
@@ -2163,7 +2422,21 @@ export function createApiApp(): Express {
         });
         return;
       }
-      const payload = req.body as AttendanceSession;
+      const raw = req.body as AttendanceSession;
+      const rotNum = Number(raw.rotationMinutes);
+      const rotationMinutes = Number.isFinite(rotNum)
+        ? Math.max(1, Math.min(60, Math.round(rotNum)))
+        : 5;
+      const isValidTime = (v: unknown) =>
+        typeof v === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(v.trim());
+      const payload: AttendanceSession = {
+        ...raw,
+        rotationMinutes,
+        scheduleEnabled: Boolean(raw.scheduleEnabled),
+        openTime: isValidTime(raw.openTime) ? raw.openTime!.trim() : '06:30',
+        closeTime: isValidTime(raw.closeTime) ? raw.closeTime!.trim() : '09:00',
+        lateAfterTime: isValidTime(raw.lateAfterTime) ? raw.lateAfterTime!.trim() : '',
+      };
       sqlite
         .prepare('INSERT OR REPLACE INTO attendance_session (id, data_json) VALUES (?, ?)')
         .run('main', JSON.stringify(payload));
@@ -2188,6 +2461,50 @@ export function createApiApp(): Express {
         });
         return;
       }
+
+      const parseMin = (v?: string): number | null => {
+        if (typeof v !== 'string' || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(v.trim())) {
+          return null;
+        }
+        const [hh, mm] = v.trim().split(':').map(Number);
+        return hh * 60 + mm;
+      };
+      let computedIsLate: boolean | undefined;
+      let computedLateMinutes: number | undefined;
+      if (session.scheduleEnabled) {
+        const openTimeStr = session.openTime || '06:30';
+        const closeTimeStr = session.closeTime || '09:00';
+        const openMin = parseMin(openTimeStr);
+        const closeMin = parseMin(closeTimeStr);
+        if (openMin !== null && closeMin !== null && closeMin > openMin) {
+          const now = new Date();
+          const nowMinutes = now.getHours() * 60 + now.getMinutes();
+          const nowSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+          if (nowSec < openMin * 60) {
+            res.status(403).json({
+              error: `Waktu absensi belum dibuka. Jadwal absen dibuka pukul ${openTimeStr} – ${closeTimeStr}.`,
+            });
+            return;
+          }
+          if (nowSec >= closeMin * 60) {
+            res.status(403).json({
+              error: `Waktu absensi hari ini sudah ditutup pada pukul ${closeTimeStr}.`,
+            });
+            return;
+          }
+          const lateMin = parseMin(session.lateAfterTime);
+          if (lateMin !== null && lateMin >= openMin && lateMin < closeMin) {
+            if (nowMinutes > lateMin) {
+              computedIsLate = true;
+              computedLateMinutes = Math.max(1, nowMinutes - lateMin);
+            } else {
+              computedIsLate = false;
+              computedLateMinutes = 0;
+            }
+          }
+        }
+      }
+
       const record = req.body as AttendanceRecord;
       if (
         actor.role === 'murid' &&
@@ -2200,10 +2517,10 @@ export function createApiApp(): Express {
       }
 
       const siteCfgRow = sqlite
-        .prepare('SELECT data_json FROM site_config WHERE id = ?')
-        .get('public') as { data_json: string } | undefined;
+        .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
+        .get() as { value_json: string } | undefined;
       const siteCfg = siteCfgRow
-        ? (JSON.parse(siteCfgRow.data_json) as SiteConfigData)
+        ? (JSON.parse(siteCfgRow.value_json) as SiteConfigData)
         : undefined;
       const stuRow = sqlite
         .prepare('SELECT data_json FROM students WHERE id = ?')
@@ -2305,6 +2622,12 @@ export function createApiApp(): Express {
         studentUid: actor.uid,
         status: 'HADIR',
         method: 'QR_SCAN',
+        ...(computedIsLate !== undefined
+          ? {
+              isLate: computedIsLate,
+              lateMinutes: computedLateMinutes ?? 0,
+            }
+          : {}),
         ...(hasCoords &&
         record.latitude !== undefined &&
         record.longitude !== undefined
@@ -2401,6 +2724,11 @@ export function createApiApp(): Express {
         .run('main', JSON.stringify(nextSession));
       sqlite
         .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('launch_zeroed_2026_v1', ?)")
+        .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
+        )
         .run(JSON.stringify(true));
 
       res.json({ ok: true, session: nextSession });

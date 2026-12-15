@@ -401,6 +401,10 @@ export interface AttendanceSession {
   activatedAtIso: string;
   secretSalt: string;
   rotationMinutes: number;
+  scheduleEnabled?: boolean;
+  openTime?: string;
+  closeTime?: string;
+  lateAfterTime?: string;
   requireLocation?: boolean;
   locationMode?: AttendanceLocationMode;
   locationLabel?: string;
@@ -426,6 +430,8 @@ export interface AttendanceRecord {
   checkedInAtIso: string;
   method: 'QR_SCAN' | 'MANUAL';
   verifiedByName?: string;
+  isLate?: boolean;
+  lateMinutes?: number;
   latitude?: number;
   longitude?: number;
   gpsAccuracyMeters?: number;

@@ -189,9 +189,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [formSitUp, setFormSitUp] = useState(96);
   const [formShuttle, setFormShuttle] = useState(64);
   // Psikotes TNI & POLRI fields
-  const [formPsiKecerdasan, setFormPsiKecerdasan] = useState(78);
-  const [formPsiKepribadian, setFormPsiKepribadian] = useState(80);
-  const [formPsiKecermatan, setFormPsiKecermatan] = useState(76);
+  const [formPsiTotal, setFormPsiTotal] = useState(78);
+  const [showPsiComponents, setShowPsiComponents] = useState(false);
+  const [formPsiKecerdasan, setFormPsiKecerdasan] = useState(0);
+  const [formPsiKepribadian, setFormPsiKepribadian] = useState(0);
+  const [formPsiKecermatan, setFormPsiKecermatan] = useState(0);
   // Kedinasan / CPNS / PPPK / BUMN fields
   const [formSkdTotal, setFormSkdTotal] = useState(464);
   const [formKebugaran, setFormKebugaran] = useState(84);
@@ -327,9 +329,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPushUp(row.pushUp ?? 95);
     setFormSitUp(row.sitUp ?? 90);
     setFormShuttle(row.shuttleRun ?? 60);
-    setFormPsiKecerdasan(row.psikotesKecerdasan ?? 75);
-    setFormPsiKepribadian(row.psikotesKepribadian ?? 75);
-    setFormPsiKecermatan(row.psikotesKecermatan ?? 75);
+    const hasPsiComps =
+      row.psikotesKecerdasan !== undefined ||
+      row.psikotesKepribadian !== undefined ||
+      row.psikotesKecermatan !== undefined;
+    setShowPsiComponents(hasPsiComps);
+    setFormPsiTotal(row.totalNilai ?? 0);
+    setFormPsiKecerdasan(row.psikotesKecerdasan ?? 0);
+    setFormPsiKepribadian(row.psikotesKepribadian ?? 0);
+    setFormPsiKecermatan(row.psikotesKecermatan ?? 0);
     const existingSkdTotal =
       row.skdTotal ?? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0);
     setFormSkdTotal(existingSkdTotal > 0 ? existingSkdTotal : 438);
@@ -372,9 +380,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPushUp(100);
     setFormSitUp(96);
     setFormShuttle(68);
-    setFormPsiKecerdasan(78);
-    setFormPsiKepribadian(80);
-    setFormPsiKecermatan(76);
+    setShowPsiComponents(false);
+    setFormPsiTotal(78);
+    setFormPsiKecerdasan(0);
+    setFormPsiKepribadian(0);
+    setFormPsiKecermatan(0);
     setFormSkdTotal(464);
     setFormKesehatan('');
     setKesehatanCustomMode(false);
@@ -395,7 +405,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           ? 'Evaluasi Samaptaan Kebugaran Kedinasan: daya tahan dan kebugaran terpantau baik.'
           : 'Evaluasi Kesamaptaan Jasmani: daya tahan dan kekuatan fisik terukur dengan baik.'
         : isPsikotesMode
-        ? 'Evaluasi Psikotes TNI & POLRI: kecerdasan, kepribadian, dan kecermatan terjaga baik.'
+        ? 'Evaluasi Psikotes TNI & POLRI: capaian total nilai psikotes terjaga baik.'
         : `Evaluasi ${modeLabel}: memenuhi target kompetensi dan siap seleksi tahap berikutnya.`
     );
     setShowImportPanel(false);
@@ -421,18 +431,29 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         `Nilai demo otomatis Kesamaptaan: Lari ${lari}, Push Up ${push}, Shuttle Run ${shuttle}. Pertahankan ritme latihan!`
       );
     } else if (isPsikotesMode) {
-      const kecerdasan = randInt(64, 92);
-      const kepribadian = randInt(65, 90);
-      const kecermatan = randInt(60, 94);
-      const avg = Number(((kecerdasan + kepribadian + kecermatan) / 3).toFixed(2));
-      setFormPsiKecerdasan(kecerdasan);
-      setFormPsiKepribadian(kepribadian);
-      setFormPsiKecermatan(kecermatan);
-      setPsikotesCustomMode(false);
-      setFormPsikotes(avg >= 61 ? 'MS' : 'TMS');
-      setFormNotes(
-        `Nilai demo Psikotes TNI & POLRI: Kecerdasan ${kecerdasan}, Kepribadian ${kepribadian}, Kecermatan ${kecermatan} (Rata-rata ${avg}).`
-      );
+      if (showPsiComponents) {
+        const kecerdasan = randInt(64, 92);
+        const kepribadian = randInt(65, 90);
+        const kecermatan = randInt(60, 94);
+        const avg = Number(((kecerdasan + kepribadian + kecermatan) / 3).toFixed(2));
+        setFormPsiKecerdasan(kecerdasan);
+        setFormPsiKepribadian(kepribadian);
+        setFormPsiKecermatan(kecermatan);
+        setFormPsiTotal(avg);
+        setPsikotesCustomMode(false);
+        setFormPsikotes(avg >= 61 ? 'MS' : 'TMS');
+        setFormNotes(
+          `Nilai demo Psikotes TNI & POLRI: Kecerdasan ${kecerdasan}, Kepribadian ${kepribadian}, Kecermatan ${kecermatan} (Total ${avg}).`
+        );
+      } else {
+        const total = Number((randInt(400, 880) / 10).toFixed(1));
+        setFormPsiTotal(total);
+        setPsikotesCustomMode(false);
+        setFormPsikotes(total >= 61 ? 'MS' : 'TMS');
+        setFormNotes(
+          `Nilai demo Psikotes TNI & POLRI: Total Nilai ${total}.`
+        );
+      }
     } else {
       const skdTotal = randInt(395, 515);
       const latestKes = studentKesamaptaanList[0];
@@ -499,13 +520,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           published: true,
         });
       } else if (isPsikotesMode) {
-        const avgPsi = Number(
-          ((formPsiKecerdasan + formPsiKepribadian + formPsiKecermatan) / 3).toFixed(2)
-        );
+        const totalPsi = Number((Number(formPsiTotal) || 0).toFixed(2));
         const psiKet =
-          formPsikotes.trim().slice(0, 20) || (avgPsi >= 61 ? 'MS' : 'TMS');
+          formPsikotes.trim().slice(0, 20) || (totalPsi >= 61 ? 'MS' : 'TMS');
         const psiStatus: GraduationStatus =
-          psiKet.toUpperCase() === 'TMS'
+          psiKet.toUpperCase() === 'TMS' || psiKet.toUpperCase() === 'TL'
             ? 'TL'
             : psiKet.toUpperCase() === 'PROSES'
             ? 'PROSES'
@@ -522,12 +541,16 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           periodLabel: formPeriodLabel,
           category: 'PSIKOTES',
           ranking: editing?.ranking || 1,
-          psikotesKecerdasan: formPsiKecerdasan,
-          psikotesKepribadian: formPsiKepribadian,
-          psikotesKecermatan: formPsiKecermatan,
+          ...(showPsiComponents
+            ? {
+                psikotesKecerdasan: formPsiKecerdasan,
+                psikotesKepribadian: formPsiKepribadian,
+                psikotesKecermatan: formPsiKecermatan,
+              }
+            : {}),
           psikotes: psiKet,
-          finalScore: avgPsi,
-          totalNilai: avgPsi,
+          finalScore: totalPsi,
+          totalNilai: totalPsi,
           statusKelulusan: psiStatus,
           teacherNotes: formNotes,
           published: true,
@@ -594,13 +617,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                 ? 'Nilai Samaptaan Jasmani (Lari, Pull Up, Push Up, Sit Up, Shuttle Run) khusus peserta Kedinasan, CPNS, PPPK & BUMN (terpisah dari TNI & POLRI). Nilai total otomatis masuk ke kolom Kebugaran & Template Excel di Input Kedinasan, CPNS, PPPK & BUMN.'
                 : 'Menu terpadu TNI & POLRI: kelola Tes Kesamaptaan Jasmani (Baterai A & B) dan Tes Psikotes TNI & POLRI langsung dari satu halaman.'
               : isPsikotesMode
-              ? 'Penilaian Tes Psikotes khusus peserta TNI & POLRI meliputi Kecerdasan, Kepribadian, dan Kecermatan (skala 0–100) serta keterangan MS/TMS. Nilai otomatis tampil di Rapot Digital, PDF A4, dan Rekapan Master.'
+              ? 'Penilaian Tes Psikotes khusus peserta TNI & POLRI dengan pengisian langsung Total Nilai Psikotes (skala 0–100) serta keterangan MS/TMS. Nilai otomatis tampil di Rapot Digital, PDF A4, dan Rekapan Master.'
               : `Struktur penilaian ${modeLabel} meliputi Total SKD (gabungan TWK, TIU, TKP), Kebugaran (otomatis dari Samaptaan Kebugaran), dan Wawancara. Rincian hanya terlihat oleh Admin & Pelatih.`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {effectiveMode === 'KEDINASAN' && (
+          {(effectiveMode === 'KEDINASAN' || isPsikotesMode) && (
             <button
               type="button"
               onClick={() => setShowRefImage(!showRefImage)}
@@ -608,7 +631,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             >
               <FileImage className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
               <span>
-                {showRefImage
+                {isPsikotesMode
+                  ? showRefImage
+                    ? 'Tutup Arsip Psikotes'
+                    : 'Arsip Try Out TNI/POLRI'
+                  : showRefImage
                   ? 'Tutup Arsip Kedinasan'
                   : 'Arsip Seleksi Kedinasan'}
               </span>
@@ -657,6 +684,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               setEditing(null);
               setShowAddForm(false);
               setShowImportPanel(false);
+              setShowRefImage(false);
               setTniPolriSubMode('KESAMAPTAAN');
             }}
             className={`flex-1 min-w-[200px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
@@ -673,6 +701,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               setEditing(null);
               setShowAddForm(false);
               setShowImportPanel(false);
+              setShowRefImage(false);
               setTniPolriSubMode('PSIKOTES');
             }}
             className={`flex-1 min-w-[200px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
@@ -692,7 +721,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         </div>
       )}
 
-      {/* Reference Image Viewer (Kedinasan) */}
+      {/* Reference Image Viewer (Kedinasan & Psikotes TNI/POLRI) */}
       {showRefImage && effectiveMode === 'KEDINASAN' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3">
@@ -704,6 +733,20 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             alt="Hasil Seleksi Kompetensi Lanjutan Kedinasan Tahun Anggaran 2026"
             referrerPolicy="no-referrer"
             className="w-full max-h-[420px] object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+          />
+        </div>
+      )}
+
+      {showRefImage && isPsikotesMode && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3">
+            Lampiran Referensi: Hasil Try Out Bulan November — Tabel TNI/POLRI (Kolom TOTAL yang Dimasukkan ke Psikotes)
+          </p>
+          <img
+            src="/assets/aistudio/IMG-20261215-WA0007_0150daf5.jpg"
+            alt="Hasil Try Out Bulan November Tabel TNI POLRI"
+            referrerPolicy="no-referrer"
+            className="w-full max-h-[460px] object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />
         </div>
       )}
@@ -880,7 +923,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     ? 'Formulir Samaptaan Kebugaran Jasmani khusus Kedinasan, CPNS, PPPK & BUMN (otomatis terhubung ke kolom Kebugaran)'
                     : 'Formulir khusus Tes Kesamaptaan Jasmani (TNI & POLRI)'
                   : isPsikotesMode
-                  ? 'Formulir khusus Tes Psikotes TNI & POLRI (Kecerdasan, Kepribadian, Kecermatan & Keterangan)'
+                  ? 'Formulir khusus Tes Psikotes TNI & POLRI (Input langsung Total Nilai Psikotes & Keterangan)'
                   : `Formulir khusus Seleksi ${modeLabel} (SKD, Kebugaran Kesamaptaan & Wawancara)`}
               </p>
             </div>
@@ -1069,63 +1112,58 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     Tes Psikotes Khusus TNI &amp; POLRI
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Masukkan skor komponen Kecerdasan, Kepribadian, dan Kecermatan (0–100). Rata-rata otomatis masuk ke Rapot &amp; Grafik Psikotes.
+                    Masukkan Total Nilai Psikotes langsung (0–100, mis. 29,6 / 45,6 / 67,6) dan keterangan MS/TMS. Nilai otomatis masuk ke Rapot &amp; Grafik.
                   </p>
                 </div>
-                <div className="text-right">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                    Estimasi Nilai Akhir Psikotes
-                  </span>
-                  <span className="text-lg font-bold font-mono tabular-nums text-[#0F4C81] dark:text-sky-300">
-                    {(
-                      (formPsiKecerdasan + formPsiKepribadian + formPsiKecermatan) /
-                      3
-                    ).toFixed(2)}
-                  </span>
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showPsiComponents;
+                      setShowPsiComponents(next);
+                      if (
+                        next &&
+                        formPsiKecerdasan === 0 &&
+                        formPsiKepribadian === 0 &&
+                        formPsiKecermatan === 0
+                      ) {
+                        const base = Number(formPsiTotal) || 75;
+                        setFormPsiKecerdasan(base);
+                        setFormPsiKepribadian(base);
+                        setFormPsiKecermatan(base);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-100/70 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
+                  >
+                    {showPsiComponents
+                      ? 'Sembunyikan Rincian Komponen'
+                      : 'Rincian Komponen (Opsional)'}
+                  </button>
+                  <div className="text-right">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                      Total Nilai Psikotes
+                    </span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-[#0F4C81] dark:text-sky-300">
+                      {(Number(formPsiTotal) || 0).toFixed(2).replace(/\.?0+$/, '')}
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Kecerdasan (0–100)
+                    Total Nilai Psikotes (0–100)
                   </label>
                   <input
                     type="number"
                     step="0.01"
                     min={0}
                     max={100}
-                    value={formPsiKecerdasan}
-                    onChange={(e) => setFormPsiKecerdasan(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Kepribadian (0–100)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    max={100}
-                    value={formPsiKepribadian}
-                    onChange={(e) => setFormPsiKepribadian(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Kecermatan (0–100)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    max={100}
-                    value={formPsiKecermatan}
-                    onChange={(e) => setFormPsiKecermatan(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    value={formPsiTotal}
+                    onChange={(e) => setFormPsiTotal(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono font-semibold bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-[#0F4C81] dark:text-sky-300 rounded-lg"
+                    required
                   />
                 </div>
                 <div>
@@ -1164,6 +1202,77 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                   )}
                 </div>
               </div>
+
+              {showPsiComponents && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Kecerdasan (Opsional, 0–100)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formPsiKecerdasan}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setFormPsiKecerdasan(v);
+                        setFormPsiTotal(
+                          Number(
+                            ((v + formPsiKepribadian + formPsiKecermatan) / 3).toFixed(2)
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Kepribadian (Opsional, 0–100)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formPsiKepribadian}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setFormPsiKepribadian(v);
+                        setFormPsiTotal(
+                          Number(
+                            ((formPsiKecerdasan + v + formPsiKecermatan) / 3).toFixed(2)
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Kecermatan (Opsional, 0–100)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formPsiKecermatan}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setFormPsiKecermatan(v);
+                        setFormPsiTotal(
+                          Number(
+                            ((formPsiKecerdasan + formPsiKepribadian + v) / 3).toFixed(2)
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
@@ -1433,6 +1542,14 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           .map((g) => {
             const genderRows = filtered.filter((item) => item.gender === g);
             const isPutra = g === 'PUTRA';
+            const hasPsiComponentCols =
+              isPsikotesMode &&
+              genderRows.some(
+                (r) =>
+                  r.psikotesKecerdasan !== undefined ||
+                  r.psikotesKepribadian !== undefined ||
+                  r.psikotesKecermatan !== undefined
+              );
             return (
               <div
                 key={g}
@@ -1478,11 +1595,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                             <th className="py-3 px-3 text-right">Baterai B</th>
                           </>
                         ) : isPsikotesMode ? (
-                          <>
-                            <th className="py-3 px-3 text-right">Kecerdasan</th>
-                            <th className="py-3 px-3 text-right">Kepribadian</th>
-                            <th className="py-3 px-3 text-right">Kecermatan</th>
-                          </>
+                          hasPsiComponentCols ? (
+                            <>
+                              <th className="py-3 px-3 text-right">Kecerdasan</th>
+                              <th className="py-3 px-3 text-right">Kepribadian</th>
+                              <th className="py-3 px-3 text-right">Kecermatan</th>
+                            </>
+                          ) : null
                         ) : (
                           <>
                             <th className="py-3 px-3 text-right">Total SKD</th>
@@ -1493,7 +1612,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                           </>
                         )}
                         <th className="py-3 px-3 text-right">
-                          {isKesamaptaanMode ? 'Total Nilai' : 'Nilai Akhir'}
+                          {isKesamaptaanMode || isPsikotesMode
+                            ? 'Total Nilai'
+                            : 'Nilai Akhir'}
                         </th>
                         {!isKesamaptaanMode && (
                           <th className="py-3 px-3 text-center">
@@ -1558,17 +1679,19 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                 </td>
                               </>
                             ) : isPsikotesMode ? (
-                              <>
-                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                  {item.psikotesKecerdasan ?? '-'}
-                                </td>
-                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                  {item.psikotesKepribadian ?? '-'}
-                                </td>
-                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                  {item.psikotesKecermatan ?? '-'}
-                                </td>
-                              </>
+                              hasPsiComponentCols ? (
+                                <>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                    {item.psikotesKecerdasan ?? '-'}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                    {item.psikotesKepribadian ?? '-'}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                    {item.psikotesKecermatan ?? '-'}
+                                  </td>
+                                </>
+                              ) : null
                             ) : (
                               <>
                                 <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
@@ -1649,7 +1772,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         <tr>
                           <td
                             colSpan={
-                              isKesamaptaanMode ? 8 : isPsikotesMode ? 10 : 12
+                              isKesamaptaanMode
+                                ? 8
+                                : isPsikotesMode
+                                ? hasPsiComponentCols
+                                  ? 10
+                                  : 7
+                                : 12
                             }
                             className="py-10 text-center text-sm text-slate-500 dark:text-slate-400"
                           >

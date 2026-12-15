@@ -456,9 +456,13 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
                 const detailText = isKes
                   ? `Bat. A ${item.bateraiA ?? '-'} · Bat. B ${item.bateraiB ?? '-'}`
                   : isPsi
-                  ? `Kec ${item.psikotesKecerdasan ?? '-'} · Kep ${
-                      item.psikotesKepribadian ?? '-'
-                    } · Kecm ${item.psikotesKecermatan ?? '-'}`
+                  ? item.psikotesKecerdasan !== undefined ||
+                    item.psikotesKepribadian !== undefined ||
+                    item.psikotesKecermatan !== undefined
+                    ? `Kec ${item.psikotesKecerdasan ?? '-'} · Kep ${
+                        item.psikotesKepribadian ?? '-'
+                      } · Kecm ${item.psikotesKecermatan ?? '-'}`
+                    : 'Total Psikotes'
                   : `SKD ${item.skdTotal ?? '-'} · Keb ${
                       item.kebugaran?.toFixed(2) ?? '-'
                     }`;

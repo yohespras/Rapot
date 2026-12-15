@@ -1,10 +1,30 @@
 import { sha256Hex } from './crypto';
-import { AttendanceSession, SiteConfigData, Student } from '../types';
+import {
+  AttendanceRecord,
+  AttendanceSession,
+  SiteConfigData,
+  Student,
+} from '../types';
 import { PRIMARY_BRANCH_ID, resolveStudentBranch } from './branches';
 
 export const ATTENDANCE_ROTATION_MINUTES = 5;
 export const ATTENDANCE_ROTATION_MS = ATTENDANCE_ROTATION_MINUTES * 60 * 1000;
 export const DEFAULT_ATTENDANCE_RADIUS_METERS = 150;
+export const DEFAULT_ATTENDANCE_OPEN_TIME = '06:30';
+export const DEFAULT_ATTENDANCE_LATE_AFTER_TIME = '07:30';
+export const DEFAULT_ATTENDANCE_CLOSE_TIME = '09:00';
+
+export const ALLOWED_ROTATION_MINUTES = [1, 2, 3, 5, 10, 15, 30, 60] as const;
+
+export function normalizeRotationMinutes(value?: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return ATTENDANCE_ROTATION_MINUTES;
+  return Math.max(1, Math.min(60, Math.round(num)));
+}
+
+export function getAttendanceRotationMs(rotationMinutes?: number): number {
+  return normalizeRotationMinutes(rotationMinutes) * 60 * 1000;
+}
 
 export function generateAttendanceSalt(): string {
   const bytes = new Uint8Array(12);
@@ -14,13 +34,21 @@ export function generateAttendanceSalt(): string {
     .join('');
 }
 
-export function getCurrentSlotIndex(nowMs = Date.now()): number {
-  return Math.floor(nowMs / ATTENDANCE_ROTATION_MS);
+export function getCurrentSlotIndex(
+  nowMs = Date.now(),
+  rotationMinutes = ATTENDANCE_ROTATION_MINUTES
+): number {
+  const rotationMs = getAttendanceRotationMs(rotationMinutes);
+  return Math.floor(nowMs / rotationMs);
 }
 
-export function getSlotRemainingMs(nowMs = Date.now()): number {
-  const slot = getCurrentSlotIndex(nowMs);
-  const nextSlotStartMs = (slot + 1) * ATTENDANCE_ROTATION_MS;
+export function getSlotRemainingMs(
+  nowMs = Date.now(),
+  rotationMinutes = ATTENDANCE_ROTATION_MINUTES
+): number {
+  const rotationMs = getAttendanceRotationMs(rotationMinutes);
+  const slot = getCurrentSlotIndex(nowMs, rotationMinutes);
+  const nextSlotStartMs = (slot + 1) * rotationMs;
   return Math.max(0, nextSlotStartMs - nowMs);
 }
 
@@ -31,9 +59,27 @@ export function formatCountdownMmSs(remainingMs: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export function formatSlotWindow(slotIndex: number): string {
-  const start = new Date(slotIndex * ATTENDANCE_ROTATION_MS);
-  const end = new Date((slotIndex + 1) * ATTENDANCE_ROTATION_MS);
+export function formatCountdownHhMmSs(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(
+      2,
+      '0'
+    )}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatSlotWindow(
+  slotIndex: number,
+  rotationMinutes = ATTENDANCE_ROTATION_MINUTES
+): string {
+  const rotationMs = getAttendanceRotationMs(rotationMinutes);
+  const start = new Date(slotIndex * rotationMs);
+  const end = new Date((slotIndex + 1) * rotationMs);
   const fmt = (d: Date) =>
     d.toLocaleTimeString('id-ID', {
       hour: '2-digit',
@@ -47,6 +93,236 @@ export function getTodayDateKey(now = new Date()): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function isValidClockTime(value?: string): boolean {
+  if (typeof value !== 'string') return false;
+  return /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.trim());
+}
+
+export function parseClockTimeToMinutes(value?: string): number | null {
+  if (!isValidClockTime(value)) return null;
+  const [hh, mm] = value!.trim().split(':').map(Number);
+  return hh * 60 + mm;
+}
+
+export function validateAttendanceScheduleInputs(params: {
+  scheduleEnabled: boolean;
+  openTime: string;
+  lateAfterTime?: string;
+  closeTime: string;
+}): string | null {
+  if (!params.scheduleEnabled) return null;
+  const openMin = parseClockTimeToMinutes(params.openTime);
+  const closeMin = parseClockTimeToMinutes(params.closeTime);
+  if (openMin === null || closeMin === null) {
+    return 'Jam buka dan jam tutup absensi harus diisi dalam format JJ:MM yang valid.';
+  }
+  if (closeMin <= openMin) {
+    return 'Jam tutup absensi harus lebih akhir daripada jam buka absensi.';
+  }
+  const trimmedLate = (params.lateAfterTime || '').trim();
+  if (trimmedLate) {
+    const lateMin = parseClockTimeToMinutes(trimmedLate);
+    if (lateMin === null) {
+      return 'Batas tepat waktu harus berupa jam JJ:MM yang valid atau dikosongkan.';
+    }
+    if (lateMin < openMin || lateMin > closeMin) {
+      return 'Batas tepat waktu harus berada di antara jam buka dan jam tutup absensi.';
+    }
+  }
+  return null;
+}
+
+export type AttendanceScheduleStatus =
+  | 'NO_SCHEDULE'
+  | 'BEFORE_OPEN'
+  | 'OPEN'
+  | 'LATE_WINDOW'
+  | 'CLOSED';
+
+export interface AttendanceScheduleEvaluation {
+  scheduleEnabled: boolean;
+  openTime: string;
+  closeTime: string;
+  lateAfterTime: string;
+  status: AttendanceScheduleStatus;
+  canCheckIn: boolean;
+  isLateNow: boolean;
+  lateMinutes: number;
+  msUntilOpen: number;
+  msUntilClose: number;
+  reason?: string;
+}
+
+export function evaluateAttendanceSchedule(
+  session: AttendanceSession | null | undefined,
+  nowMs = Date.now()
+): AttendanceScheduleEvaluation {
+  const scheduleEnabled = Boolean(session?.scheduleEnabled);
+  const openTime = isValidClockTime(session?.openTime)
+    ? session!.openTime!.trim()
+    : DEFAULT_ATTENDANCE_OPEN_TIME;
+  const closeTime = isValidClockTime(session?.closeTime)
+    ? session!.closeTime!.trim()
+    : DEFAULT_ATTENDANCE_CLOSE_TIME;
+  const lateAfterTime = isValidClockTime(session?.lateAfterTime)
+    ? session!.lateAfterTime!.trim()
+    : '';
+
+  if (!scheduleEnabled) {
+    return {
+      scheduleEnabled: false,
+      openTime,
+      closeTime,
+      lateAfterTime,
+      status: 'NO_SCHEDULE',
+      canCheckIn: true,
+      isLateNow: false,
+      lateMinutes: 0,
+      msUntilOpen: 0,
+      msUntilClose: 0,
+    };
+  }
+
+  const openMin = parseClockTimeToMinutes(openTime)!;
+  const closeMin = parseClockTimeToMinutes(closeTime)!;
+  if (closeMin <= openMin) {
+    return {
+      scheduleEnabled: true,
+      openTime,
+      closeTime,
+      lateAfterTime,
+      status: 'OPEN',
+      canCheckIn: true,
+      isLateNow: false,
+      lateMinutes: 0,
+      msUntilOpen: 0,
+      msUntilClose: 0,
+    };
+  }
+
+  const now = new Date(nowMs);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const nowSecOfDay =
+    now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  const openSec = openMin * 60;
+  const closeSec = closeMin * 60;
+
+  if (nowSecOfDay < openSec) {
+    return {
+      scheduleEnabled: true,
+      openTime,
+      closeTime,
+      lateAfterTime,
+      status: 'BEFORE_OPEN',
+      canCheckIn: false,
+      isLateNow: false,
+      lateMinutes: 0,
+      msUntilOpen: Math.max(0, (openSec - nowSecOfDay) * 1000),
+      msUntilClose: Math.max(0, (closeSec - nowSecOfDay) * 1000),
+      reason: `Waktu absensi belum dibuka. Jadwal absen dibuka pukul ${openTime} – ${closeTime}.`,
+    };
+  }
+
+  if (nowSecOfDay >= closeSec) {
+    return {
+      scheduleEnabled: true,
+      openTime,
+      closeTime,
+      lateAfterTime,
+      status: 'CLOSED',
+      canCheckIn: false,
+      isLateNow: false,
+      lateMinutes: 0,
+      msUntilOpen: 0,
+      msUntilClose: 0,
+      reason: `Waktu absensi hari ini sudah ditutup pada pukul ${closeTime}. Hubungi Admin atau Pengajar untuk pencatatan manual.`,
+    };
+  }
+
+  const lateMin = parseClockTimeToMinutes(lateAfterTime);
+  const msUntilClose = Math.max(0, (closeSec - nowSecOfDay) * 1000);
+  if (lateMin !== null && lateMin >= openMin && lateMin < closeMin && nowMinutes > lateMin) {
+    const lateMinutes = Math.max(1, nowMinutes - lateMin);
+    return {
+      scheduleEnabled: true,
+      openTime,
+      closeTime,
+      lateAfterTime,
+      status: 'LATE_WINDOW',
+      canCheckIn: true,
+      isLateNow: true,
+      lateMinutes,
+      msUntilOpen: 0,
+      msUntilClose,
+    };
+  }
+
+  return {
+    scheduleEnabled: true,
+    openTime,
+    closeTime,
+    lateAfterTime,
+    status: 'OPEN',
+    canCheckIn: true,
+    isLateNow: false,
+    lateMinutes: 0,
+    msUntilOpen: 0,
+    msUntilClose,
+  };
+}
+
+export function evaluateRecordPunctuality(
+  record: AttendanceRecord,
+  session?: AttendanceSession | null
+): { isLate: boolean; lateMinutes: number; label: string } | null {
+  if (record.status !== 'HADIR') return null;
+
+  if (typeof record.isLate === 'boolean') {
+    const mins =
+      typeof record.lateMinutes === 'number' && Number.isFinite(record.lateMinutes)
+        ? Math.max(0, Math.round(record.lateMinutes))
+        : 0;
+    return record.isLate
+      ? {
+          isLate: true,
+          lateMinutes: Math.max(1, mins),
+          label: `Terlambat ${Math.max(1, mins)} mnt`,
+        }
+      : {
+          isLate: false,
+          lateMinutes: 0,
+          label: 'Tepat Waktu',
+        };
+  }
+
+  if (
+    record.method === 'QR_SCAN' &&
+    session?.scheduleEnabled &&
+    isValidClockTime(session.lateAfterTime)
+  ) {
+    const lateMin = parseClockTimeToMinutes(session.lateAfterTime);
+    const dt = new Date(record.checkedInAtIso);
+    if (lateMin !== null && !Number.isNaN(dt.getTime())) {
+      const checkMin = dt.getHours() * 60 + dt.getMinutes();
+      if (checkMin > lateMin) {
+        const diff = checkMin - lateMin;
+        return {
+          isLate: true,
+          lateMinutes: diff,
+          label: `Terlambat ${diff} mnt`,
+        };
+      }
+      return {
+        isLate: false,
+        lateMinutes: 0,
+        label: 'Tepat Waktu',
+      };
+    }
+  }
+
+  return null;
 }
 
 export async function generateAttendanceQrPayload(
@@ -76,6 +352,16 @@ export async function verifyAttendanceQrPayload(
     };
   }
 
+  const scheduleCheck = evaluateAttendanceSchedule(session, nowMs);
+  if (!scheduleCheck.canCheckIn) {
+    return {
+      valid: false,
+      reason:
+        scheduleCheck.reason ||
+        'Di luar jam operasional absensi yang telah ditentukan.',
+    };
+  }
+
   const trimmed = rawText.trim();
   const parts = trimmed.split('|');
   if (parts.length !== 4 || parts[0] !== 'BC-ABSEN') {
@@ -101,12 +387,12 @@ export async function verifyAttendanceQrPayload(
     };
   }
 
-  const currentSlot = getCurrentSlotIndex(nowMs);
+  const rotationMinutes = normalizeRotationMinutes(session.rotationMinutes);
+  const currentSlot = getCurrentSlotIndex(nowMs, rotationMinutes);
   if (parsedSlot !== currentSlot) {
     return {
       valid: false,
-      reason:
-        'Barcode sudah kedaluwarsa (berganti setiap 5 menit). Silakan scan barcode terbaru yang sedang aktif.',
+      reason: `Barcode sudah kedaluwarsa (berganti setiap ${rotationMinutes} menit). Silakan scan barcode terbaru yang sedang aktif.`,
     };
   }
 
@@ -248,5 +534,159 @@ export function buildGoogleMapsPinUrl(
     return null;
   }
   return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+}
+
+export interface DeviceGpsResult {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  usedFallbackAccuracy: boolean;
+}
+
+export class DeviceGpsError extends Error {
+  code: 'UNSUPPORTED' | 'BLOCKED_BY_FRAME' | 'PERMISSION_DENIED' | 'TIMEOUT' | 'UNAVAILABLE';
+  inIframe: boolean;
+
+  constructor(
+    code: 'UNSUPPORTED' | 'BLOCKED_BY_FRAME' | 'PERMISSION_DENIED' | 'TIMEOUT' | 'UNAVAILABLE',
+    message: string,
+    inIframe = false
+  ) {
+    super(message);
+    this.name = 'DeviceGpsError';
+    this.code = code;
+    this.inIframe = inIframe;
+  }
+}
+
+function getCurrentPositionPromise(
+  options: PositionOptions
+): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+export async function requestDeviceGpsPosition(): Promise<DeviceGpsResult> {
+  const inIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new DeviceGpsError(
+      'UNSUPPORTED',
+      'Browser/perangkat ini tidak mendukung GPS Geolocation.',
+      inIframe
+    );
+  }
+
+  try {
+    const pos = await getCurrentPositionPromise({
+      enableHighAccuracy: true,
+      maximumAge: 0,
+      timeout: 10000,
+    });
+    return {
+      latitude: Number(pos.coords.latitude.toFixed(6)),
+      longitude: Number(pos.coords.longitude.toFixed(6)),
+      accuracy: Math.round(pos.coords.accuracy || 0),
+      usedFallbackAccuracy: false,
+    };
+  } catch (err) {
+    const geoErr = err as GeolocationPositionError | undefined;
+    const code = typeof geoErr?.code === 'number' ? geoErr.code : 0;
+    const rawMsg = String(geoErr?.message || '').toLowerCase();
+
+    if (code === 1) {
+      const blockedByPolicy =
+        rawMsg.includes('permissions policy') ||
+        rawMsg.includes('feature policy') ||
+        inIframe;
+      if (blockedByPolicy) {
+        throw new DeviceGpsError(
+          'BLOCKED_BY_FRAME',
+          'Akses GPS diblokir di mode pratinjau/izin situs browser. Aktifkan izin Lokasi pada ikon gembok/setelan Chrome, muat ulang halaman, atau klik "Buka di Tab Baru".',
+          inIframe
+        );
+      }
+      throw new DeviceGpsError(
+        'PERMISSION_DENIED',
+        'Izin lokasi GPS ditolak browser. Aktifkan izin Lokasi pada setelan browser/perangkat Anda lalu coba lagi.',
+        inIframe
+      );
+    }
+
+    // Fallback: retry with standard (Wi-Fi / network) accuracy when high-accuracy GPS times out indoors
+    try {
+      const fallbackPos = await getCurrentPositionPromise({
+        enableHighAccuracy: false,
+        maximumAge: 60000,
+        timeout: 10000,
+      });
+      return {
+        latitude: Number(fallbackPos.coords.latitude.toFixed(6)),
+        longitude: Number(fallbackPos.coords.longitude.toFixed(6)),
+        accuracy: Math.round(fallbackPos.coords.accuracy || 0),
+        usedFallbackAccuracy: true,
+      };
+    } catch (fallbackErr) {
+      const fb = fallbackErr as GeolocationPositionError | undefined;
+      const fbCode = typeof fb?.code === 'number' ? fb.code : code;
+      if (fbCode === 3) {
+        throw new DeviceGpsError(
+          'TIMEOUT',
+          'Waktu pencarian sinyal GPS habis. Pastikan GPS perangkat menyala dan coba lagi.',
+          inIframe
+        );
+      }
+      throw new DeviceGpsError(
+        'UNAVAILABLE',
+        'Sinyal lokasi GPS tidak tersedia saat ini. Pastikan layanan Lokasi (GPS) perangkat aktif.',
+        inIframe
+      );
+    }
+  }
+}
+
+export function parseCoordinatesOrMapsUrl(
+  input: string
+): { latitude: number; longitude: number } | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Match @lat,lng or q=lat,lng or plain "lat, lng"
+  const patterns = [
+    /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
+    /[?&](?:q|query|ll|center)=(-?\d+(?:\.\d+)?)(?:%2C|,)\s*(-?\d+(?:\.\d+)?)/i,
+    /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/,
+  ];
+
+  for (const regex of patterns) {
+    const m = trimmed.match(regex);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (
+        Number.isFinite(lat) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        Number.isFinite(lng) &&
+        lng >= -180 &&
+        lng <= 180
+      ) {
+        return {
+          latitude: Number(lat.toFixed(6)),
+          longitude: Number(lng.toFixed(6)),
+        };
+      }
+    }
+  }
+  return null;
 }
 

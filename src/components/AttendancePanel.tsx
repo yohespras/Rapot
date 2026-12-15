@@ -36,20 +36,33 @@ import {
   UserRole,
 } from '../types';
 import {
+  ALLOWED_ROTATION_MINUTES,
   buildGoogleMapsPinUrl,
   calculateDistanceMeters,
+  DEFAULT_ATTENDANCE_CLOSE_TIME,
+  DEFAULT_ATTENDANCE_LATE_AFTER_TIME,
+  DEFAULT_ATTENDANCE_OPEN_TIME,
   DEFAULT_ATTENDANCE_RADIUS_METERS,
+  DeviceGpsError,
+  evaluateAttendanceSchedule,
+  evaluateRecordPunctuality,
   formatCoordinates,
+  formatCountdownHhMmSs,
   formatCountdownMmSs,
   formatSlotWindow,
   generateAttendanceQrPayload,
   getCurrentSlotIndex,
   getSlotRemainingMs,
   getTodayDateKey,
+  normalizeRotationMinutes,
+  parseCoordinatesOrMapsUrl,
+  requestDeviceGpsPosition,
   resolveAttendanceTargetPoint,
+  validateAttendanceScheduleInputs,
   verifyAttendanceQrPayload,
 } from '../lib/attendance';
 import { getStudentNid } from '../lib/nid';
+import { BimbelLocationMap } from './BimbelLocationMap';
 
 interface AttendanceLocationConfigPayload {
   requireLocation: boolean;
@@ -58,6 +71,14 @@ interface AttendanceLocationConfigPayload {
   targetLatitude?: number;
   targetLongitude?: number;
   maxRadiusMeters: number;
+}
+
+interface AttendanceTimeConfigPayload {
+  rotationMinutes: number;
+  scheduleEnabled: boolean;
+  openTime: string;
+  closeTime: string;
+  lateAfterTime?: string;
 }
 
 interface AttendancePanelProps {
@@ -72,11 +93,13 @@ interface AttendancePanelProps {
   onToggleSession: (
     nextActive: boolean,
     sessionTitle: string,
-    locationConfig?: AttendanceLocationConfigPayload
+    locationConfig?: AttendanceLocationConfigPayload,
+    timeConfig?: AttendanceTimeConfigPayload
   ) => Promise<void>;
   onSaveLocationSettings?: (
     sessionTitle: string,
-    locationConfig: AttendanceLocationConfigPayload
+    locationConfig: AttendanceLocationConfigPayload,
+    timeConfig?: AttendanceTimeConfigPayload
   ) => Promise<void>;
   onRotateSalt: () => Promise<void>;
   onStudentCheckIn: (params: {
@@ -150,6 +173,23 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
   const [rotating, setRotating] = useState(false);
   const [fullscreenQr, setFullscreenQr] = useState(false);
 
+  // Staff Attendance Time & Schedule Settings
+  const [rotationMinutesInput, setRotationMinutesInput] = useState<number>(
+    normalizeRotationMinutes(session.rotationMinutes)
+  );
+  const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(
+    Boolean(session.scheduleEnabled)
+  );
+  const [openTimeInput, setOpenTimeInput] = useState<string>(
+    session.openTime || DEFAULT_ATTENDANCE_OPEN_TIME
+  );
+  const [lateAfterTimeInput, setLateAfterTimeInput] = useState<string>(
+    session.lateAfterTime ?? DEFAULT_ATTENDANCE_LATE_AFTER_TIME
+  );
+  const [closeTimeInput, setCloseTimeInput] = useState<string>(
+    session.closeTime || DEFAULT_ATTENDANCE_CLOSE_TIME
+  );
+
   // Staff Anti-Cheat GPS Geofence Controls
   const [requireLocation, setRequireLocation] = useState<boolean>(
     session.requireLocation ?? true
@@ -174,6 +214,11 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     session.maxRadiusMeters || DEFAULT_ATTENDANCE_RADIUS_METERS
   );
   const [capturingStaffGps, setCapturingStaffGps] = useState(false);
+  const [staffGpsError, setStaffGpsError] = useState<{
+    message: string;
+    inIframe: boolean;
+  } | null>(null);
+  const [showStaffMapPicker, setShowStaffMapPicker] = useState(false);
   const [savingLocation, setSavingLocation] = useState(false);
 
   // Staff filter & manual mark
@@ -215,6 +260,13 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     setSessionTitleInput(
       session.sessionTitle || 'Absensi Pembinaan Harian Bintang Cendikia'
     );
+    setRotationMinutesInput(normalizeRotationMinutes(session.rotationMinutes));
+    setScheduleEnabled(Boolean(session.scheduleEnabled));
+    setOpenTimeInput(session.openTime || DEFAULT_ATTENDANCE_OPEN_TIME);
+    setLateAfterTimeInput(
+      session.lateAfterTime ?? DEFAULT_ATTENDANCE_LATE_AFTER_TIME
+    );
+    setCloseTimeInput(session.closeTime || DEFAULT_ATTENDANCE_CLOSE_TIME);
     setRequireLocation(session.requireLocation ?? true);
     setLocationMode(session.locationMode || 'BRANCH_AUTO');
     setLocationLabelInput(
@@ -235,6 +287,11 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     );
   }, [
     session.sessionTitle,
+    session.rotationMinutes,
+    session.scheduleEnabled,
+    session.openTime,
+    session.lateAfterTime,
+    session.closeTime,
     session.requireLocation,
     session.locationMode,
     session.locationLabel,
@@ -243,7 +300,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     session.maxRadiusMeters,
   ]);
 
-  // Live 1-second timer to update countdown & trigger automatic 5-minute barcode rotation
+  // Live 1-second timer to update countdown & trigger automatic barcode rotation
   useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
@@ -251,14 +308,21 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  const currentSlot = getCurrentSlotIndex(nowMs);
-  const remainingMs = getSlotRemainingMs(nowMs);
+  const effectiveRotationMinutes = normalizeRotationMinutes(
+    session.rotationMinutes
+  );
+  const currentSlot = getCurrentSlotIndex(nowMs, effectiveRotationMinutes);
+  const remainingMs = getSlotRemainingMs(nowMs, effectiveRotationMinutes);
   const countdownText = formatCountdownMmSs(remainingMs);
-  const slotWindowText = formatSlotWindow(currentSlot);
+  const slotWindowText = formatSlotWindow(currentSlot, effectiveRotationMinutes);
   const progressPercent = Math.max(
     0,
-    Math.min(100, Math.round((remainingMs / (5 * 60 * 1000)) * 100))
+    Math.min(
+      100,
+      Math.round((remainingMs / (effectiveRotationMinutes * 60 * 1000)) * 100)
+    )
   );
+  const scheduleEval = evaluateAttendanceSchedule(session, nowMs);
 
   // Generate rotating QR barcode image whenever active, salt, or 5-min slot changes
   useEffect(() => {
@@ -315,13 +379,13 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     setCameraActive(false);
   };
 
-  // Ensure camera closes automatically if session gets deactivated or unmounted
+  // Ensure camera closes automatically if session gets deactivated, outside schedule, or unmounted
   useEffect(() => {
-    if (!session.isActive || !isStudentView) {
+    if (!session.isActive || !isStudentView || !scheduleEval.canCheckIn) {
       stopCamera();
     }
     return () => stopCamera();
-  }, [session.isActive, isStudentView]);
+  }, [session.isActive, isStudentView, scheduleEval.canCheckIn]);
 
   const currentStudent = useMemo(() => {
     if (linkedStudentIds.length > 0) {
@@ -394,107 +458,106 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     };
   };
 
-  const handleCaptureStaffGps = () => {
-    if (!navigator.geolocation) {
-      onStatusToast(
-        'Browser/perangkat ini tidak mendukung GPS Geolocation.',
-        'error'
-      );
-      return;
+  const buildCurrentTimeConfig = (): AttendanceTimeConfigPayload | null => {
+    const rot = normalizeRotationMinutes(rotationMinutesInput);
+    const cleanOpen = openTimeInput.trim() || DEFAULT_ATTENDANCE_OPEN_TIME;
+    const cleanClose = closeTimeInput.trim() || DEFAULT_ATTENDANCE_CLOSE_TIME;
+    const cleanLate = lateAfterTimeInput.trim();
+    const err = validateAttendanceScheduleInputs({
+      scheduleEnabled,
+      openTime: cleanOpen,
+      lateAfterTime: cleanLate,
+      closeTime: cleanClose,
+    });
+    if (err) {
+      onStatusToast(err, 'error');
+      return null;
     }
-    setCapturingStaffGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCapturingStaffGps(false);
-        setLocationMode('FIXED_POINT');
-        setTargetLatInput(pos.coords.latitude.toFixed(6));
-        setTargetLngInput(pos.coords.longitude.toFixed(6));
-        if (!locationLabelInput.trim()) {
-          setLocationLabelInput('Titik Lokasi Pembina Saat Ini');
-        }
-        onStatusToast(
-          `Titik koordinat pembina berhasil diambil (${pos.coords.latitude.toFixed(
-            6
-          )}, ${pos.coords.longitude.toFixed(6)} · ±${Math.round(
-            pos.coords.accuracy
-          )} m).`,
-          'success'
-        );
-      },
-      (err) => {
-        setCapturingStaffGps(false);
-        const msg =
-          err.code === err.PERMISSION_DENIED
-            ? 'Izin lokasi GPS ditolak browser. Aktifkan izin lokasi untuk mengambil koordinat pembina.'
-            : 'Gagal mendapatkan titik GPS saat ini. Pastikan GPS perangkat aktif dan coba lagi.';
-        onStatusToast(msg, 'error');
-      },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
-    );
+    return {
+      rotationMinutes: rot,
+      scheduleEnabled,
+      openTime: cleanOpen,
+      closeTime: cleanClose,
+      lateAfterTime: cleanLate,
+    };
   };
 
-  const requestFreshStudentGps = (): Promise<{
+  const handleCaptureStaffGps = async () => {
+    setCapturingStaffGps(true);
+    setStaffGpsError(null);
+    try {
+      const gps = await requestDeviceGpsPosition();
+      setLocationMode('FIXED_POINT');
+      setTargetLatInput(String(gps.latitude));
+      setTargetLngInput(String(gps.longitude));
+      if (!locationLabelInput.trim()) {
+        setLocationLabelInput('Titik Lokasi Pembina Saat Ini');
+      }
+      onStatusToast(
+        `Titik koordinat pembina berhasil diambil (${gps.latitude.toFixed(
+          6
+        )}, ${gps.longitude.toFixed(6)} · ±${gps.accuracy} m).`,
+        'success'
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal mendapatkan titik GPS saat ini. Pastikan GPS perangkat aktif.';
+      const inIframe =
+        err instanceof DeviceGpsError
+          ? err.inIframe || err.code === 'BLOCKED_BY_FRAME'
+          : false;
+      setStaffGpsError({ message: msg, inIframe });
+      onStatusToast(msg, 'error');
+    } finally {
+      setCapturingStaffGps(false);
+    }
+  };
+
+  const requestFreshStudentGps = async (): Promise<{
     latitude: number;
     longitude: number;
     gpsAccuracyMeters: number;
     distanceMeters: number;
     withinRadius: boolean;
   }> => {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(
-          new Error(
-            'Perangkat atau browser Anda tidak mendukung GPS Lokasi. Gunakan HP/browser dengan GPS aktif.'
-          )
-        );
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = Number(pos.coords.latitude.toFixed(6));
-          const lng = Number(pos.coords.longitude.toFixed(6));
-          const accuracy = Math.round(pos.coords.accuracy || 0);
-          const distanceMeters = calculateDistanceMeters(
-            lat,
-            lng,
-            studentTargetPoint.latitude,
-            studentTargetPoint.longitude
-          );
-          const withinRadius =
-            distanceMeters <= studentTargetPoint.maxRadiusMeters;
-
-          setStudentGps({
-            lat,
-            lng,
-            accuracy,
-            distanceMeters,
-            withinRadius,
-            targetLabel: studentTargetPoint.label,
-            maxRadiusMeters: studentTargetPoint.maxRadiusMeters,
-            capturedAtIso: new Date().toISOString(),
-          });
-          setGpsError(null);
-          resolve({
-            latitude: lat,
-            longitude: lng,
-            gpsAccuracyMeters: accuracy,
-            distanceMeters,
-            withinRadius,
-          });
-        },
-        (err) => {
-          const reason =
-            err.code === err.PERMISSION_DENIED
-              ? 'Izin lokasi GPS ditolak. Aktifkan izin lokasi/GPS pada browser agar absensi anti-curang dapat memverifikasi posisi Anda.'
-              : err.code === err.TIMEOUT
-              ? 'Waktu pencarian sinyal GPS habis. Nyalakan GPS akurasi tinggi dan coba lagi di area terbuka.'
-              : 'Sinyal GPS tidak tersedia saat ini. Pastikan GPS perangkat dalam keadaan menyala.';
-          setGpsError(reason);
-          reject(new Error(reason));
-        },
-        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    try {
+      const gps = await requestDeviceGpsPosition();
+      const distanceMeters = calculateDistanceMeters(
+        gps.latitude,
+        gps.longitude,
+        studentTargetPoint.latitude,
+        studentTargetPoint.longitude
       );
-    });
+      const withinRadius = distanceMeters <= studentTargetPoint.maxRadiusMeters;
+
+      setStudentGps({
+        lat: gps.latitude,
+        lng: gps.longitude,
+        accuracy: gps.accuracy,
+        distanceMeters,
+        withinRadius,
+        targetLabel: studentTargetPoint.label,
+        maxRadiusMeters: studentTargetPoint.maxRadiusMeters,
+        capturedAtIso: new Date().toISOString(),
+      });
+      setGpsError(null);
+      return {
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        gpsAccuracyMeters: gps.accuracy,
+        distanceMeters,
+        withinRadius,
+      };
+    } catch (err) {
+      const reason =
+        err instanceof Error
+          ? err.message
+          : 'Sinyal GPS tidak tersedia saat ini. Pastikan GPS perangkat dalam keadaan menyala.';
+      setGpsError(reason);
+      throw new Error(reason);
+    }
   };
 
   const handleCheckStudentGpsOnly = async () => {
@@ -590,6 +653,10 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
         gpsAccuracyMeters: gpsData?.gpsAccuracyMeters,
       });
       stopCamera();
+      const postSchedule = evaluateAttendanceSchedule(session, Date.now());
+      const lateNote = postSchedule.isLateNow
+        ? ` · Terlambat ${postSchedule.lateMinutes} menit`
+        : '';
       setScanResultMsg({
         tone: 'success',
         text: gpsData
@@ -597,10 +664,10 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
               currentStudent
             )}) · Terverifikasi GPS ${gpsData.distanceMeters} m dari ${
               studentTargetPoint.label
-            }.`
+            }${lateNote}.`
           : `Absen HADIR tercatat untuk ${currentStudent.name} (${getStudentNid(
               currentStudent
-            )}).`,
+            )})${lateNote}.`,
       });
     } catch (err) {
       const msg =
@@ -618,6 +685,13 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     if (!session.isActive) {
       onStatusToast(
         'Absensi belum diaktifkan oleh Admin, Pengajar, atau Team IT.',
+        'error'
+      );
+      return;
+    }
+    if (!scheduleEval.canCheckIn) {
+      onStatusToast(
+        scheduleEval.reason || 'Di luar jam jadwal absensi yang aktif.',
         'error'
       );
       return;
@@ -691,6 +765,13 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
     if (!session.isActive) {
       onStatusToast(
         'Absensi belum diaktifkan oleh Admin, Pengajar, atau Team IT.',
+        'error'
+      );
+      return;
+    }
+    if (!scheduleEval.canCheckIn) {
+      onStatusToast(
+        scheduleEval.reason || 'Di luar jam jadwal absensi yang aktif.',
         'error'
       );
       return;
@@ -777,6 +858,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
   const handleExportAttendanceExcel = () => {
     const rows = filteredStaffStudents.map((stu, idx) => {
       const rec = recordByStudentOnDate.get(stu.id);
+      const punctuality = rec ? evaluateRecordPunctuality(rec, session) : null;
       return {
         No: idx + 1,
         Tanggal: selectedDateKey,
@@ -792,6 +874,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
         'Waktu Check-in': rec
           ? new Date(rec.checkedInAtIso).toLocaleTimeString('id-ID')
           : '-',
+        'Keterangan Waktu': punctuality ? punctuality.label : '-',
         'Titik Koordinat Siswa': rec
           ? formatCoordinates(rec.latitude, rec.longitude)
           : '-',
@@ -820,6 +903,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
       { wch: 14 },
       { wch: 18 },
       { wch: 16 },
+      { wch: 18 },
       { wch: 24 },
       { wch: 18 },
       { wch: 15 },
@@ -856,18 +940,29 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
               <QrCode className="w-3.5 h-3.5" />
               <span>
                 {session.isActive
-                  ? 'Sesi Absen Aktif · Barcode Berputar 5 Menit'
+                  ? `Sesi Absen Aktif · Rotasi ${effectiveRotationMinutes} Menit`
                   : 'Sesi Absen Belum Diaktifkan'}
               </span>
             </span>
+            {session.scheduleEnabled && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md border bg-sky-50 dark:bg-sky-950/50 text-[#0F4C81] dark:text-sky-300 border-sky-200 dark:border-sky-800">
+                <Clock className="w-3.5 h-3.5" />
+                <span>
+                  Jadwal {scheduleEval.openTime} – {scheduleEval.closeTime}
+                  {scheduleEval.lateAfterTime
+                    ? ` (Batas Tepat Waktu ${scheduleEval.lateAfterTime})`
+                    : ''}
+                </span>
+              </span>
+            )}
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Absensi Barcode 5 Menit
+            Absensi Barcode &amp; Pengaturan Waktu
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
             {canManageSession
-              ? 'Aktifkan sesi absensi untuk menampilkan QR Barcode yang berganti otomatis setiap 5 menit. Siswa hanya bisa scan saat sesi diaktifkan.'
-              : 'Scan barcode QR yang ditampilkan pembina/admin untuk mencatat kehadiran hari ini. Barcode berganti otomatis setiap 5 menit.'}
+              ? `Atur interval rotasi barcode (${effectiveRotationMinutes} menit), jam buka/tutup absensi, dan batas tepat waktu. Siswa hanya bisa scan saat sesi diaktifkan.`
+              : `Scan barcode QR yang ditampilkan pembina/admin untuk mencatat kehadiran hari ini. Barcode berganti otomatis setiap ${effectiveRotationMinutes} menit.`}
           </p>
         </div>
 
@@ -880,12 +975,15 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                 const nextActive = !session.isActive;
                 const locCfg = nextActive ? buildCurrentLocationConfig() : undefined;
                 if (nextActive && !locCfg) return;
+                const timeCfg = nextActive ? buildCurrentTimeConfig() : undefined;
+                if (nextActive && !timeCfg) return;
                 setToggling(true);
                 try {
                   await onToggleSession(
                     nextActive,
                     sessionTitleInput,
-                    locCfg || undefined
+                    locCfg || undefined,
+                    timeCfg || undefined
                   );
                 } finally {
                   setToggling(false);
@@ -945,6 +1043,137 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                     placeholder="Absensi Pembinaan Harian Bintang Cendikia"
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
+                </div>
+
+                {/* Attendance Time & Schedule Settings */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <Clock className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
+                      <span>Pengaturan Waktu &amp; Jadwal Absensi</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      Rotasi {rotationMinutesInput} mnt
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Interval Ganti Barcode QR
+                    </label>
+                    <select
+                      value={rotationMinutesInput}
+                      onChange={(e) =>
+                        setRotationMinutesInput(Number(e.target.value))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                    >
+                      {ALLOWED_ROTATION_MINUTES.map((mins) => (
+                        <option key={mins} value={mins}>
+                          {mins} menit
+                          {mins === 5 ? ' (Disarankan)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={scheduleEnabled}
+                        onChange={(e) => setScheduleEnabled(e.target.checked)}
+                        className="rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
+                      />
+                      <span>Batasi Jam Buka &amp; Tutup Absensi</span>
+                    </label>
+
+                    {scheduleEnabled && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenTimeInput('06:30');
+                              setLateAfterTimeInput('07:30');
+                              setCloseTimeInput('09:00');
+                            }}
+                            className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                          >
+                            Preset: Pagi (06:30–09:00)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenTimeInput('13:00');
+                              setLateAfterTimeInput('13:30');
+                              setCloseTimeInput('15:30');
+                            }}
+                            className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                          >
+                            Preset: Siang (13:00–15:30)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenTimeInput('15:30');
+                              setLateAfterTimeInput('16:00');
+                              setCloseTimeInput('18:00');
+                            }}
+                            className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                          >
+                            Preset: Sore (15:30–18:00)
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              Jam Buka
+                            </label>
+                            <input
+                              type="time"
+                              value={openTimeInput}
+                              onChange={(e) => setOpenTimeInput(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              Batas Tepat Waktu
+                            </label>
+                            <input
+                              type="time"
+                              value={lateAfterTimeInput}
+                              onChange={(e) =>
+                                setLateAfterTimeInput(e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              Jam Tutup
+                            </label>
+                            <input
+                              type="time"
+                              value={closeTimeInput}
+                              onChange={(e) =>
+                                setCloseTimeInput(e.target.value)
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                            />
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Scan di luar jam buka/tutup ditolak otomatis. Scan lewat{' '}
+                          <strong>Batas Tepat Waktu</strong> (kosongkan jika tidak perlu) tetap diterima namun ditandai{' '}
+                          <strong>Terlambat</strong>.
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Anti-Cheat GPS Geofence Controls */}
@@ -1011,20 +1240,57 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                         <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
                           Titik Koordinat Khusus
                         </span>
-                        <button
-                          type="button"
-                          disabled={capturingStaffGps}
-                          onClick={handleCaptureStaffGps}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-sky-50 dark:bg-sky-950/60 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-md hover:bg-sky-100 disabled:opacity-60"
-                        >
-                          <Navigation className="w-3 h-3" />
-                          <span>
-                            {capturingStaffGps
-                              ? 'Mengambil GPS...'
-                              : 'Ambil GPS Saya Sekarang'}
-                          </span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowStaffMapPicker((v) => !v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100"
+                          >
+                            <MapPin className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                            <span>{showStaffMapPicker ? 'Tutup Peta' : 'Pilih di Peta'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={capturingStaffGps}
+                            onClick={() => void handleCaptureStaffGps()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-sky-50 dark:bg-sky-950/60 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-md hover:bg-sky-100 disabled:opacity-60"
+                          >
+                            <Navigation className="w-3 h-3" />
+                            <span>
+                              {capturingStaffGps
+                                ? 'Mengambil GPS...'
+                                : 'Ambil GPS Saya Sekarang'}
+                            </span>
+                          </button>
+                        </div>
                       </div>
+
+                      {staffGpsError && (
+                        <div className="p-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-[11px] text-amber-900 dark:text-amber-200 space-y-2">
+                          <p className="leading-relaxed">{staffGpsError.message}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {typeof window !== 'undefined' && (
+                              <a
+                                href={window.location.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0F4C81] text-white font-semibold hover:bg-[#0c3d68]"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Buka Aplikasi di Tab Baru</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setShowStaffMapPicker(true)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 font-semibold hover:bg-amber-100"
+                            >
+                              <MapPin className="w-3 h-3" />
+                              <span>Pilih Manual di Peta</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {siteConfig && (
                         <div className="flex flex-wrap gap-1.5">
@@ -1040,6 +1306,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                                   siteConfig.profile.longitude ?? 101.447779
                                 )
                               );
+                              setStaffGpsError(null);
                             }}
                             className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
                           >
@@ -1059,6 +1326,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                                   setLocationLabelInput(b.name);
                                   setTargetLatInput(String(b.latitude));
                                   setTargetLngInput(String(b.longitude));
+                                  setStaffGpsError(null);
                                 }}
                                 className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 hover:bg-slate-100"
                               >
@@ -1080,8 +1348,18 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                         <input
                           type="text"
                           value={targetLatInput}
-                          onChange={(e) => setTargetLatInput(e.target.value)}
-                          placeholder="Latitude (0.467...)"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const parsed = parseCoordinatesOrMapsUrl(val);
+                            if (parsed) {
+                              setTargetLatInput(String(parsed.latitude));
+                              setTargetLngInput(String(parsed.longitude));
+                              setStaffGpsError(null);
+                            } else {
+                              setTargetLatInput(val);
+                            }
+                          }}
+                          placeholder="Latitude / Paste link Maps"
                           className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
                         />
                         <input
@@ -1092,6 +1370,35 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                           className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
                         />
                       </div>
+
+                      {showStaffMapPicker && (
+                        <div className="pt-1">
+                          <BimbelLocationMap
+                            name={locationLabelInput || 'Titik Lokasi Absensi'}
+                            address="Klik atau geser pin di peta untuk menentukan titik koordinat absensi"
+                            latitude={
+                              Number.isFinite(Number(targetLatInput)) && targetLatInput.trim() !== ''
+                                ? Number(targetLatInput)
+                                : siteConfig?.profile.latitude ?? 0.507068
+                            }
+                            longitude={
+                              Number.isFinite(Number(targetLngInput)) && targetLngInput.trim() !== ''
+                                ? Number(targetLngInput)
+                                : siteConfig?.profile.longitude ?? 101.447779
+                            }
+                            editable
+                            heightClass="h-[240px]"
+                            onSelectLocation={({ lat, lng, formattedAddress }) => {
+                              setTargetLatInput(String(lat));
+                              setTargetLngInput(String(lng));
+                              setStaffGpsError(null);
+                              if (formattedAddress && !locationLabelInput.trim()) {
+                                setLocationLabelInput(formattedAddress.slice(0, 120));
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1103,11 +1410,14 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                         onClick={async () => {
                           const locCfg = buildCurrentLocationConfig();
                           if (!locCfg) return;
+                          const timeCfg = buildCurrentTimeConfig();
+                          if (!timeCfg) return;
                           setSavingLocation(true);
                           try {
                             await onSaveLocationSettings(
                               sessionTitleInput,
-                              locCfg
+                              locCfg,
+                              timeCfg
                             );
                           } finally {
                             setSavingLocation(false);
@@ -1119,7 +1429,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                         <span>
                           {savingLocation
                             ? 'Menyimpan...'
-                            : 'Simpan Pengaturan Lokasi'}
+                            : 'Simpan Pengaturan Waktu & Lokasi'}
                         </span>
                       </button>
                     </div>
@@ -1129,6 +1439,35 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
 
               {session.isActive ? (
                 <div className="flex flex-col items-center text-center py-3 space-y-3">
+                  {scheduleEval.scheduleEnabled && (
+                    <div
+                      className={`w-full px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                        !scheduleEval.canCheckIn
+                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                          : scheduleEval.isLateNow
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                          : 'bg-teal-50 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200'
+                      }`}
+                    >
+                      <span className="font-semibold">
+                        {scheduleEval.status === 'BEFORE_OPEN'
+                          ? `Menunggu Jam Buka (${scheduleEval.openTime})`
+                          : scheduleEval.status === 'CLOSED'
+                          ? `Jadwal Hari Ini Ditutup (${scheduleEval.closeTime})`
+                          : scheduleEval.status === 'LATE_WINDOW'
+                          ? `Masa Terlambat (Lewat ${scheduleEval.lateAfterTime})`
+                          : `Jadwal Aktif (${scheduleEval.openTime}–${scheduleEval.closeTime})`}
+                      </span>
+                      <span className="font-mono text-[11px]">
+                        {scheduleEval.status === 'BEFORE_OPEN'
+                          ? `Buka dlm ${formatCountdownHhMmSs(scheduleEval.msUntilOpen)}`
+                          : scheduleEval.canCheckIn
+                          ? `Tutup dlm ${formatCountdownHhMmSs(scheduleEval.msUntilClose)}`
+                          : 'Scan siswa terkunci'}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="p-3 bg-white rounded-2xl border-2 border-slate-200 shadow-sm">
                     {qrDataUrl ? (
                       <img
@@ -1143,7 +1482,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                     )}
                   </div>
 
-                  {/* 5-Minute Rotation Countdown Bar */}
+                  {/* Configurable Rotation Countdown Bar */}
                   <div className="w-full max-w-xs space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-500 dark:text-slate-400">
@@ -1160,7 +1499,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                       />
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Barcode berganti otomatis setiap 5 menit · Kode Sesi:{' '}
+                      Barcode berganti otomatis setiap {effectiveRotationMinutes} menit · Kode Sesi:{' '}
                       <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
                         {currentSignature.slice(0, 8)}
                       </span>
@@ -1343,7 +1682,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                             </td>
                             <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
                               {rec ? (
-                                <div>
+                                <div className="space-y-0.5">
                                   <p className="font-medium">
                                     {rec.method === 'QR_SCAN'
                                       ? 'Scan Barcode'
@@ -1358,6 +1697,21 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                                       second: '2-digit',
                                     })}
                                   </p>
+                                  {(() => {
+                                    const p = evaluateRecordPunctuality(rec, session);
+                                    if (!p) return null;
+                                    return (
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
+                                          p.isLate
+                                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                            : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                        }`}
+                                      >
+                                        {p.label}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                               ) : (
                                 <span className="text-slate-400">-</span>
@@ -1495,6 +1849,25 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                   </p>
                 </div>
               </div>
+            ) : !scheduleEval.canCheckIn ? (
+              <div className="py-10 px-5 text-center rounded-xl border border-dashed border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 space-y-3">
+                <Clock className="w-10 h-10 text-amber-600 dark:text-amber-400 mx-auto" />
+                <div>
+                  <p className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    {scheduleEval.status === 'BEFORE_OPEN'
+                      ? 'Jadwal Absensi Belum Dibuka'
+                      : 'Waktu Absensi Hari Ini Sudah Berakhir'}
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-md mx-auto leading-relaxed">
+                    {scheduleEval.reason}
+                  </p>
+                  <p className="text-xs font-mono font-semibold text-amber-700 dark:text-amber-300 mt-2">
+                    {scheduleEval.status === 'BEFORE_OPEN'
+                      ? `Dibuka dalam ${formatCountdownHhMmSs(scheduleEval.msUntilOpen)} (Pukul ${scheduleEval.openTime})`
+                      : `Jadwal hari ini: ${scheduleEval.openTime} – ${scheduleEval.closeTime}`}
+                  </p>
+                </div>
+              </div>
             ) : (
               <div className="space-y-4">
                 <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
@@ -1507,6 +1880,34 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                     <span>Ganti barcode dalam {countdownText}</span>
                   </div>
                 </div>
+
+                {scheduleEval.scheduleEnabled && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      scheduleEval.isLateNow
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                        : 'bg-teal-50 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200'
+                    }`}
+                  >
+                    <div>
+                      <span className="font-semibold">
+                        Jadwal Absen: {scheduleEval.openTime} – {scheduleEval.closeTime}
+                      </span>
+                      {scheduleEval.isLateNow ? (
+                        <span>
+                          {' '}
+                          · Lewat batas tepat waktu ({scheduleEval.lateAfterTime}), scan dicatat{' '}
+                          <strong>Terlambat {scheduleEval.lateMinutes} menit</strong>
+                        </span>
+                      ) : scheduleEval.lateAfterTime ? (
+                        <span> · Batas tepat waktu s/d {scheduleEval.lateAfterTime}</span>
+                      ) : null}
+                    </div>
+                    <span className="font-mono font-semibold">
+                      Sisa {formatCountdownHhMmSs(scheduleEval.msUntilClose)}
+                    </span>
+                  </div>
+                )}
 
                 {/* Anti-Cheat Student GPS Verification Box */}
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
@@ -1685,46 +2086,50 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto custom-scrollbar">
-                {studentHistoryRecords.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className="py-3 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <p className="font-semibold text-slate-900 dark:text-slate-100">
-                        {rec.dateKey} ·{' '}
-                        {new Date(rec.checkedInAtIso).toLocaleTimeString(
-                          'id-ID',
-                          {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          }
-                        )}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {rec.method === 'QR_SCAN'
-                          ? 'Scan Barcode 5 Menit'
-                          : 'Dicatat Staf'}
-                        {rec.distanceMeters !== undefined
-                          ? ` · ${rec.distanceMeters} m`
-                          : ''}
-                      </p>
-                      {rec.latitude !== undefined &&
-                        rec.longitude !== undefined && (
-                          <p className="text-[10px] font-mono text-slate-400">
-                            {formatCoordinates(rec.latitude, rec.longitude)}
-                          </p>
-                        )}
-                    </div>
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 text-[11px] font-semibold rounded-md border ${
-                        STATUS_BADGE[rec.status].className
-                      }`}
+                {studentHistoryRecords.map((rec) => {
+                  const p = evaluateRecordPunctuality(rec, session);
+                  return (
+                    <div
+                      key={rec.id}
+                      className="py-3 flex items-center justify-between gap-3 text-xs"
                     >
-                      {STATUS_BADGE[rec.status].label}
-                    </span>
-                  </div>
-                ))}
+                      <div>
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">
+                          {rec.dateKey} ·{' '}
+                          {new Date(rec.checkedInAtIso).toLocaleTimeString(
+                            'id-ID',
+                            {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            }
+                          )}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {rec.method === 'QR_SCAN'
+                            ? 'Scan Barcode QR'
+                            : 'Dicatat Staf'}
+                          {rec.distanceMeters !== undefined
+                            ? ` · ${rec.distanceMeters} m`
+                            : ''}
+                          {p ? ` · ${p.label}` : ''}
+                        </p>
+                        {rec.latitude !== undefined &&
+                          rec.longitude !== undefined && (
+                            <p className="text-[10px] font-mono text-slate-400">
+                              {formatCoordinates(rec.latitude, rec.longitude)}
+                            </p>
+                          )}
+                      </div>
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 text-[11px] font-semibold rounded-md border ${
+                          STATUS_BADGE[rec.status].className
+                        }`}
+                      >
+                        {STATUS_BADGE[rec.status].label}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1743,7 +2148,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
-                Absensi Barcode 5 Menit
+                Absensi Barcode {effectiveRotationMinutes} Menit
               </span>
               <button
                 type="button"
@@ -1756,6 +2161,14 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {session.sessionTitle}
             </p>
+            {scheduleEval.scheduleEnabled && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Jadwal: {scheduleEval.openTime} – {scheduleEval.closeTime}
+                {scheduleEval.lateAfterTime
+                  ? ` · Tepat Waktu s/d ${scheduleEval.lateAfterTime}`
+                  : ''}
+              </p>
+            )}
             <div className="p-4 bg-white rounded-2xl border border-slate-200 inline-block mx-auto">
               <img
                 src={qrDataUrl}

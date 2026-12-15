@@ -113,19 +113,25 @@ export function downloadAllRecapExcel(params: {
         isKes
           ? a.bateraiA ?? '-'
           : isPsi
-          ? `Kec ${a.psikotesKecerdasan ?? '-'}`
+          ? a.psikotesKecerdasan !== undefined
+            ? `Kec ${a.psikotesKecerdasan}`
+            : '-'
           : a.skdTotal ?? '-',
         isKes
           ? a.bateraiB ?? '-'
           : isPsi
-          ? `Kep ${a.psikotesKepribadian ?? '-'}`
+          ? a.psikotesKepribadian !== undefined
+            ? `Kep ${a.psikotesKepribadian}`
+            : '-'
           : a.kebugaran !== undefined
           ? Number(a.kebugaran.toFixed(2))
           : '-',
         isKes
           ? '-'
           : isPsi
-          ? `Kecm ${a.psikotesKecermatan ?? '-'}`
+          ? a.psikotesKecermatan !== undefined
+            ? `Kecm ${a.psikotesKecermatan}`
+            : '-'
           : a.wawancara !== undefined
           ? Number(a.wawancara.toFixed(2))
           : '-',
@@ -324,26 +330,47 @@ export function downloadAllRecapExcel(params: {
     sheetName: string
   ) => {
     if (rows.length === 0) return;
-    const headers = [
-      'No',
-      'NID / No. Peserta',
-      'Nama Peserta',
-      'Program',
-      'Cabang',
-      'Gender',
-      'Periode',
-      'Rank Cabang',
-      'Rank Keseluruhan',
-      'Kecerdasan',
-      'Kepribadian',
-      'Kecermatan',
-      'Nilai Akhir',
-      'Keterangan',
-      'Catatan Pembina',
-    ];
+    const hasPsiComponents = rows.some(
+      (a) =>
+        a.psikotesKecerdasan !== undefined ||
+        a.psikotesKepribadian !== undefined ||
+        a.psikotesKecermatan !== undefined
+    );
+    const headers = hasPsiComponents
+      ? [
+          'No',
+          'NID / No. Peserta',
+          'Nama Peserta',
+          'Program',
+          'Cabang',
+          'Gender',
+          'Periode',
+          'Rank Cabang',
+          'Rank Keseluruhan',
+          'Kecerdasan',
+          'Kepribadian',
+          'Kecermatan',
+          'Nilai Akhir',
+          'Keterangan',
+          'Catatan Pembina',
+        ]
+      : [
+          'No',
+          'NID / No. Peserta',
+          'Nama Peserta',
+          'Program',
+          'Cabang',
+          'Gender',
+          'Periode',
+          'Rank Cabang',
+          'Rank Keseluruhan',
+          'Total Nilai',
+          'Keterangan',
+          'Catatan Pembina',
+        ];
     const body = rows.map((a, idx) => {
       const stu = studentById.get(a.studentId);
-      return [
+      const baseCols = [
         idx + 1,
         getStudentNid(stu),
         a.studentName,
@@ -353,32 +380,57 @@ export function downloadAllRecapExcel(params: {
         a.periodLabel,
         a.branchRanking ?? a.ranking,
         a.ranking,
-        a.psikotesKecerdasan ?? '',
-        a.psikotesKepribadian ?? '',
-        a.psikotesKecermatan ?? '',
-        Number(a.totalNilai.toFixed(2)),
-        a.psikotes || a.statusKelulusan || '-',
-        a.teacherNotes || '',
       ];
+      return hasPsiComponents
+        ? [
+            ...baseCols,
+            a.psikotesKecerdasan ?? '',
+            a.psikotesKepribadian ?? '',
+            a.psikotesKecermatan ?? '',
+            Number(a.totalNilai.toFixed(2)),
+            a.psikotes || a.statusKelulusan || '-',
+            a.teacherNotes || '',
+          ]
+        : [
+            ...baseCols,
+            Number(a.totalNilai.toFixed(2)),
+            a.psikotes || a.statusKelulusan || '-',
+            a.teacherNotes || '',
+          ];
     });
     const ws = XLSX.utils.aoa_to_sheet([headers, ...body]);
-    ws['!cols'] = [
-      { wch: 5 },
-      { wch: 22 },
-      { wch: 28 },
-      { wch: 13 },
-      { wch: 22 },
-      { wch: 8 },
-      { wch: 16 },
-      { wch: 12 },
-      { wch: 16 },
-      { wch: 12 },
-      { wch: 12 },
-      { wch: 12 },
-      { wch: 12 },
-      { wch: 12 },
-      { wch: 40 },
-    ];
+    ws['!cols'] = hasPsiComponents
+      ? [
+          { wch: 5 },
+          { wch: 22 },
+          { wch: 28 },
+          { wch: 13 },
+          { wch: 22 },
+          { wch: 8 },
+          { wch: 16 },
+          { wch: 12 },
+          { wch: 16 },
+          { wch: 12 },
+          { wch: 12 },
+          { wch: 12 },
+          { wch: 12 },
+          { wch: 12 },
+          { wch: 40 },
+        ]
+      : [
+          { wch: 5 },
+          { wch: 22 },
+          { wch: 28 },
+          { wch: 13 },
+          { wch: 22 },
+          { wch: 8 },
+          { wch: 16 },
+          { wch: 12 },
+          { wch: 16 },
+          { wch: 14 },
+          { wch: 12 },
+          { wch: 40 },
+        ];
     XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
   };
 
@@ -631,6 +683,13 @@ export async function generateMasterRecapPdf(params: {
     const genderRows = rows.filter((r) => r.gender === gender);
     if (genderRows.length === 0) return;
 
+    const hasPsiComponents = genderRows.some(
+      (r) =>
+        r.psikotesKecerdasan !== undefined ||
+        r.psikotesKepribadian !== undefined ||
+        r.psikotesKecermatan !== undefined
+    );
+
     if (currentY > pageHeight - 40) {
       doc.addPage();
       ensureWatermark(doc.getNumberOfPages());
@@ -649,26 +708,41 @@ export async function generateMasterRecapPdf(params: {
 
     autoTable(doc, {
       startY: currentY,
-      head: [
-        [
-          'No',
-          'NID',
-          'Nama Peserta',
-          'Program',
-          'Cabang',
-          'Periode',
-          'Rank Cabang',
-          'Rank Semua',
-          'Kecerdasan',
-          'Kepribadian',
-          'Kecermatan',
-          'Nilai Akhir',
-          'Keterangan',
-        ],
-      ],
+      head: hasPsiComponents
+        ? [
+            [
+              'No',
+              'NID',
+              'Nama Peserta',
+              'Program',
+              'Cabang',
+              'Periode',
+              'Rank Cabang',
+              'Rank Semua',
+              'Kecerdasan',
+              'Kepribadian',
+              'Kecermatan',
+              'Nilai Akhir',
+              'Keterangan',
+            ],
+          ]
+        : [
+            [
+              'No',
+              'NID',
+              'Nama Peserta',
+              'Program',
+              'Cabang',
+              'Periode',
+              'Rank Cabang',
+              'Rank Semua',
+              'Total Nilai',
+              'Keterangan',
+            ],
+          ],
       body: genderRows.map((r, idx) => {
         const stu = studentById.get(r.studentId);
-        return [
+        const base = [
           String(idx + 1),
           getStudentNid(stu),
           r.studentName,
@@ -677,12 +751,21 @@ export async function generateMasterRecapPdf(params: {
           r.periodLabel,
           `#${r.branchRanking ?? r.ranking}`,
           `#${r.ranking}`,
-          String(r.psikotesKecerdasan ?? '-'),
-          String(r.psikotesKepribadian ?? '-'),
-          String(r.psikotesKecermatan ?? '-'),
-          r.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
-          r.psikotes || r.statusKelulusan || '-',
         ];
+        return hasPsiComponents
+          ? [
+              ...base,
+              String(r.psikotesKecerdasan ?? '-'),
+              String(r.psikotesKepribadian ?? '-'),
+              String(r.psikotesKecermatan ?? '-'),
+              r.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
+              r.psikotes || r.statusKelulusan || '-',
+            ]
+          : [
+              ...base,
+              r.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
+              r.psikotes || r.statusKelulusan || '-',
+            ];
       }),
       theme: 'grid',
       styles: {
@@ -694,15 +777,25 @@ export async function generateMasterRecapPdf(params: {
         textColor: [30, 41, 59],
       },
       bodyStyles: { fillColor: undefined },
-      columnStyles: {
-        1: { halign: 'left' },
-        2: { halign: 'left', fontStyle: 'bold' },
-        4: { halign: 'left' },
-        11: {
-          fontStyle: 'bold',
-          textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
-        },
-      },
+      columnStyles: hasPsiComponents
+        ? {
+            1: { halign: 'left' },
+            2: { halign: 'left', fontStyle: 'bold' },
+            4: { halign: 'left' },
+            11: {
+              fontStyle: 'bold',
+              textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
+            },
+          }
+        : {
+            1: { halign: 'left' },
+            2: { halign: 'left', fontStyle: 'bold' },
+            4: { halign: 'left' },
+            8: {
+              fontStyle: 'bold',
+              textColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
+            },
+          },
       headStyles: {
         fillColor: gender === 'PUTRA' ? [15, 76, 129] : [13, 148, 136],
         textColor: 255,

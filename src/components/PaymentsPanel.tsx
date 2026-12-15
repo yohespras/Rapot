@@ -445,96 +445,152 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
     onStatusToast(`Rekap pembayaran Excel diunduh (${fileName}).`, 'success');
   };
 
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    statusFilter !== 'ALL' ||
+    categoryFilter !== 'ALL' ||
+    programFilter !== 'ALL';
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('ALL');
+    setCategoryFilter('ALL');
+    setProgramFilter('ALL');
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md bg-sky-50 dark:bg-sky-950/60 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-              <ShieldCheck className="w-3.5 h-3.5" />
+      {/* Header Banner + View Switcher */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#0F4C81] dark:text-sky-400 mb-1">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {canManage
                   ? 'Hak Akses Biaya: Kelola Penuh'
                   : 'Hak Akses Biaya: Lihat & Unduh Kwitansi'}
               </span>
-            </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                ·
+              </span>
+              <span className="text-slate-500 dark:text-slate-400">
+                {summary.totalRecords} Tagihan
+              </span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+              {isTableView
+                ? 'Tabel Pembayaran & Tagihan Siswa'
+                : 'Pembayaran & Administrasi Biaya'}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
+              {isTableView
+                ? 'Cari, filter, catat angsuran atau pelunasan, ubah tagihan, serta unduh kwitansi PDF resmi.'
+                : isLearnerSide
+                ? 'Pantau ringkasan biaya bimbingan belajar, status pelunasan, dan buka tabel rincian tagihan.'
+                : 'Ringkasan finansial pembinaan bimbel, grafik pembayaran per program, serta akses tabel transaksi lengkap.'}
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {isTableView
-              ? 'Tabel Pembayaran & Tagihan Siswa'
-              : 'Administrasi & Pembayaran Siswa'}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {isTableView
-              ? 'Cari, filter, catat angsuran atau pelunasan, ubah tagihan, serta unduh kwitansi PDF resmi.'
-              : isLearnerSide
-              ? 'Pantau ringkasan biaya bimbingan belajar, status pelunasan, dan buka tabel rincian tagihan.'
-              : 'Ringkasan finansial pembinaan bimbel, grafik pembayaran per program, serta pengaturan hak akses biaya.'}
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {roleView === 'team_it' && onOpenAccessSettings && (
+              <button
+                type="button"
+                onClick={onOpenAccessSettings}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
+                <span>Hak Akses Biaya</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              <span>Unduh Excel</span>
+            </button>
+            {canManage && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Buat Tagihan</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onSwitchView && (
-            <button
-              type="button"
-              onClick={() => onSwitchView(isTableView ? 'overview' : 'table')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-950 transition-colors whitespace-nowrap"
+        {/* Clean Segmented Switcher between Pembayaran & Biaya and Tabel Pembayaran */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {onSwitchView ? (
+            <div
+              role="tablist"
+              aria-label="Tampilan menu pembayaran"
+              className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start"
             >
-              {isTableView ? (
-                <>
-                  <BarChart2 className="w-3.5 h-3.5" />
-                  <span>Ringkasan &amp; Grafik</span>
-                </>
-              ) : (
-                <>
-                  <Table2 className="w-3.5 h-3.5" />
-                  <span>Buka Tabel Pembayaran</span>
-                </>
-              )}
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isTableView}
+                onClick={() => onSwitchView('overview')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  !isTableView
+                    ? 'bg-white dark:bg-slate-900 text-[#0F4C81] dark:text-sky-300 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <BarChart2 className="w-3.5 h-3.5" />
+                <span>Pembayaran &amp; Biaya</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isTableView}
+                onClick={() => onSwitchView('table')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  isTableView
+                    ? 'bg-white dark:bg-slate-900 text-[#0F4C81] dark:text-sky-300 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                <span>Tabel Pembayaran ({summary.totalRecords})</span>
+              </button>
+            </div>
+          ) : (
+            <div />
           )}
-          {roleView === 'team_it' && onOpenAccessSettings && (
-            <button
-              type="button"
-              onClick={onOpenAccessSettings}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
-              <span>Atur Hak Akses Biaya</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-            <span>Unduh Excel</span>
-          </button>
-          {canManage && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Buat Tagihan / Pembayaran</span>
-            </button>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            <span className="text-teal-700 dark:text-teal-400 font-semibold">
+              {summary.lunasCount} Lunas
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="text-amber-700 dark:text-amber-400 font-semibold">
+              {summary.cicilanCount} Cicilan
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="text-rose-700 dark:text-rose-400 font-semibold">
+              {summary.unpaidCount} Belum Bayar
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Overview Mode: 4 Financial KPI Cards + Chart + Quick Highlight */}
+      {/* Overview Mode: 4 Financial KPI Cards + Chart + Priority Ledger */}
       {!isTableView && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-                <span className="font-medium">Total Tagihan Biaya</span>
-                <Wallet className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 min-w-0">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
+                <span className="font-medium truncate">Total Tagihan Biaya</span>
+                <Wallet className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
               </div>
-              <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              <p className="text-lg xl:text-base 2xl:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate">
                 {formatRupiah(summary.totalBilled)}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -542,12 +598,12 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
               </p>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-                <span className="font-medium">Total Sudah Dibayar</span>
-                <CheckCircle2 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 min-w-0">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
+                <span className="font-medium truncate">Total Sudah Dibayar</span>
+                <CheckCircle2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
               </div>
-              <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400">
+              <p className="text-lg xl:text-base 2xl:text-xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400 truncate">
                 {formatRupiah(summary.totalPaid)}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -555,12 +611,12 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
               </p>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-                <span className="font-medium">Sisa Belum Lunas</span>
-                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 min-w-0">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
+                <span className="font-medium truncate">Sisa Belum Lunas</span>
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               </div>
-              <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-rose-700 dark:text-rose-400">
+              <p className="text-lg xl:text-base 2xl:text-xl font-bold font-mono tabular-nums text-rose-700 dark:text-rose-400 truncate">
                 {formatRupiah(summary.totalRemaining)}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -568,12 +624,12 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
               </p>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
-                <span className="font-medium">Persentase Pelunasan</span>
-                <CreditCard className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 min-w-0">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
+                <span className="font-medium truncate">Persentase Pelunasan</span>
+                <CreditCard className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
               </div>
-              <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              <p className="text-lg xl:text-base 2xl:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {summary.totalBilled > 0
                   ? `${Math.round((summary.totalPaid / summary.totalBilled) * 100)}%`
                   : '0%'}
@@ -585,9 +641,9 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
           </div>
 
           {!isLearnerSide && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Grafik Pembayaran &amp; Sisa Tagihan per Program (dalam Ribuan Rupiah)
                   </h2>
@@ -596,7 +652,7 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="h-56 w-full min-w-0">
+              <div className="h-56 sm:h-64 w-full min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={programChartData}
@@ -646,82 +702,103 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
             </div>
           )}
 
-          {/* Quick Preview Card linking to Dedicated Tabel Pembayaran */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+          {/* Priority Ledger linking to Dedicated Tabel Pembayaran */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Tagihan Prioritas &amp; Aktivitas Terbaru
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Menampilkan ringkasan cepat. Kelola pencarian, filter, dan seluruh transaksi di menu Tabel Pembayaran.
+                  Ringkasan tagihan terbaru. Buka Tabel Pembayaran untuk filter dan pengelolaan penuh.
                 </p>
               </div>
               {onSwitchView && (
                 <button
                   type="button"
                   onClick={() => onSwitchView('table')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
                 >
                   <Table2 className="w-3.5 h-3.5" />
-                  <span>Buka Tabel Pembayaran Lengkap ({summary.totalRecords})</span>
+                  <span>Buka Tabel Pembayaran ({summary.totalRecords})</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
             {highlightPayments.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
-                Belum ada data tagihan pembayaran.
-              </p>
+              <div className="px-5 py-8 text-center space-y-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Belum ada data tagihan pembayaran yang tercatat.
+                </p>
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={openCreateModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Buat Tagihan Pertama</span>
+                  </button>
+                )}
+              </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {highlightPayments.map((p) => {
                   const badge = STATUS_BADGE[p.status];
                   return (
                     <div
                       key={p.id}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col justify-between gap-2.5"
+                      className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-mono text-[11px] font-bold text-[#0F4C81] dark:text-sky-400">
-                            {p.invoiceNo} · {p.program}
-                          </p>
-                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {p.studentName}
-                          </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                            {p.title}
-                          </p>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className="font-mono font-bold text-[#0F4C81] dark:text-sky-400">
+                            {p.invoiceNo}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{p.program}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className={`font-semibold ${
+                            p.status === 'LUNAS'
+                              ? 'text-teal-700 dark:text-teal-400'
+                              : p.status === 'CICILAN'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-rose-700 dark:text-rose-400'
+                          }`}>
+                            {badge.label}
+                          </span>
                         </div>
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-md border shrink-0 ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                          {p.studentName}
+                          <span className="font-normal text-slate-500 dark:text-slate-400">
+                            {' '}
+                            — {p.title}
+                          </span>
+                        </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/80 text-xs">
-                        <div className="font-mono">
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Sisa:{' '}
-                          </span>
-                          <strong
-                            className={
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                        <div className="text-left sm:text-right font-mono tabular-nums">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Sisa Tagihan
+                          </p>
+                          <p
+                            className={`text-xs font-bold ${
                               p.remainingAmount > 0
                                 ? 'text-rose-600 dark:text-rose-400'
                                 : 'text-teal-700 dark:text-teal-400'
-                            }
+                            }`}
                           >
                             {formatRupiah(p.remainingAmount)}
-                          </strong>
+                          </p>
                         </div>
+
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setDetailPayment(p)}
-                            className="px-2.5 py-1 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100"
+                            className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
                           >
                             Detail
                           </button>
@@ -729,7 +806,7 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => openPayModal(p)}
-                              className="px-2.5 py-1 text-[11px] font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68]"
+                              className="px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] whitespace-nowrap"
                             >
                               Bayar
                             </button>
@@ -745,169 +822,217 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
         </>
       )}
 
-      {/* Table Mode: Dedicated Filterable Payment Table */}
+      {/* Table Mode: Dedicated Filterable Payment Table (Landscape & Desktop Optimized) */}
       {isTableView && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex items-center justify-between">
-              <span className="text-xs text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-col gap-1 min-w-0">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                 Data Tampil
               </span>
-              <span className="text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+              <span className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {filteredSummary.count} / {summary.totalRecords} Tagihan
               </span>
             </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex items-center justify-between">
-              <span className="text-xs text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-col gap-1 min-w-0">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                 Total Terbayar (Filter)
               </span>
-              <span className="text-sm font-bold font-mono text-teal-700 dark:text-teal-400">
+              <span className="text-base font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400 truncate">
                 {formatRupiah(filteredSummary.paid)}
               </span>
             </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex items-center justify-between">
-              <span className="text-xs text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-col gap-1 min-w-0">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                 Sisa Tagihan (Filter)
               </span>
-              <span className="text-sm font-bold font-mono text-rose-700 dark:text-rose-400">
+              <span className="text-base font-bold font-mono tabular-nums text-rose-700 dark:text-rose-400 truncate">
                 {formatRupiah(filteredSummary.remaining)}
               </span>
             </div>
           </div>
 
-          {/* Filter Toolbar */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama, NID, no. invoice..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-              />
+          {/* Filter Toolbar (2x2 on Tablet Landscape, 4-col weighted on Desktop XL) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-3">
+              <div className="relative xl:col-span-4">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama, NID, no. invoice, tagihan..."
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <select
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as 'ALL' | PaymentStatus)
+                }
+                aria-label="Filter status pembayaran"
+                className="xl:col-span-3 w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+              >
+                <option value="ALL">Semua Status Pembayaran</option>
+                <option value="LUNAS">Lunas</option>
+                <option value="CICILAN">Cicilan / Sebagian</option>
+                <option value="BELUM_BAYAR">Belum Bayar</option>
+              </select>
+              <select
+                value={categoryFilter}
+                onChange={(e) =>
+                  setCategoryFilter(e.target.value as 'ALL' | PaymentCategory)
+                }
+                aria-label="Filter kategori biaya"
+                className="xl:col-span-3 w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+              >
+                <option value="ALL">Semua Kategori Biaya</option>
+                {Object.entries(CATEGORY_LABELS).map(([k, lbl]) => (
+                  <option key={k} value={k}>
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={programFilter}
+                onChange={(e) => setProgramFilter(e.target.value)}
+                aria-label="Filter program"
+                className="xl:col-span-2 w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+              >
+                <option value="ALL">Semua Program</option>
+                <option value="TNI">TNI</option>
+                <option value="POLRI">POLRI</option>
+                <option value="KEDINASAN">KEDINASAN</option>
+                <option value="CPNS">CPNS</option>
+                <option value="PPPK">PPPK</option>
+                <option value="BUMN">BUMN</option>
+              </select>
             </div>
-            <select
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as 'ALL' | PaymentStatus)
-              }
-              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-            >
-              <option value="ALL">Semua Status Pembayaran</option>
-              <option value="LUNAS">Lunas</option>
-              <option value="CICILAN">Cicilan / Sebagian</option>
-              <option value="BELUM_BAYAR">Belum Bayar</option>
-            </select>
-            <select
-              value={categoryFilter}
-              onChange={(e) =>
-                setCategoryFilter(e.target.value as 'ALL' | PaymentCategory)
-              }
-              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-            >
-              <option value="ALL">Semua Kategori Biaya</option>
-              {Object.entries(CATEGORY_LABELS).map(([k, lbl]) => (
-                <option key={k} value={k}>
-                  {lbl}
-                </option>
-              ))}
-            </select>
-            <select
-              value={programFilter}
-              onChange={(e) => setProgramFilter(e.target.value)}
-              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-            >
-              <option value="ALL">Semua Program</option>
-              <option value="TNI">TNI</option>
-              <option value="POLRI">POLRI</option>
-              <option value="KEDINASAN">KEDINASAN</option>
-              <option value="CPNS">CPNS</option>
-              <option value="PPPK">PPPK</option>
-              <option value="BUMN">BUMN</option>
-            </select>
+
+            {hasActiveFilters && (
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
+                <span>
+                  Menampilkan {filteredSummary.count} hasil sesuai filter aktif
+                </span>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline whitespace-nowrap"
+                >
+                  Reset Filter
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Payments Table */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        {filteredPayments.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-            Belum ada data pembayaran yang sesuai dengan filter.
-          </div>
-        ) : (
-          <div className="overflow-x-auto custom-scrollbar">
-            <table className="w-full text-sm text-left min-w-[820px]">
-              <thead className="bg-slate-50 dark:bg-slate-800/80 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-4 py-3">Invoice &amp; Jatuh Tempo</th>
-                  <th className="px-4 py-3">Siswa &amp; NID</th>
-                  <th className="px-4 py-3">Rincian Biaya</th>
-                  <th className="px-4 py-3 text-right">Total / Dibayar / Sisa</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+          {/* Payments List (Mobile / Compact Portrait & Phone Landscape < md) + Structured Table (md+ Tablet Landscape & Desktop) */}
+          {filteredPayments.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Belum ada data pembayaran yang sesuai dengan filter.
+              </p>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
+                >
+                  Reset Filter Pencarian
+                </button>
+              ) : (
+                canManage && (
+                  <button
+                    type="button"
+                    onClick={openCreateModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Buat Tagihan Baru</span>
+                  </button>
+                )
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Mobile & Phone Landscape Card Grid (< 768px) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 md:hidden">
                 {filteredPayments.map((p) => {
                   const badge = STATUS_BADGE[p.status];
                   return (
-                    <tr
+                    <div
                       key={p.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3"
                     >
-                      <td className="px-4 py-3">
-                        <p className="font-mono text-xs font-bold text-[#0F4C81] dark:text-sky-400">
-                          {p.invoiceNo}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Jatuh tempo: {p.dueDate || '-'}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900 dark:text-slate-100">
-                          {p.studentName}
-                        </p>
-                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                          NID: {p.nid} · {p.program}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 max-w-[260px]">
-                        <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {p.title}
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {CATEGORY_LABELS[p.category]} · {p.period}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-xs">
-                        <p className="font-bold text-slate-900 dark:text-slate-100">
-                          {formatRupiah(p.totalAmount)}
-                        </p>
-                        <p className="text-teal-700 dark:text-teal-400">
-                          Masuk: {formatRupiah(p.paidAmount)}
-                        </p>
-                        {p.remainingAmount > 0 && (
-                          <p className="text-rose-600 dark:text-rose-400 font-semibold">
-                            Sisa: {formatRupiah(p.remainingAmount)}
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-bold text-[#0F4C81] dark:text-sky-400 truncate">
+                              {p.invoiceNo}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                              Tempo: {p.dueDate || '-'}
+                            </p>
+                          </div>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-md border shrink-0 ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {p.studentName}
                           </p>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-md border ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                          {METHOD_LABELS[p.paymentMethod]}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            NID: {p.nid} · {p.program}
+                          </p>
+                        </div>
+
+                        <div className="min-w-0 pt-1 border-t border-slate-100 dark:border-slate-800">
+                          <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                            {p.title}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {CATEGORY_LABELS[p.category]} · {p.period} ·{' '}
+                            {METHOD_LABELS[p.paymentMethod]}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 font-mono tabular-nums text-[11px]">
+                          <div>
+                            <p className="text-slate-500 dark:text-slate-400">Total</p>
+                            <p className="font-bold text-slate-900 dark:text-slate-100">
+                              {formatRupiah(p.totalAmount)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-slate-500 dark:text-slate-400">Masuk</p>
+                            <p className="font-semibold text-teal-700 dark:text-teal-400">
+                              {formatRupiah(p.paidAmount)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-slate-500 dark:text-slate-400">Sisa</p>
+                            <p
+                              className={`font-semibold ${
+                                p.remainingAmount > 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-teal-700 dark:text-teal-400'
+                              }`}
+                            >
+                              {formatRupiah(p.remainingAmount)}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setDetailPayment(p)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-200/70 whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md whitespace-nowrap"
                           >
                             <Receipt className="w-3.5 h-3.5" />
                             <span>Detail</span>
@@ -917,13 +1042,10 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
                             disabled={downloadingPdfId === p.id}
                             onClick={() => handleDownloadReceipt(p)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
-                            title="Unduh Kwitansi Pembayaran PDF"
                           >
                             <Download className="w-3.5 h-3.5" />
                             <span>
-                              {downloadingPdfId === p.id
-                                ? 'Membuat...'
-                                : 'Kwitansi PDF'}
+                              {downloadingPdfId === p.id ? '...' : 'PDF'}
                             </span>
                           </button>
                           {canManage && p.status !== 'LUNAS' && (
@@ -936,36 +1058,210 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
                               <span>Bayar</span>
                             </button>
                           )}
-                          {canManage && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(p)}
-                                className="p-1.5 text-slate-500 hover:text-[#0F4C81] dark:hover:text-sky-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
-                                title="Edit tagihan"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeletePayment(p.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/50"
-                                title="Hapus tagihan"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
                         </div>
-                      </td>
-                    </tr>
+                        {canManage && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              className="p-1.5 text-slate-500 hover:text-[#0F4C81] dark:hover:text-sky-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Edit tagihan"
+                              aria-label="Edit tagihan"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeletePayment(p.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                              title="Hapus tagihan"
+                              aria-label="Hapus tagihan"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        )}
-          </div>
+              </div>
+
+              {/* Tablet Landscape & Desktop Table (>= 768px) */}
+              <div className="hidden md:block bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto custom-scrollbar">
+                  <table className="w-full text-sm text-left border-collapse">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="px-3 xl:px-4 py-3 whitespace-nowrap">
+                          Invoice &amp; Tempo
+                        </th>
+                        <th className="px-3 xl:px-4 py-3">
+                          <span className="xl:hidden">Siswa &amp; Rincian Biaya</span>
+                          <span className="hidden xl:inline">Siswa &amp; NID</span>
+                        </th>
+                        <th className="hidden xl:table-cell px-4 py-3">
+                          Rincian Biaya
+                        </th>
+                        <th className="px-3 xl:px-4 py-3 text-right whitespace-nowrap">
+                          Total / Dibayar / Sisa
+                        </th>
+                        <th className="px-3 xl:px-4 py-3 whitespace-nowrap">
+                          Status &amp; Metode
+                        </th>
+                        <th className="px-3 xl:px-4 py-3 text-right whitespace-nowrap">
+                          Aksi
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 align-top">
+                      {filteredPayments.map((p) => {
+                        const badge = STATUS_BADGE[p.status];
+                        return (
+                          <tr
+                            key={p.id}
+                            className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <td className="px-3 xl:px-4 py-3 whitespace-nowrap">
+                              <p className="font-mono text-xs font-bold text-[#0F4C81] dark:text-sky-400">
+                                {p.invoiceNo}
+                              </p>
+                              <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
+                                Tempo: {p.dueDate || '-'}
+                              </p>
+                            </td>
+
+                            <td className="px-3 xl:px-4 py-3 min-w-[180px] max-w-[260px]">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {p.studentName}
+                              </p>
+                              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                NID: {p.nid} · {p.program}
+                              </p>
+                              <div className="xl:hidden mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
+                                <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {p.title}
+                                </p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {CATEGORY_LABELS[p.category]} · {p.period}
+                                </p>
+                              </div>
+                            </td>
+
+                            <td className="hidden xl:table-cell px-4 py-3 max-w-[240px]">
+                              <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {p.title}
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {CATEGORY_LABELS[p.category]} · {p.period}
+                              </p>
+                            </td>
+
+                            <td className="px-3 xl:px-4 py-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                              <p className="font-bold text-slate-900 dark:text-slate-100">
+                                {formatRupiah(p.totalAmount)}
+                              </p>
+                              <p className="text-teal-700 dark:text-teal-400 mt-0.5">
+                                Masuk: {formatRupiah(p.paidAmount)}
+                              </p>
+                              {p.remainingAmount > 0 && (
+                                <p className="text-rose-600 dark:text-rose-400 font-semibold mt-0.5">
+                                  Sisa: {formatRupiah(p.remainingAmount)}
+                                </p>
+                              )}
+                            </td>
+
+                            <td className="px-3 xl:px-4 py-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-md border ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                                {METHOD_LABELS[p.paymentMethod]}
+                              </p>
+                            </td>
+
+                            <td className="px-3 xl:px-4 py-3 text-right whitespace-nowrap">
+                              <div className="inline-flex flex-col items-end gap-1.5">
+                                <div className="flex items-center justify-end gap-1">
+                                  {canManage && p.status !== 'LUNAS' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openPayModal(p)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] whitespace-nowrap"
+                                    >
+                                      <CreditCard className="w-3.5 h-3.5" />
+                                      <span>Bayar</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={downloadingPdfId === p.id}
+                                    onClick={() => handleDownloadReceipt(p)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+                                    title="Unduh Kwitansi Pembayaran PDF"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span className="xl:hidden">
+                                      {downloadingPdfId === p.id ? '...' : 'PDF'}
+                                    </span>
+                                    <span className="hidden xl:inline">
+                                      {downloadingPdfId === p.id
+                                        ? 'Membuat...'
+                                        : 'Kwitansi'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailPayment(p)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap"
+                                    title="Lihat detail & riwayat angsuran"
+                                  >
+                                    <Receipt className="w-3.5 h-3.5" />
+                                    <span className="hidden 2xl:inline">Detail</span>
+                                  </button>
+                                </div>
+
+                                {canManage && (
+                                  <div className="flex items-center justify-end gap-2 text-[11px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(p)}
+                                      className="inline-flex items-center gap-1 text-slate-500 hover:text-[#0F4C81] dark:hover:text-sky-400 font-medium"
+                                      title="Edit tagihan"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                      <span>Ubah</span>
+                                    </button>
+                                    <span
+                                      aria-hidden="true"
+                                      className="text-slate-300 dark:text-slate-700"
+                                    >
+                                      ·
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeletePayment(p.id)}
+                                      className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-600 font-medium"
+                                      title="Hapus tagihan"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Hapus</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
 
@@ -1299,7 +1595,7 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
           <form
             onSubmit={handleSubmitInstallment}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl"
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div>
@@ -1352,7 +1648,7 @@ export const PaymentsPanel: React.FC<PaymentsPanelProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Tanggal Bayar

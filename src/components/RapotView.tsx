@@ -26,6 +26,8 @@ import {
   Pencil,
   X,
   Building2,
+  UserCog,
+  Users,
 } from 'lucide-react';
 import {
   Assessment,
@@ -64,7 +66,12 @@ import {
   parseRegistrationDate,
   sanitizeNidInput,
 } from '../lib/nid';
+import { NOVEMBER_2026_PARTICIPANTS } from '../data/november2026Students';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
+import {
+  StudentBiodataModal,
+  StudentBiodataUpdatePayload,
+} from './StudentBiodataModal';
 
 interface RapotViewProps {
   roleView: UserRole;
@@ -78,6 +85,11 @@ interface RapotViewProps {
   piiMap: Record<string, StudentSensitivePii>;
   onSaveTeacherNote: (assessmentId: string, notes: string) => Promise<void>;
   onUpdateStudentNid?: (studentId: string, nextNid: string) => Promise<void>;
+  onUpdateStudentBiodata?: (
+    studentId: string,
+    payload: StudentBiodataUpdatePayload
+  ) => Promise<void>;
+  onImportNovember2026Roster?: () => Promise<void>;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
   isDark: boolean;
@@ -129,6 +141,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
   piiMap,
   onSaveTeacherNote,
   onUpdateStudentNid,
+  onUpdateStudentBiodata,
+  onImportNovember2026Roster,
   onRequestConfirm,
   onStatusToast,
   isDark,
@@ -223,13 +237,40 @@ export const RapotView: React.FC<RapotViewProps> = ({
     return branchOptions.find((b) => b.id === dirBranch)?.name || dirBranch;
   }, [dirBranch, branchOptions]);
 
-  // NID editing states (Detail header & Directory NID manager)
+  // NID & Biodata editing states (Detail header & Directory NID/Biodata manager)
   const [editingNid, setEditingNid] = useState(false);
   const [nidDraft, setNidDraft] = useState('');
   const [savingNid, setSavingNid] = useState(false);
   const [showNidManager, setShowNidManager] = useState(false);
   const [nidRowEdits, setNidRowEdits] = useState<Record<string, string>>({});
   const [savingRowStudentId, setSavingRowStudentId] = useState<string | null>(null);
+  const [editingBiodataStudent, setEditingBiodataStudent] =
+    useState<Student | null>(null);
+  const [importingNov2026, setImportingNov2026] = useState(false);
+
+  const missingNov2026Count = useMemo(() => {
+    if (!canEditNotes) return 0;
+    const existingIds = new Set(students.map((s) => s.id));
+    return NOVEMBER_2026_PARTICIPANTS.filter((p) => !existingIds.has(p.studentId))
+      .length;
+  }, [canEditNotes, students]);
+
+  const handleRunNov2026Import = async () => {
+    if (!onImportNovember2026Roster || importingNov2026) return;
+    setImportingNov2026(true);
+    try {
+      await onImportNovember2026Roster();
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengimpor peserta November 2026.',
+        'error'
+      );
+    } finally {
+      setImportingNov2026(false);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -552,6 +593,24 @@ export const RapotView: React.FC<RapotViewProps> = ({
     }));
   }, [currentAssessment, chartViewMode, sameCategoryUpToSelected]);
 
+  const psikotesHasComponents = useMemo(() => {
+    if (!currentAssessment || !isPsikotesCategory(currentAssessment.category)) {
+      return false;
+    }
+    const list =
+      chartViewMode === 'monthly'
+        ? [currentAssessment]
+        : sameCategoryUpToSelected
+            .filter((a) => isPsikotesCategory(a.category))
+            .slice(-3);
+    return list.some(
+      (a) =>
+        a.psikotesKecerdasan !== undefined ||
+        a.psikotesKepribadian !== undefined ||
+        a.psikotesKecermatan !== undefined
+    );
+  }, [currentAssessment, chartViewMode, sameCategoryUpToSelected]);
+
   const psikotesSeries = useMemo(() => {
     if (!currentAssessment || !isPsikotesCategory(currentAssessment.category)) {
       return [];
@@ -590,6 +649,18 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const monthlySingleBars = useMemo(() => {
     if (!currentAssessment) return [];
     if (isPsikotesCategory(currentAssessment.category)) {
+      const hasComps =
+        currentAssessment.psikotesKecerdasan !== undefined ||
+        currentAssessment.psikotesKepribadian !== undefined ||
+        currentAssessment.psikotesKecermatan !== undefined;
+      if (!hasComps) {
+        return [
+          {
+            item: 'Total Nilai Psikotes',
+            nilai: Number(currentAssessment.totalNilai.toFixed(2)),
+          },
+        ];
+      }
       return [
         { item: 'Kecerdasan', nilai: Number((currentAssessment.psikotesKecerdasan ?? 0).toFixed(2)) },
         { item: 'Kepribadian', nilai: Number((currentAssessment.psikotesKepribadian ?? 0).toFixed(2)) },
@@ -640,6 +711,25 @@ export const RapotView: React.FC<RapotViewProps> = ({
     const comparePrev =
       chartViewMode === 'compare' ? prevCategoryAssessment : undefined;
     if (isPsikotesCategory(currentAssessment.category)) {
+      const hasComps =
+        currentAssessment.psikotesKecerdasan !== undefined ||
+        currentAssessment.psikotesKepribadian !== undefined ||
+        currentAssessment.psikotesKecermatan !== undefined ||
+        (comparePrev &&
+          (comparePrev.psikotesKecerdasan !== undefined ||
+            comparePrev.psikotesKepribadian !== undefined ||
+            comparePrev.psikotesKecermatan !== undefined));
+      if (!hasComps) {
+        return [
+          {
+            komponen: 'Total Nilai Psikotes',
+            nilai: Number(currentAssessment.totalNilai.toFixed(2)),
+            sebelumnya: comparePrev
+              ? Number(comparePrev.totalNilai.toFixed(2))
+              : undefined,
+          },
+        ];
+      }
       return [
         {
           komponen: 'Kecerdasan',
@@ -880,13 +970,40 @@ export const RapotView: React.FC<RapotViewProps> = ({
     }
   };
 
+  const biodataModalEl = onUpdateStudentBiodata ? (
+    <StudentBiodataModal
+      open={Boolean(editingBiodataStudent)}
+      student={editingBiodataStudent}
+      pii={editingBiodataStudent ? piiMap[editingBiodataStudent.id] : undefined}
+      siteConfig={siteConfig}
+      onClose={() => setEditingBiodataStudent(null)}
+      onSave={onUpdateStudentBiodata}
+    />
+  ) : null;
+
   if (!selectedStudent) {
     return (
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Belum ada data siswa yang terhubung dengan akun ini. Hubungi Admin
-          Bintang Cendekia untuk penautan NIS siswa.
+          {canEditNotes
+            ? 'Belum ada data siswa aktif di workspace saat ini.'
+            : 'Belum ada data siswa yang terhubung dengan akun ini. Hubungi Admin Bintang Cendekia untuk penautan NIS siswa.'}
         </p>
+        {canEditNotes && onImportNovember2026Roster && missingNov2026Count > 0 && (
+          <button
+            type="button"
+            disabled={importingNov2026}
+            onClick={() => void handleRunNov2026Import()}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#0F4C81] hover:bg-[#0c3d68] rounded-lg transition-colors disabled:opacity-50"
+          >
+            <Users className="w-4 h-4" />
+            <span>
+              {importingNov2026
+                ? 'Mengimpor 112 Peserta...'
+                : `Impor ${missingNov2026Count} Peserta Tes November 2026`}
+            </span>
+          </button>
+        )}
       </div>
     );
   }
@@ -928,53 +1045,73 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
     return (
       <div id="rapot-directory-top" className="space-y-6 scroll-mt-4">
+        {biodataModalEl}
         {/* Directory Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-400 font-medium mb-1">
               <Lock className="w-3.5 h-3.5" />
-              <span>Daftar Lihat Saja (Edit NID khusus Team IT / Pengajar)</span>
+              <span>Daftar Peserta (Edit Biodata &amp; NID khusus Team IT / Pengajar)</span>
             </div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
               Tabel Rapot &amp; Grafik Semua Peserta
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
               Pilih peserta didik berdasarkan bulan, tahun, dan kategori untuk
-              melihat rapot digital atau grafik perkembangan nilai.
+              melihat rapot digital, memperbarui biodata, atau melihat grafik nilai.
             </p>
           </div>
 
-          {canEditNotes && onUpdateStudentNid && (
-            <button
-              type="button"
-              onClick={() => setShowNidManager((prev) => !prev)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                showNidManager
-                  ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-[#0F4C81] dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>
-                {showNidManager
-                  ? 'Tutup Kelola NID Siswa'
-                  : `Kelola & Edit NID Siswa (${accessibleStudents.length})`}
-              </span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canEditNotes &&
+              onImportNovember2026Roster &&
+              missingNov2026Count > 0 && (
+                <button
+                  type="button"
+                  disabled={importingNov2026}
+                  onClick={() => void handleRunNov2026Import()}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>
+                    {importingNov2026
+                      ? 'Mengimpor...'
+                      : `Impor ${missingNov2026Count} Peserta Nov 2026`}
+                  </span>
+                </button>
+              )}
+
+            {canEditNotes && (onUpdateStudentNid || onUpdateStudentBiodata) && (
+              <button
+                type="button"
+                onClick={() => setShowNidManager((prev) => !prev)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  showNidManager
+                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-[#0F4C81] dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <UserCog className="w-3.5 h-3.5" />
+                <span>
+                  {showNidManager
+                    ? 'Tutup Kelola Biodata & NID'
+                    : `Kelola Biodata & NID (${accessibleStudents.length})`}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Collapsible NID Manager for All Active Students (Putra & Putri Separated) */}
-        {showNidManager && canEditNotes && onUpdateStudentNid && (
+        {/* Collapsible NID & Biodata Manager for All Active Students (Putra & Putri Separated) */}
+        {showNidManager && canEditNotes && (onUpdateStudentNid || onUpdateStudentBiodata) && (
           <div className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-900/60 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Kelola &amp; Edit NID Siswa Aktif (Putra &amp; Putri Terpisah)
+                  Kelola Biodata &amp; NID Siswa Aktif (Putra &amp; Putri Terpisah)
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Setiap siswa memiliki NID otomatis dari urutan pendaftaran, bulan, dan tahun daftar pertama (format{' '}
-                  <span className="font-mono">urutan-bulan-tahun</span>). Ubah dan klik Simpan bila diperlukan.
+                  Edit NID secara cepat atau klik <strong>Biodata</strong> untuk melengkapi program, cabang, wali, nomor HP, alamat, dan target akademi tiap peserta.
                 </p>
               </div>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400 shrink-0">
@@ -1068,6 +1205,16 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                       />
                                     </td>
                                     <td className="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
+                                      {onUpdateStudentBiodata && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingBiodataStudent(stu)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 rounded hover:bg-sky-100 dark:hover:bg-sky-900/60"
+                                        >
+                                          <UserCog className="w-3 h-3" />
+                                          <span>Biodata</span>
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         disabled={!isDirty || savingRowStudentId === stu.id}
@@ -1505,11 +1652,17 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                 </td>
                                 <td className="py-3.5 px-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
                                   {isPsikotesCategory(item.category)
-                                    ? `Kec ${item.psikotesKecerdasan ?? '-'} · Kep ${
-                                        item.psikotesKepribadian ?? '-'
-                                      } · Kecm ${
-                                        item.psikotesKecermatan ?? '-'
-                                      } · ${item.psikotes || item.statusKelulusan || '-'}`
+                                    ? item.psikotesKecerdasan !== undefined ||
+                                      item.psikotesKepribadian !== undefined ||
+                                      item.psikotesKecermatan !== undefined
+                                      ? `Kec ${item.psikotesKecerdasan ?? '-'} · Kep ${
+                                          item.psikotesKepribadian ?? '-'
+                                        } · Kecm ${
+                                          item.psikotesKecermatan ?? '-'
+                                        } · ${item.psikotes || item.statusKelulusan || '-'}`
+                                      : `Total Psikotes · ${
+                                          item.psikotes || item.statusKelulusan || '-'
+                                        }`
                                     : isCompetencyCategory(item.category)
                                     ? isLearnerSide
                                       ? `Hasil Akhir · Status ${
@@ -1554,6 +1707,17 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                       <BarChart2 className="w-3.5 h-3.5" />
                                       <span>Lihat Grafik</span>
                                     </button>
+                                    {canEditNotes && onUpdateStudentBiodata && row.student && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingBiodataStudent(row.student!)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                                        title={`Edit biodata ${item.studentName}`}
+                                      >
+                                        <UserCog className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
+                                        <span>Biodata</span>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1599,6 +1763,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
   return (
     <div id="rapot-detail-top" className="space-y-6 scroll-mt-4">
+      {biodataModalEl}
       {/* Top Toolbar (Two-row layout prevents landscape selector/button overlap) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
         {/* Row 1: Back to All Participants Table + Graph Jump + Student & Period Selectors */}
@@ -1909,6 +2074,17 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       <span>Edit NID</span>
                     </button>
                   )}
+                  {canEditNotes && onUpdateStudentBiodata && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingBiodataStudent(selectedStudent)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/50 rounded transition-colors"
+                      title="Edit biodata lengkap siswa"
+                    >
+                      <UserCog className="w-3 h-3" />
+                      <span>Edit Biodata</span>
+                    </button>
+                  )}
                 </div>
               )}
               {selectedStudent.nis &&
@@ -2132,9 +2308,13 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 : kesamaptaanSeries.length > 0
                 ? `Menampilkan tren dari bulan sebelumnya hingga ${currentAssessment?.periodLabel || '-'}`
                 : psikotesSeries.length > 0
-                ? `Tren Kecerdasan, Kepribadian, Kecermatan & Nilai Akhir hingga ${
-                    currentAssessment?.periodLabel || '-'
-                  }`
+                ? psikotesHasComponents
+                  ? `Tren Kecerdasan, Kepribadian, Kecermatan & Nilai Akhir hingga ${
+                      currentAssessment?.periodLabel || '-'
+                    }`
+                  : `Tren Total Nilai Psikotes TNI & POLRI hingga ${
+                      currentAssessment?.periodLabel || '-'
+                    }`
                 : `Capaian Total Nilai Akhir ${
                     currentAssessment
                       ? getCategoryDisplayName(currentAssessment.category)
@@ -2241,27 +2421,31 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       strokeWidth={2.5}
                       dot={{ r: 4 }}
                     />
-                    <Line
-                      type="monotone"
-                      dataKey="Kecerdasan"
-                      stroke="#0ea5e9"
-                      strokeWidth={2}
-                      dot={{ r: 3 }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="Kepribadian"
-                      stroke="#14b8a6"
-                      strokeWidth={2}
-                      dot={{ r: 3 }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="Kecermatan"
-                      stroke="#f59e0b"
-                      strokeWidth={2}
-                      dot={{ r: 3 }}
-                    />
+                    {psikotesHasComponents && (
+                      <>
+                        <Line
+                          type="monotone"
+                          dataKey="Kecerdasan"
+                          stroke="#0ea5e9"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="Kepribadian"
+                          stroke="#14b8a6"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="Kecermatan"
+                          stroke="#f59e0b"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                        />
+                      </>
+                    )}
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -2386,86 +2570,105 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 )} (s.d. ${currentAssessment.periodLabel})`
               : `Riwayat Penilaian (s.d. ${currentAssessment?.periodLabel || '3 Bulan Terakhir'})`}
           </h3>
-          <table className="relative z-10 w-full text-left border-collapse min-w-[520px]">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                <th className="py-2.5 pr-3">Periode</th>
-                <th className="py-2.5 px-2 text-right">Peringkat</th>
-                {currentAssessment &&
-                isPsikotesCategory(currentAssessment.category) ? (
-                  <>
-                    <th className="py-2.5 px-2 text-right">Kecerdasan</th>
-                    <th className="py-2.5 px-2 text-right">Kepribadian</th>
-                    <th className="py-2.5 px-2 text-right">Kecermatan</th>
-                    <th className="py-2.5 px-2 text-center">Keterangan</th>
-                    <th className="py-2.5 pl-2 text-right">Nilai Akhir</th>
-                  </>
-                ) : currentAssessment &&
-                  isCompetencyCategory(currentAssessment.category) ? (
-                  isLearnerSide ? (
-                    <>
-                      <th className="py-2.5 px-2 text-right">Status Kelulusan</th>
-                      <th className="py-2.5 pl-2 text-right">Hasil Akhir</th>
-                    </>
-                  ) : (
-                    <>
-                      <th className="py-2.5 px-2 text-right">Total SKD</th>
-                      <th className="py-2.5 px-2 text-center">Kesehatan</th>
-                      <th className="py-2.5 px-2 text-center">Psikotes</th>
-                      <th className="py-2.5 px-2 text-right">Kebugaran</th>
-                      <th className="py-2.5 px-2 text-right">Wawancara</th>
-                      <th className="py-2.5 pl-2 text-right">Akhir</th>
-                    </>
-                  )
-                ) : (
-                  <>
-                    <th className="py-2.5 px-2 text-right">Lari</th>
-                    <th className="py-2.5 px-2 text-right">
-                      {selectedStudent.gender === 'PUTRI' ? 'Chinning' : 'Pull Up'}
-                    </th>
-                    <th className="py-2.5 px-2 text-right">Push Up</th>
-                    <th className="py-2.5 px-2 text-right">Sit Up</th>
-                    <th className="py-2.5 px-2 text-right">Shuttle</th>
-                    <th className="py-2.5 pl-2 text-right">Total</th>
-                  </>
-                )}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
-              {recentCategoryAssessments.map((row) => (
-                <tr
-                  key={row.id}
-                  className="hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                >
-                  <td className="py-3 pr-3 font-medium text-slate-900 dark:text-slate-100">
-                    {row.periodLabel}
-                  </td>
-                  <td className="py-3 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                    <div className="text-xs font-semibold text-[#0F4C81] dark:text-sky-400">
-                      Cabang #{row.branchRanking ?? rankLookup?.get(row.id)?.branchRank ?? row.ranking}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Semua #{row.ranking}
-                    </div>
-                  </td>
-                  {isPsikotesCategory(row.category) ? (
-                    <>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums">
-                        {row.psikotesKecerdasan ?? '-'}
+          {(() => {
+            const showPsiHistoryComponents = recentCategoryAssessments.some(
+              (r) =>
+                isPsikotesCategory(r.category) &&
+                (r.psikotesKecerdasan !== undefined ||
+                  r.psikotesKepribadian !== undefined ||
+                  r.psikotesKecermatan !== undefined)
+            );
+            return (
+              <table className="relative z-10 w-full text-left border-collapse min-w-[520px]">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 pr-3">Periode</th>
+                    <th className="py-2.5 px-2 text-right">Peringkat</th>
+                    {currentAssessment &&
+                    isPsikotesCategory(currentAssessment.category) ? (
+                      <>
+                        {showPsiHistoryComponents && (
+                          <>
+                            <th className="py-2.5 px-2 text-right">Kecerdasan</th>
+                            <th className="py-2.5 px-2 text-right">Kepribadian</th>
+                            <th className="py-2.5 px-2 text-right">Kecermatan</th>
+                          </>
+                        )}
+                        <th className="py-2.5 px-2 text-center">Keterangan</th>
+                        <th className="py-2.5 pl-2 text-right">
+                          {showPsiHistoryComponents ? 'Nilai Akhir' : 'Total Nilai'}
+                        </th>
+                      </>
+                    ) : currentAssessment &&
+                      isCompetencyCategory(currentAssessment.category) ? (
+                      isLearnerSide ? (
+                        <>
+                          <th className="py-2.5 px-2 text-right">Status Kelulusan</th>
+                          <th className="py-2.5 pl-2 text-right">Hasil Akhir</th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="py-2.5 px-2 text-right">Total SKD</th>
+                          <th className="py-2.5 px-2 text-center">Kesehatan</th>
+                          <th className="py-2.5 px-2 text-center">Psikotes</th>
+                          <th className="py-2.5 px-2 text-right">Kebugaran</th>
+                          <th className="py-2.5 px-2 text-right">Wawancara</th>
+                          <th className="py-2.5 pl-2 text-right">Akhir</th>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <th className="py-2.5 px-2 text-right">Lari</th>
+                        <th className="py-2.5 px-2 text-right">
+                          {selectedStudent.gender === 'PUTRI' ? 'Chinning' : 'Pull Up'}
+                        </th>
+                        <th className="py-2.5 px-2 text-right">Push Up</th>
+                        <th className="py-2.5 px-2 text-right">Sit Up</th>
+                        <th className="py-2.5 px-2 text-right">Shuttle</th>
+                        <th className="py-2.5 pl-2 text-right">Total</th>
+                      </>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
+                  {recentCategoryAssessments.map((row) => (
+                    <tr
+                      key={row.id}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                    >
+                      <td className="py-3 pr-3 font-medium text-slate-900 dark:text-slate-100">
+                        {row.periodLabel}
                       </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums">
-                        {row.psikotesKepribadian ?? '-'}
+                      <td className="py-3 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="text-xs font-semibold text-[#0F4C81] dark:text-sky-400">
+                          Cabang #{row.branchRanking ?? rankLookup?.get(row.id)?.branchRank ?? row.ranking}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Semua #{row.ranking}
+                        </div>
                       </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums">
-                        {row.psikotesKecermatan ?? '-'}
-                      </td>
-                      <td className="py-3 px-2 text-center text-xs font-semibold">
-                        {row.psikotes || row.statusKelulusan || '-'}
-                      </td>
-                      <td className="py-3 pl-2 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
-                        {row.totalNilai.toFixed(2).replace(/\.?0+$/, '')}
-                      </td>
-                    </>
+                      {isPsikotesCategory(row.category) ? (
+                        <>
+                          {showPsiHistoryComponents && (
+                            <>
+                              <td className="py-3 px-2 text-right font-mono tabular-nums">
+                                {row.psikotesKecerdasan ?? '-'}
+                              </td>
+                              <td className="py-3 px-2 text-right font-mono tabular-nums">
+                                {row.psikotesKepribadian ?? '-'}
+                              </td>
+                              <td className="py-3 px-2 text-right font-mono tabular-nums">
+                                {row.psikotesKecermatan ?? '-'}
+                              </td>
+                            </>
+                          )}
+                          <td className="py-3 px-2 text-center text-xs font-semibold">
+                            {row.psikotes || row.statusKelulusan || '-'}
+                          </td>
+                          <td className="py-3 pl-2 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
+                            {row.totalNilai.toFixed(2).replace(/\.?0+$/, '')}
+                          </td>
+                        </>
                   ) : isCompetencyCategory(row.category) ? (
                     isLearnerSide ? (
                       <>
@@ -2529,6 +2732,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
               ))}
             </tbody>
           </table>
+            );
+          })()}
         </div>
 
         {/* Teacher Notes Card */}

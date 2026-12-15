@@ -85,10 +85,16 @@ import {
 import {
   ATTENDANCE_ROTATION_MINUTES,
   calculateDistanceMeters,
+  DEFAULT_ATTENDANCE_CLOSE_TIME,
+  DEFAULT_ATTENDANCE_LATE_AFTER_TIME,
+  DEFAULT_ATTENDANCE_OPEN_TIME,
   DEFAULT_ATTENDANCE_RADIUS_METERS,
+  evaluateAttendanceSchedule,
   generateAttendanceSalt,
   getCurrentSlotIndex,
   getTodayDateKey,
+  isValidClockTime,
+  normalizeRotationMinutes,
   resolveAttendanceTargetPoint,
 } from './lib/attendance';
 import {
@@ -105,6 +111,7 @@ import {
   fetchTempAccountsExport,
   fetchTempSessionMe,
   fetchWorkspaceBootstrap,
+  importWorkspaceNovember2026,
   loginWithTempAccount,
   manualMarkWorkspaceAttendance,
   promoteWorkspaceRegistration,
@@ -120,8 +127,16 @@ import {
   TempSessionUser,
   updateTempAccount,
   updateWorkspaceRegistration,
+  updateWorkspaceStudentBiodata,
   updateWorkspaceStudentNid,
 } from './lib/tempAuthApi';
+import {
+  NOVEMBER_2026_PARTICIPANTS,
+  buildNovember2026AssessmentRecord,
+  buildNovember2026DefaultPii,
+  buildNovember2026StudentRecord,
+} from './data/november2026Students';
+import type { StudentBiodataUpdatePayload } from './components/StudentBiodataModal';
 import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
 import {
   resolveAssessmentBranch,
@@ -162,6 +177,10 @@ const DEFAULT_ATTENDANCE_SESSION: AttendanceSession = {
   activatedAtIso: '',
   secretSalt: 'BC2026ATTN',
   rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+  scheduleEnabled: false,
+  openTime: DEFAULT_ATTENDANCE_OPEN_TIME,
+  closeTime: DEFAULT_ATTENDANCE_CLOSE_TIME,
+  lateAfterTime: DEFAULT_ATTENDANCE_LATE_AFTER_TIME,
   requireLocation: true,
   locationMode: 'BRANCH_AUTO',
   maxRadiusMeters: DEFAULT_ATTENDANCE_RADIUS_METERS,
@@ -796,31 +815,34 @@ function MainApp() {
         });
         setStudents(list);
 
-        // Decrypt PII for loaded students (first 24)
+        // Decrypt PII for loaded students in bounded concurrent batches
         const nextPii: Record<string, StudentSensitivePii> = {};
-        await Promise.all(
-          list.slice(0, 30).map(async (stu) => {
-            try {
-              const piiSnap = await getDoc(
-                doc(db, 'students', stu.id, 'private', 'pii')
-              );
-              if (piiSnap.exists()) {
-                const raw = piiSnap.data() as {
-                  encryptedPayload: string;
-                  iv: string;
-                };
-                const dec = await decryptSensitiveJson<StudentSensitivePii>(
-                  raw.encryptedPayload,
-                  raw.iv,
-                  INSTITUTION_CRYPTO_SEED
+        for (let i = 0; i < list.length; i += 25) {
+          const chunk = list.slice(i, i + 25);
+          await Promise.all(
+            chunk.map(async (stu) => {
+              try {
+                const piiSnap = await getDoc(
+                  doc(db, 'students', stu.id, 'private', 'pii')
                 );
-                if (dec) nextPii[stu.id] = dec;
+                if (piiSnap.exists()) {
+                  const raw = piiSnap.data() as {
+                    encryptedPayload: string;
+                    iv: string;
+                  };
+                  const dec = await decryptSensitiveJson<StudentSensitivePii>(
+                    raw.encryptedPayload,
+                    raw.iv,
+                    INSTITUTION_CRYPTO_SEED
+                  );
+                  if (dec) nextPii[stu.id] = dec;
+                }
+              } catch {
+                // Ignore individual PII read failure if unauthorized
               }
-            } catch {
-              // Ignore individual PII read failure if unauthorized
-            }
-          })
-        );
+            })
+          );
+        }
         setPiiMap(nextPii);
       },
       (error) => handleFirestoreError(error, OperationType.LIST, 'students')
@@ -1391,8 +1413,11 @@ function MainApp() {
         updatedBy: _u,
         createdAt: _ca,
         updatedAt: _ua,
-        ...targetFields
+        ...rawTargetFields
       } = rankedTarget;
+      const targetFields = Object.fromEntries(
+        Object.entries(rawTargetFields).filter(([, v]) => v !== undefined)
+      );
 
       if (existing.exists()) {
         batch.update(ref, {
@@ -1573,9 +1598,12 @@ function MainApp() {
         const batch = writeBatch(db);
         for (const p of chunk) {
           const rankedItem = rankedMap.get(p.id)!;
+          const cleanRankedItem = Object.fromEntries(
+            Object.entries(rankedItem).filter(([, v]) => v !== undefined)
+          );
           const docRef = doc(db, 'assessments', p.id);
           if (existsMap.get(p.id)) {
-            const { createdBy: _c, createdAt: _ca, ...updateFields } = rankedItem;
+            const { createdBy: _c, createdAt: _ca, ...updateFields } = cleanRankedItem;
             batch.update(docRef, {
               ...updateFields,
               updatedBy: firebaseUser.uid,
@@ -1583,7 +1611,7 @@ function MainApp() {
             });
           } else {
             batch.set(docRef, {
-              ...rankedItem,
+              ...cleanRankedItem,
               createdBy: firebaseUser.uid,
               updatedBy: firebaseUser.uid,
               createdAt: serverTimestamp(),
@@ -2900,8 +2928,16 @@ function MainApp() {
       targetLongitude?: number;
       maxRadiusMeters: number;
     };
+    timeConfig?: {
+      rotationMinutes: number;
+      scheduleEnabled: boolean;
+      openTime: string;
+      closeTime: string;
+      lateAfterTime?: string;
+    };
   }): AttendanceSession => {
     const loc = params.locationConfig;
+    const timeCfg = params.timeConfig;
     const requireLocation =
       loc !== undefined
         ? loc.requireLocation
@@ -2919,6 +2955,27 @@ function MainApp() {
       Math.min(5000, Math.round(Number.isFinite(rawRadius) ? rawRadius : DEFAULT_ATTENDANCE_RADIUS_METERS))
     );
 
+    const rotationMinutes = normalizeRotationMinutes(
+      timeCfg !== undefined ? timeCfg.rotationMinutes : params.base.rotationMinutes
+    );
+    const scheduleEnabled =
+      timeCfg !== undefined
+        ? Boolean(timeCfg.scheduleEnabled)
+        : Boolean(params.base.scheduleEnabled);
+    const rawOpen =
+      timeCfg !== undefined ? timeCfg.openTime : params.base.openTime;
+    const rawClose =
+      timeCfg !== undefined ? timeCfg.closeTime : params.base.closeTime;
+    const rawLate =
+      timeCfg !== undefined ? timeCfg.lateAfterTime : params.base.lateAfterTime;
+    const openTime = isValidClockTime(rawOpen)
+      ? rawOpen!.trim()
+      : DEFAULT_ATTENDANCE_OPEN_TIME;
+    const closeTime = isValidClockTime(rawClose)
+      ? rawClose!.trim()
+      : DEFAULT_ATTENDANCE_CLOSE_TIME;
+    const lateAfterTime = isValidClockTime(rawLate) ? rawLate!.trim() : '';
+
     const payload: AttendanceSession = {
       id: 'main',
       isActive: params.isActive,
@@ -2930,12 +2987,21 @@ function MainApp() {
       activatedByRole: params.actorRole,
       activatedAtIso: new Date().toISOString().slice(0, 40),
       secretSalt: params.secretSalt.slice(0, 64),
-      rotationMinutes: ATTENDANCE_ROTATION_MINUTES,
+      rotationMinutes,
       requireLocation,
       locationMode,
       maxRadiusMeters,
       updatedBy: params.actorUid.slice(0, 128),
     };
+
+    if (scheduleEnabled) {
+      payload.scheduleEnabled = true;
+      payload.openTime = openTime;
+      payload.closeTime = closeTime;
+      if (lateAfterTime) {
+        payload.lateAfterTime = lateAfterTime;
+      }
+    }
 
     const rawLabel =
       loc !== undefined ? loc.locationLabel : params.base.locationLabel;
@@ -2975,6 +3041,13 @@ function MainApp() {
       targetLatitude?: number;
       targetLongitude?: number;
       maxRadiusMeters: number;
+    },
+    timeConfig?: {
+      rotationMinutes: number;
+      scheduleEnabled: boolean;
+      openTime: string;
+      closeTime: string;
+      lateAfterTime?: string;
     }
   ) => {
     const canManage =
@@ -3015,6 +3088,7 @@ function MainApp() {
       actorRole,
       secretSalt: nextSalt,
       locationConfig,
+      timeConfig,
     });
 
     if (authMode === 'temp' && tempToken) {
@@ -3022,7 +3096,7 @@ function MainApp() {
       setAttendanceSession(saved);
       showToast(
         nextActive
-          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR & verifikasi titik koordinat.'
+          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR sesuai pengaturan waktu & lokasi.'
           : 'Sesi absensi ditutup. Scan barcode murid dinonaktifkan.',
         'success'
       );
@@ -3036,7 +3110,7 @@ function MainApp() {
       });
       showToast(
         nextActive
-          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR & verifikasi titik koordinat.'
+          ? 'Sesi absensi barcode dibuka. Murid kini dapat scan QR sesuai pengaturan waktu & lokasi.'
           : 'Sesi absensi ditutup. Scan barcode murid dinonaktifkan.',
         'success'
       );
@@ -3054,6 +3128,13 @@ function MainApp() {
       targetLatitude?: number;
       targetLongitude?: number;
       maxRadiusMeters: number;
+    },
+    timeConfig?: {
+      rotationMinutes: number;
+      scheduleEnabled: boolean;
+      openTime: string;
+      closeTime: string;
+      lateAfterTime?: string;
     }
   ) => {
     const canManage =
@@ -3085,12 +3166,13 @@ function MainApp() {
       actorRole,
       secretSalt: attendanceSession.secretSalt || generateAttendanceSalt(),
       locationConfig,
+      timeConfig,
     });
 
     if (authMode === 'temp' && tempToken) {
       const saved = await saveWorkspaceAttendanceSession(tempToken, payload);
       setAttendanceSession(saved);
-      showToast('Pengaturan titik koordinat & radius absensi disimpan.', 'success');
+      showToast('Pengaturan waktu, jadwal & lokasi absensi disimpan.', 'success');
       return;
     }
 
@@ -3099,7 +3181,7 @@ function MainApp() {
         ...payload,
         updatedAt: serverTimestamp(),
       });
-      showToast('Pengaturan titik koordinat & radius absensi disimpan.', 'success');
+      showToast('Pengaturan waktu, jadwal & lokasi absensi disimpan.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'attendanceSessions/main');
     }
@@ -3169,6 +3251,15 @@ function MainApp() {
         'error'
       );
       return;
+    }
+
+    const scheduleCheck = evaluateAttendanceSchedule(attendanceSession, Date.now());
+    if (!scheduleCheck.canCheckIn) {
+      const msg =
+        scheduleCheck.reason ||
+        'Di luar jadwal waktu absensi yang telah ditetapkan.';
+      showToast(msg, 'error');
+      throw new Error(msg);
     }
 
     const actorUid =
@@ -3245,6 +3336,14 @@ function MainApp() {
       createdBy: actorUid.slice(0, 128),
     };
 
+    if (
+      attendanceSession.scheduleEnabled &&
+      isValidClockTime(attendanceSession.lateAfterTime)
+    ) {
+      cleanRecord.isLate = scheduleCheck.isLateNow;
+      cleanRecord.lateMinutes = scheduleCheck.lateMinutes;
+    }
+
     if (hasCoords && params.latitude !== undefined && params.longitude !== undefined) {
       cleanRecord.latitude = Number(params.latitude.toFixed(6));
       cleanRecord.longitude = Number(params.longitude.toFixed(6));
@@ -3267,6 +3366,10 @@ function MainApp() {
       cleanRecord.locationLabel = targetPoint.label.slice(0, 120);
     }
 
+    const lateSuffix = cleanRecord.isLate
+      ? ` · Terlambat ${cleanRecord.lateMinutes || 1} menit`
+      : '';
+
     if (authMode === 'temp' && tempToken) {
       const saved = await checkInWorkspaceAttendance(tempToken, cleanRecord);
       setAttendanceRecords((prev) => [
@@ -3275,8 +3378,8 @@ function MainApp() {
       ]);
       showToast(
         distanceMeters !== undefined
-          ? `Absen HADIR tercatat untuk ${params.student.name} (${distanceMeters} m dari ${targetPoint.label})!`
-          : `Absen HADIR tercatat untuk ${params.student.name}!`,
+          ? `Absen HADIR tercatat untuk ${params.student.name} (${distanceMeters} m dari ${targetPoint.label}${lateSuffix})!`
+          : `Absen HADIR tercatat untuk ${params.student.name}${lateSuffix}!`,
         'success'
       );
       return;
@@ -3290,8 +3393,8 @@ function MainApp() {
       });
       showToast(
         distanceMeters !== undefined
-          ? `Absen HADIR tercatat untuk ${params.student.name} (${distanceMeters} m dari ${targetPoint.label})!`
-          : `Absen HADIR tercatat untuk ${params.student.name}!`,
+          ? `Absen HADIR tercatat untuk ${params.student.name} (${distanceMeters} m dari ${targetPoint.label}${lateSuffix})!`
+          : `Absen HADIR tercatat untuk ${params.student.name}${lateSuffix}!`,
         'success'
       );
     } catch (err) {
@@ -3346,7 +3449,10 @@ function MainApp() {
       program: params.student.program,
       studentUid: existing?.studentUid || resolvedStudentUid,
       status: params.status,
-      slotIndex: getCurrentSlotIndex(),
+      slotIndex: getCurrentSlotIndex(
+        Date.now(),
+        normalizeRotationMinutes(attendanceSession.rotationMinutes)
+      ),
       tokenUsed: 'MANUAL_STAFF',
       checkedInAtIso: nowIso,
       method: 'MANUAL',
@@ -3444,6 +3550,283 @@ function MainApp() {
       showToast(`NID siswa berhasil diperbarui menjadi ${cleanNid}.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+    }
+  };
+
+  const handleUpdateStudentBiodata = async (
+    studentId: string,
+    payload: StudentBiodataUpdatePayload
+  ) => {
+    const cleanName = payload.name.trim().slice(0, 120);
+    const cleanNid = sanitizeNidInput(payload.nid);
+    if (!cleanName) {
+      const msg = 'Nama siswa tidak boleh kosong.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!cleanNid) {
+      const msg =
+        'NID tidak boleh kosong dan hanya boleh berisi huruf, angka, atau tanda hubung.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const duplicate = students.find(
+      (s) =>
+        s.id !== studentId &&
+        (s.nid || s.nis || '').toLowerCase() === cleanNid.toLowerCase()
+    );
+    if (duplicate) {
+      const msg = `NID ${cleanNid} sudah terdaftar untuk ${duplicate.name}.`;
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const cleanNis = (payload.nis.trim() || cleanNid).slice(0, 40);
+    const cleanBatch = payload.batch.trim().slice(0, 40) || 'Gelombang I 2026';
+    const cleanBranchId = payload.branchId.trim().slice(0, 80) || 'pusat';
+    const cleanBranchName =
+      payload.branchName.trim().slice(0, 120) || 'Sekretariat Pusat';
+
+    if (authMode === 'temp' && tempToken) {
+      const res = await updateWorkspaceStudentBiodata(tempToken, studentId, {
+        name: cleanName,
+        nis: cleanNis,
+        nid: cleanNid,
+        gender: payload.gender,
+        program: payload.program,
+        batch: cleanBatch,
+        branchId: cleanBranchId,
+        branchName: cleanBranchName,
+        pii: payload.pii,
+      });
+      setStudents((prev) =>
+        prev.map((s) => (s.id === studentId ? res.student : s))
+      );
+      setPiiMap((prev) => ({
+        ...prev,
+        [studentId]: res.pii,
+      }));
+      if (res.updatedAssessments.length > 0) {
+        const updatedAssMap = new Map(
+          res.updatedAssessments.map((a) => [a.id, a])
+        );
+        setAssessments((prev) =>
+          prev.map((a) => updatedAssMap.get(a.id) || a)
+        );
+      }
+      if (res.updatedPayments.length > 0) {
+        const updatedPayMap = new Map(res.updatedPayments.map((p) => [p.id, p]));
+        setPayments((prev) => prev.map((p) => updatedPayMap.get(p.id) || p));
+      }
+      showToast(`Biodata ${cleanName} berhasil diperbarui.`, 'success');
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
+        payload.pii,
+        INSTITUTION_CRYPTO_SEED
+      );
+      const matchingAssessments = assessments.filter(
+        (a) => a.studentId === studentId
+      );
+      const canTouchPayments =
+        userAccount?.role === 'team_it' ||
+        userAccount?.financeAccess === 'manage';
+      const matchingPayments = canTouchPayments
+        ? payments.filter((p) => p.studentId === studentId)
+        : [];
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      ops.push((b) =>
+        b.update(doc(db, 'students', studentId), {
+          name: cleanName,
+          nis: cleanNis,
+          nid: cleanNid,
+          gender: payload.gender,
+          program: payload.program,
+          batch: cleanBatch,
+          branchId: cleanBranchId,
+          branchName: cleanBranchName,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      ops.push((b) =>
+        b.set(doc(db, 'students', studentId, 'private', 'pii'), {
+          studentId,
+          encryptedPayload: encrypted.encryptedPayload,
+          iv: encrypted.iv,
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      for (const ass of matchingAssessments) {
+        ops.push((b) =>
+          b.update(doc(db, 'assessments', ass.id), {
+            studentName: cleanName,
+            gender: payload.gender,
+            branchId: cleanBranchId,
+            branchName: cleanBranchName,
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      for (const pay of matchingPayments) {
+        ops.push((b) =>
+          b.update(doc(db, 'payments', pay.id), {
+            studentName: cleanName,
+            nid: cleanNid,
+            program: payload.program,
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      for (let i = 0; i < ops.length; i += 350) {
+        const batch = writeBatch(db);
+        for (const applyOp of ops.slice(i, i + 350)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+      setPiiMap((prev) => ({
+        ...prev,
+        [studentId]: payload.pii,
+      }));
+      showToast(`Biodata ${cleanName} berhasil diperbarui.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+    }
+  };
+
+  const handleImportNovember2026Roster = async () => {
+    if (authMode === 'temp' && tempToken) {
+      const res = await importWorkspaceNovember2026(tempToken);
+      const boot = await fetchWorkspaceBootstrap(tempToken);
+      const bootStudents = boot.students.map((s) => {
+        const resolved = resolveStudentBranch(
+          { branchId: s.branchId, branchName: s.branchName },
+          siteConfig
+        );
+        return {
+          ...s,
+          branchId: resolved.branchId,
+          branchName: resolved.branchName,
+        };
+      });
+      const bootStuMap = new Map(bootStudents.map((s) => [s.id, s]));
+      setStudents(bootStudents);
+      setPiiMap(boot.piiMap);
+      setAssessments(
+        boot.assessments.map((a) => {
+          const resolved = resolveAssessmentBranch(
+            a,
+            bootStuMap.get(a.studentId),
+            siteConfig
+          );
+          return {
+            ...a,
+            branchId: resolved.branchId,
+            branchName: resolved.branchName,
+          };
+        })
+      );
+      showToast(
+        `${res.addedStudents} siswa baru & ${res.addedAssessments} nilai November 2026 berhasil dimasukkan.`,
+        'success'
+      );
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      const existingStudentIds = new Set(students.map((s) => s.id));
+      const existingAssessmentIds = new Set(assessments.map((a) => a.id));
+      const staffAuthUids = Array.from(
+        new Set([
+          firebaseUser.uid,
+          ...usersList
+            .filter(
+              (u) =>
+                u.status === 'active' &&
+                (u.role === 'team_it' ||
+                  u.role === 'admin' ||
+                  u.role === 'pengajar')
+            )
+            .map((u) => u.uid),
+        ])
+      ).slice(0, 50);
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      let addedStudents = 0;
+      let addedAssessments = 0;
+
+      for (const row of NOVEMBER_2026_PARTICIPANTS) {
+        const stu = buildNovember2026StudentRecord(row, firebaseUser.uid);
+        const ass = buildNovember2026AssessmentRecord(row, firebaseUser.uid);
+        const needStudent = !existingStudentIds.has(stu.id);
+        const needAssessment = !existingAssessmentIds.has(ass.id);
+
+        if (needStudent) {
+          const pii = buildNovember2026DefaultPii(row);
+          const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
+            pii,
+            INSTITUTION_CRYPTO_SEED
+          );
+          ops.push((b) =>
+            b.set(doc(db, 'students', stu.id), {
+              ...stu,
+              authorizedUids: staffAuthUids,
+              createdBy: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          ops.push((b) =>
+            b.set(doc(db, 'students', stu.id, 'private', 'pii'), {
+              studentId: stu.id,
+              encryptedPayload: encrypted.encryptedPayload,
+              iv: encrypted.iv,
+              updatedBy: firebaseUser.uid,
+              updatedAt: serverTimestamp(),
+            })
+          );
+          addedStudents += 1;
+        }
+
+        if (needAssessment) {
+          ops.push((b) =>
+            b.set(doc(db, 'assessments', ass.id), {
+              ...ass,
+              authorizedUids: staffAuthUids,
+              createdBy: firebaseUser.uid,
+              updatedBy: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          addedAssessments += 1;
+        }
+      }
+
+      for (let i = 0; i < ops.length; i += 300) {
+        const batch = writeBatch(db);
+        for (const applyOp of ops.slice(i, i + 300)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+
+      showToast(
+        `${addedStudents} peserta & ${addedAssessments} nilai tes November 2026 berhasil dimasukkan ke cloud.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'students/import-nov-2026');
     }
   };
 
@@ -3810,7 +4193,7 @@ function MainApp() {
 
   const tabTitles: Record<NavTab, string> = {
     overview: 'Ringkasan Dashboard',
-    attendance: 'Absensi Barcode 5 Menit',
+    attendance: 'Absensi Barcode & Jadwal',
     rapot: 'Rapot Digital & Grafik PDF',
     'rekap-download': 'Unduh Semua Rekapan Nilai',
     registrations: 'Dashboard Pendaftaran Siswa',
@@ -3950,7 +4333,7 @@ function MainApp() {
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 lg:p-8">
+        <main className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 xl:p-8">
           <div className="max-w-7xl mx-auto">
             {activeTab === 'overview' && (
               <OverviewDashboard
@@ -4030,6 +4413,8 @@ function MainApp() {
                 piiMap={piiMap}
                 onSaveTeacherNote={handleSaveTeacherNote}
                 onUpdateStudentNid={handleUpdateStudentNid}
+                onUpdateStudentBiodata={handleUpdateStudentBiodata}
+                onImportNovember2026Roster={handleImportNovember2026Roster}
                 onRequestConfirm={setConfirmDialog}
                 onStatusToast={showToast}
                 isDark={isDark}

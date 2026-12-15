@@ -852,6 +852,13 @@ async function appendStudentReportToDoc(
       currentY = 20;
     }
 
+    const hasPsiComponents = psikotesRows.some(
+      (r) =>
+        r.psikotesKecerdasan !== undefined ||
+        r.psikotesKepribadian !== undefined ||
+        r.psikotesKecermatan !== undefined
+    );
+
     const psiLetter = consumeSectionLetter();
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
@@ -867,26 +874,37 @@ async function appendStudentReportToDoc(
 
     autoTable(doc, {
       startY: currentY,
-      head: [
-        [
-          'Periode',
-          'Peringkat',
-          'Kecerdasan',
-          'Kepribadian',
-          'Kecermatan',
-          'Nilai Akhir',
-          'Keterangan',
-        ],
-      ],
-      body: psikotesRows.map((row) => [
-        row.periodLabel,
-        `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
-        String(row.psikotesKecerdasan ?? '-'),
-        String(row.psikotesKepribadian ?? '-'),
-        String(row.psikotesKecermatan ?? '-'),
-        row.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
-        row.psikotes || row.statusKelulusan || '-',
-      ]),
+      head: hasPsiComponents
+        ? [
+            [
+              'Periode',
+              'Peringkat',
+              'Kecerdasan',
+              'Kepribadian',
+              'Kecermatan',
+              'Nilai Akhir',
+              'Keterangan',
+            ],
+          ]
+        : [['Periode', 'Peringkat', 'Total Nilai', 'Keterangan']],
+      body: psikotesRows.map((row) =>
+        hasPsiComponents
+          ? [
+              row.periodLabel,
+              `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
+              String(row.psikotesKecerdasan ?? '-'),
+              String(row.psikotesKepribadian ?? '-'),
+              String(row.psikotesKecermatan ?? '-'),
+              row.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
+              row.psikotes || row.statusKelulusan || '-',
+            ]
+          : [
+              row.periodLabel,
+              `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
+              row.totalNilai.toFixed(2).replace(/\.?0+$/, ''),
+              row.psikotes || row.statusKelulusan || '-',
+            ]
+      ),
       theme: 'grid',
       styles: {
         fontSize: 8.4,
@@ -900,12 +918,19 @@ async function appendStudentReportToDoc(
       bodyStyles: {
         fillColor: undefined,
       },
-      columnStyles: {
-        0: { halign: 'left', fontStyle: 'bold', textColor: [15, 23, 42] },
-        1: { fontSize: 7.4, fontStyle: 'bold', textColor: [15, 76, 129] },
-        5: { fontStyle: 'bold', textColor: [15, 76, 129] },
-        6: { fontStyle: 'bold' },
-      },
+      columnStyles: hasPsiComponents
+        ? {
+            0: { halign: 'left', fontStyle: 'bold', textColor: [15, 23, 42] },
+            1: { fontSize: 7.4, fontStyle: 'bold', textColor: [15, 76, 129] },
+            5: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            6: { fontStyle: 'bold' },
+          }
+        : {
+            0: { halign: 'left', fontStyle: 'bold', textColor: [15, 23, 42] },
+            1: { fontSize: 7.4, fontStyle: 'bold', textColor: [15, 76, 129] },
+            2: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            3: { fontStyle: 'bold' },
+          },
       headStyles: {
         fillColor: [15, 76, 129],
         textColor: 255,
@@ -923,18 +948,17 @@ async function appendStudentReportToDoc(
 
     const focusPsi = psikotesRows[psikotesRows.length - 1];
     if (psikotesRows.length > 1) {
-      currentY = drawLineChartSection({
-        doc,
-        title: `Grafik Garis Perkembangan Psikotes (${psikotesRows[0].periodLabel} – ${focusPsi.periodLabel})`,
-        xLabels: psikotesRows.map((item) => item.periodLabel),
-        series: [
-          {
-            name: 'Nilai Akhir',
-            color: [15, 76, 129],
-            values: psikotesRows.map((item) => item.totalNilai),
-            decimals: 2,
-            showLabels: true,
-          },
+      const psiTrendSeries: PdfLineSeries[] = [
+        {
+          name: hasPsiComponents ? 'Nilai Akhir' : 'Total Nilai',
+          color: [15, 76, 129],
+          values: psikotesRows.map((item) => item.totalNilai),
+          decimals: 2,
+          showLabels: true,
+        },
+      ];
+      if (hasPsiComponents) {
+        psiTrendSeries.push(
           {
             name: 'Kecerdasan',
             color: [14, 165, 233],
@@ -955,8 +979,15 @@ async function appendStudentReportToDoc(
             values: psikotesRows.map((item) => item.psikotesKecermatan ?? 0),
             decimals: 0,
             showLabels: false,
-          },
-        ],
+          }
+        );
+      }
+
+      currentY = drawLineChartSection({
+        doc,
+        title: `Grafik Garis Perkembangan Psikotes (${psikotesRows[0].periodLabel} – ${focusPsi.periodLabel})`,
+        xLabels: psikotesRows.map((item) => item.periodLabel),
+        series: psiTrendSeries,
         yMax: 100,
         currentY,
         pageWidth,
@@ -965,17 +996,27 @@ async function appendStudentReportToDoc(
       });
     } else if (focusPsi) {
       const comparePrevPsi = scope === 'all' ? prevPsi : undefined;
+      const focusHasComps =
+        hasPsiComponents ||
+        Boolean(
+          comparePrevPsi &&
+            (comparePrevPsi.psikotesKecerdasan !== undefined ||
+              comparePrevPsi.psikotesKepribadian !== undefined ||
+              comparePrevPsi.psikotesKecermatan !== undefined)
+        );
       const psiCompSeries: PdfLineSeries[] = [];
       if (comparePrevPsi) {
         psiCompSeries.push({
           name: comparePrevPsi.periodLabel,
           color: [148, 163, 184],
-          values: [
-            comparePrevPsi.psikotesKecerdasan ?? 0,
-            comparePrevPsi.psikotesKepribadian ?? 0,
-            comparePrevPsi.psikotesKecermatan ?? 0,
-            comparePrevPsi.totalNilai,
-          ],
+          values: focusHasComps
+            ? [
+                comparePrevPsi.psikotesKecerdasan ?? 0,
+                comparePrevPsi.psikotesKepribadian ?? 0,
+                comparePrevPsi.psikotesKecermatan ?? 0,
+                comparePrevPsi.totalNilai,
+              ]
+            : [comparePrevPsi.totalNilai],
           dashed: true,
           decimals: 2,
           showLabels: false,
@@ -984,12 +1025,14 @@ async function appendStudentReportToDoc(
       psiCompSeries.push({
         name: focusPsi.periodLabel,
         color: [15, 76, 129],
-        values: [
-          focusPsi.psikotesKecerdasan ?? 0,
-          focusPsi.psikotesKepribadian ?? 0,
-          focusPsi.psikotesKecermatan ?? 0,
-          focusPsi.totalNilai,
-        ],
+        values: focusHasComps
+          ? [
+              focusPsi.psikotesKecerdasan ?? 0,
+              focusPsi.psikotesKepribadian ?? 0,
+              focusPsi.psikotesKecermatan ?? 0,
+              focusPsi.totalNilai,
+            ]
+          : [focusPsi.totalNilai],
         decimals: 2,
         showLabels: true,
       });
@@ -997,9 +1040,11 @@ async function appendStudentReportToDoc(
       currentY = drawLineChartSection({
         doc,
         title: comparePrevPsi
-          ? `Grafik Garis Komponen Psikotes (${focusPsi.periodLabel} vs ${comparePrevPsi.periodLabel})`
-          : `Grafik Garis Komponen Psikotes TNI & POLRI (${focusPsi.periodLabel})`,
-        xLabels: ['Kecerdasan', 'Kepribadian', 'Kecermatan', 'Nilai Akhir'],
+          ? `Grafik Garis Psikotes (${focusPsi.periodLabel} vs ${comparePrevPsi.periodLabel})`
+          : `Grafik Garis Psikotes TNI & POLRI (${focusPsi.periodLabel})`,
+        xLabels: focusHasComps
+          ? ['Kecerdasan', 'Kepribadian', 'Kecermatan', 'Nilai Akhir']
+          : ['Total Nilai Psikotes'],
         series: psiCompSeries,
         yMax: 100,
         currentY,

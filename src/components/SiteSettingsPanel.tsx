@@ -33,6 +33,7 @@ import { compressImageFile, compressLogoFile } from '../lib/imageUtils';
 import { DEFAULT_LOGO_DATA_URI } from '../lib/brandLogo';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap } from './BimbelLocationMap';
+import { requestDeviceGpsPosition } from '../lib/attendance';
 
 interface OperationalCountsSummary {
   students: number;
@@ -616,36 +617,29 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!navigator.geolocation) {
-                        onStatusToast('Browser tidak mendukung geolokasi GPS.', 'error');
-                        return;
+                    onClick={async () => {
+                      try {
+                        const gps = await requestDeviceGpsPosition();
+                        setDraft((prev) => ({
+                          ...prev,
+                          profile: {
+                            ...prev.profile,
+                            latitude: gps.latitude,
+                            longitude: gps.longitude,
+                          },
+                        }));
+                        onStatusToast(
+                          `Koordinat GPS perangkat diterapkan (${gps.latitude}, ${gps.longitude}). Klik Simpan Perubahan.`,
+                          'success'
+                        );
+                      } catch (err) {
+                        onStatusToast(
+                          err instanceof Error
+                            ? err.message
+                            : 'Gagal mengambil GPS perangkat. Pastikan izin lokasi diaktifkan.',
+                          'error'
+                        );
                       }
-                      navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                          const lat = Number(pos.coords.latitude.toFixed(6));
-                          const lng = Number(pos.coords.longitude.toFixed(6));
-                          setDraft((prev) => ({
-                            ...prev,
-                            profile: {
-                              ...prev.profile,
-                              latitude: lat,
-                              longitude: lng,
-                            },
-                          }));
-                          onStatusToast(
-                            `Koordinat GPS perangkat diterapkan (${lat}, ${lng}). Klik Simpan Perubahan.`,
-                            'success'
-                          );
-                        },
-                        () => {
-                          onStatusToast(
-                            'Gagal mengambil GPS perangkat. Pastikan izin lokasi diaktifkan.',
-                            'error'
-                          );
-                        },
-                        { enableHighAccuracy: true, timeout: 10000 }
-                      );
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-[#0F4C81] dark:text-sky-400 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap"
                   >
@@ -1581,24 +1575,21 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
               </h2>
               <button
                 type="button"
-                onClick={() => {
-                  if (!navigator.geolocation) {
-                    onStatusToast('Browser tidak mendukung geolokasi GPS.', 'error');
-                    return;
+                onClick={async () => {
+                  try {
+                    const gps = await requestDeviceGpsPosition();
+                    setBLat(gps.latitude);
+                    setBLng(gps.longitude);
+                    onStatusToast(
+                      `GPS perangkat diterapkan (${gps.latitude}, ${gps.longitude}).`,
+                      'success'
+                    );
+                  } catch (err) {
+                    onStatusToast(
+                      err instanceof Error ? err.message : 'Gagal mengambil GPS perangkat.',
+                      'error'
+                    );
                   }
-                  navigator.geolocation.getCurrentPosition(
-                    (pos) => {
-                      const lat = Number(pos.coords.latitude.toFixed(6));
-                      const lng = Number(pos.coords.longitude.toFixed(6));
-                      setBLat(lat);
-                      setBLng(lng);
-                      onStatusToast(`GPS perangkat diterapkan (${lat}, ${lng}).`, 'success');
-                    },
-                    () => {
-                      onStatusToast('Gagal mengambil GPS perangkat.', 'error');
-                    },
-                    { enableHighAccuracy: true, timeout: 10000 }
-                  );
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-[#0F4C81] dark:text-sky-400 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-200/70 whitespace-nowrap"
               >

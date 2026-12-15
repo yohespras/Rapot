@@ -265,7 +265,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onSelectTab(item.id);
           onCloseMobile();
         }}
-        className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left whitespace-nowrap ${
+        className={`w-full flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors text-left whitespace-nowrap ${
           isActive
             ? 'bg-[#0F4C81] text-white'
             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
@@ -280,7 +280,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 w-[264px] transition-colors">
       {/* Brand Lockup */}
-      <div className="px-5 py-3.5 sm:py-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+      <div className="px-4 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <BintangCendekiaLogo size="sm" />
           <div className="min-w-0">
@@ -303,14 +303,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Scrollable Sidebar Navigation */}
-      <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-3 space-y-0.5">
-        <p className="px-3 pb-1.5 text-xs font-medium text-slate-400 dark:text-slate-500">
+      <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-2.5 space-y-0.5">
+        <p className="px-3 pb-1 text-xs font-medium text-slate-400 dark:text-slate-500">
           Menu {ROLE_LABEL[activeRoleView]}
         </p>
         {visibleMain.map(renderNavButton)}
 
         {visibleInput.length > 0 && (
-          <div className="pt-3 mt-2.5 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
+          <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
             <p className="px-3 pb-1 text-xs font-medium text-slate-400 dark:text-slate-500">
               Menu Input Nilai
             </p>
@@ -319,7 +319,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {visibleSystem.length > 0 && (
-          <div className="pt-3 mt-2.5 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
+          <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
             <p className="px-3 pb-1 text-xs font-medium text-slate-400 dark:text-slate-500">
               Integrasi &amp; Sistem
             </p>
@@ -329,7 +329,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Team IT-only Role Dashboard Preview Switcher */}
         {actualRole === 'team_it' && onSwitchRoleView && (
-          <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 px-2">
+          <div className="pt-2.5 mt-2.5 border-t border-slate-200 dark:border-slate-800 px-2">
             <p className="px-1 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
               Simulasi Tampilan Peran
             </p>
@@ -369,8 +369,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Account Footer */}
-      <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 shrink-0 bg-slate-50/70 dark:bg-slate-900/80">
-        <div className="mb-2.5 sm:mb-3 min-w-0">
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0 bg-slate-50/70 dark:bg-slate-900/80">
+        <div className="mb-2 min-w-0">
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
             {displayName}
           </p>
@@ -384,7 +384,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onLogout}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>Keluar Sesi</span>

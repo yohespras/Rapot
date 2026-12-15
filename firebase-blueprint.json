@@ -277,7 +277,7 @@
     },
     "AttendanceSession": {
       "title": "AttendanceSession",
-      "description": "Active/inactive attendance QR barcode session with 5-minute rotating salt controlled by Team IT, Admin, or Pengajar.",
+      "description": "Active/inactive attendance QR barcode session with configurable rotating salt and time schedule controlled by Team IT, Admin, or Pengajar.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -289,6 +289,10 @@
         "activatedAtIso": { "type": "string", "maxLength": 40 },
         "secretSalt": { "type": "string", "minLength": 6, "maxLength": 64 },
         "rotationMinutes": { "type": "number" },
+        "scheduleEnabled": { "type": "boolean" },
+        "openTime": { "type": "string", "maxLength": 5 },
+        "closeTime": { "type": "string", "maxLength": 5 },
+        "lateAfterTime": { "type": "string", "maxLength": 5 },
         "requireLocation": { "type": "boolean" },
         "locationMode": { "type": "string", "enum": ["BRANCH_AUTO", "FIXED_POINT"] },
         "locationLabel": { "type": "string", "maxLength": 120 },
@@ -306,7 +310,7 @@
     },
     "AttendanceRecord": {
       "title": "AttendanceRecord",
-      "description": "Student attendance check-in record scanned from the active 5-minute rotating barcode with anti-cheat GPS coordinates or verified by staff.",
+      "description": "Student attendance check-in record scanned from the active rotating barcode with punctuality status and anti-cheat GPS coordinates or verified by staff.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -323,6 +327,8 @@
         "checkedInAtIso": { "type": "string", "maxLength": 40 },
         "method": { "type": "string", "enum": ["QR_SCAN", "MANUAL"] },
         "verifiedByName": { "type": "string", "maxLength": 120 },
+        "isLate": { "type": "boolean" },
+        "lateMinutes": { "type": "number" },
         "latitude": { "type": "number" },
         "longitude": { "type": "number" },
         "gpsAccuracyMeters": { "type": "number" },

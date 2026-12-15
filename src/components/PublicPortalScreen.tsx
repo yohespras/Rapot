@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap, LatLngPoint } from './BimbelLocationMap';
+import { requestDeviceGpsPosition } from '../lib/attendance';
 import {
   EducationHistoryRecord,
   GenderType,
@@ -238,31 +239,24 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
     activeLocation.longitude
   );
 
-  const handleDetectVisitorGps = () => {
-    if (!navigator.geolocation) {
-      setGpsError('Perangkat atau browser tidak mendukung layanan GPS.');
-      return;
-    }
+  const handleDetectVisitorGps = async () => {
     setLocatingGps(true);
     setGpsError(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setVisitorCoords({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        });
-        setLocatingGps(false);
-      },
-      (err) => {
-        setLocatingGps(false);
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsError('Izin akses lokasi GPS ditolak oleh browser.');
-        } else {
-          setGpsError('Lokasi GPS perangkat tidak berhasil diambil.');
-        }
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    try {
+      const gps = await requestDeviceGpsPosition();
+      setVisitorCoords({
+        lat: gps.latitude,
+        lng: gps.longitude,
+      });
+    } catch (err) {
+      setGpsError(
+        err instanceof Error
+          ? err.message
+          : 'Lokasi GPS perangkat tidak berhasil diambil.'
+      );
+    } finally {
+      setLocatingGps(false);
+    }
   };
 
   const handleCopyCoordinates = async () => {
