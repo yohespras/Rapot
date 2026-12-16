@@ -1784,10 +1784,15 @@ export function createApiApp(): Express {
         ? allPayments.filter((p) => allowedStudentSet.has(p.studentId))
         : allPayments.sort((a, b) => b.invoiceNo.localeCompare(a.invoiceNo));
 
+      const allRegistrations = getAllFromJsonTable<StudentRegistration>('registrations');
       const registrations = isOperational
-        ? getAllFromJsonTable<StudentRegistration>('registrations').sort((a, b) =>
-            b.id.localeCompare(a.id)
-          )
+        ? allRegistrations.sort((a, b) => b.id.localeCompare(a.id))
+        : isScopedToLinked
+        ? allRegistrations
+            .filter(
+              (r) => r.linkedStudentId && allowedStudentSet.has(r.linkedStudentId)
+            )
+            .sort((a, b) => b.id.localeCompare(a.id))
         : [];
 
       const sessRow = sqlite
@@ -1948,8 +1953,10 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mengubah NID.' });
+      if (actor.role !== 'team_it' && actor.role !== 'admin') {
+        res.status(403).json({
+          error: 'Hanya Team IT atau Admin yang dapat mengubah NID siswa.',
+        });
         return;
       }
       const id = String(req.params.id || '').slice(0, 128);
@@ -1977,8 +1984,10 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mengubah biodata siswa.' });
+      if (actor.role !== 'team_it' && actor.role !== 'admin') {
+        res.status(403).json({
+          error: 'Hanya Team IT atau Admin yang dapat mengubah biodata siswa.',
+        });
         return;
       }
       const id = String(req.params.id || '').slice(0, 128);
@@ -2401,8 +2410,14 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mengubah pendaftar.' });
+      if (
+        actor.role !== 'team_it' &&
+        actor.role !== 'admin' &&
+        actor.role !== 'pengajar'
+      ) {
+        res.status(403).json({
+          error: 'Hanya Team IT, Admin, atau Pengajar yang dapat memproses pendaftaran.',
+        });
         return;
       }
       const id = String(req.params.id || '').slice(0, 128);
@@ -2415,6 +2430,21 @@ export function createApiApp(): Express {
       }
       const current = JSON.parse(row.data_json) as StudentRegistration;
       const updates = req.body as Partial<StudentRegistration>;
+      const isStatusOnlyPatch = Object.keys(updates).every(
+        (key) =>
+          key === 'status' || key === 'adminNotes' || key === 'linkedStudentId'
+      );
+      if (
+        !isStatusOnlyPatch &&
+        actor.role !== 'team_it' &&
+        actor.role !== 'admin'
+      ) {
+        res.status(403).json({
+          error:
+            'Hanya Team IT atau Admin yang dapat mengubah profil, biodata, atau NID siswa.',
+        });
+        return;
+      }
 
       if (typeof updates.nid === 'string') {
         const cleanNid = updates.nid

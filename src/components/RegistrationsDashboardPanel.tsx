@@ -123,10 +123,12 @@ export const RegistrationsDashboardPanel: React.FC<
   isDark = false,
 }) => {
   const canManageForm = roleView === 'team_it';
-  const canMutate = roleView === 'team_it' || roleView === 'pengajar';
-  const canEditFullBiodata =
-    canMutate && (authMode === 'temp' || roleView === 'team_it');
-  const isReadOnlyAdmin = roleView === 'admin';
+  const canEditBiodata =
+    roleView === 'team_it' || (roleView === 'admin' && authMode === 'temp');
+  const canMutate =
+    roleView === 'team_it' || roleView === 'pengajar' || canEditBiodata;
+  const canEditFullBiodata = canEditBiodata;
+  const isReadOnlyAdmin = roleView === 'admin' && authMode !== 'temp';
   const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
 
   // Filter states
@@ -485,7 +487,36 @@ export const RegistrationsDashboardPanel: React.FC<
   };
 
   const handleSaveModalStatus = async () => {
-    if (!selectedReg) return;
+    if (!selectedReg || !canMutate) return;
+    if (!canEditBiodata) {
+      setBusyAction(true);
+      try {
+        const cleanNotes = modalNotes.trim().slice(0, 1000);
+        await onUpdateRegistration(selectedReg.id, {
+          status: modalStatus,
+          adminNotes: cleanNotes,
+        });
+        setSelectedReg((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: modalStatus,
+                adminNotes: cleanNotes,
+              }
+            : null
+        );
+        onStatusToast('Status & catatan pendaftaran berhasil diperbarui.', 'success');
+      } catch (err) {
+        onStatusToast(
+          err instanceof Error ? err.message : 'Gagal memperbarui status.',
+          'error'
+        );
+      } finally {
+        setBusyAction(false);
+      }
+      return;
+    }
+
     const cleanNid = sanitizeNidInput(modalNid);
     if (!cleanNid) {
       onStatusToast(
@@ -912,7 +943,12 @@ export const RegistrationsDashboardPanel: React.FC<
 
       {isReadOnlyAdmin && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
-          Mode Lihat Saja (Admin): Anda dapat memeriksa biodata, grafik, serta mengunduh Excel/PDF/Pas Photo. Perubahan status, penghapusan data, dan pengaturan kolom formulir hanya dapat dilakukan oleh Team IT.
+          Mode Lihat Saja (Admin Cloud): Anda dapat memeriksa biodata, grafik, serta mengunduh Excel/PDF/Pas Photo. Pada mode cloud, pengubahan data dan pengaturan kolom formulir dilakukan oleh Team IT.
+        </div>
+      )}
+      {roleView === 'pengajar' && (
+        <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs text-slate-700 dark:text-slate-300">
+          Mode Pembina / Pengajar: Anda dapat meninjau biodata, mengunduh PDF/Excel/Pas Photo, dan memverifikasi status penerimaan. Perubahan profil, biodata, dan NID hanya dapat dilakukan oleh Team IT atau Admin.
         </div>
       )}
 
@@ -2372,7 +2408,7 @@ export const RegistrationsDashboardPanel: React.FC<
                       </label>
                       <select
                         value={modalBranchId}
-                        disabled={!canMutate}
+                        disabled={!canEditBiodata}
                         onChange={(e) => setModalBranchId(e.target.value)}
                         className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
                       >
@@ -2385,12 +2421,12 @@ export const RegistrationsDashboardPanel: React.FC<
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        NID Siswa (Otomatis · Dapat Diedit)
+                        NID Siswa (Otomatis · Khusus Team IT / Admin)
                       </label>
                       <input
                         type="text"
                         value={modalNid}
-                        disabled={!canMutate}
+                        disabled={!canEditBiodata}
                         onChange={(e) => setModalNid(e.target.value)}
                         placeholder="031-12-2026"
                         maxLength={40}
@@ -2460,7 +2496,7 @@ export const RegistrationsDashboardPanel: React.FC<
                     </div>
                   ) : (
                     <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
-                      Mode Lihat Saja (Admin): Hanya Team IT atau Pengajar yang dapat mengubah status, NID, atau menerima calon siswa.
+                      Mode Lihat Saja: Pengubahan biodata &amp; NID hanya dapat dilakukan oleh Team IT atau Admin.
                     </p>
                   )}
                 </div>

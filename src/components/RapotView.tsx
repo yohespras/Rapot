@@ -75,6 +75,7 @@ import {
 
 interface RapotViewProps {
   roleView: UserRole;
+  authMode?: 'firebase' | 'temp' | 'none' | null;
   students: Student[];
   assessments: Assessment[];
   siteConfig?: SiteConfigData;
@@ -131,6 +132,7 @@ function parseAssessmentDateMeta(period: string, periodLabel: string) {
 
 export const RapotView: React.FC<RapotViewProps> = ({
   roleView,
+  authMode = 'temp',
   students,
   assessments,
   siteConfig,
@@ -149,6 +151,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
   const canEditNotes = roleView === 'team_it' || roleView === 'pengajar';
+  const canEditBiodata =
+    roleView === 'team_it' || (roleView === 'admin' && authMode !== 'firebase');
 
   const accessibleStudents = useMemo(() => {
     if (!isLearnerSide) return students;
@@ -1051,7 +1055,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-400 font-medium mb-1">
               <Lock className="w-3.5 h-3.5" />
-              <span>Daftar Peserta (Edit Biodata &amp; NID khusus Team IT / Pengajar)</span>
+              <span>Daftar Peserta (Edit Biodata &amp; NID khusus Team IT / Admin)</span>
             </div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
               Tabel Rapot &amp; Grafik Semua Peserta
@@ -1081,7 +1085,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 </button>
               )}
 
-            {canEditNotes && (onUpdateStudentNid || onUpdateStudentBiodata) && (
+            {canEditBiodata && (onUpdateStudentNid || onUpdateStudentBiodata) && (
               <button
                 type="button"
                 onClick={() => setShowNidManager((prev) => !prev)}
@@ -1103,7 +1107,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
         </div>
 
         {/* Collapsible NID & Biodata Manager for All Active Students (Putra & Putri Separated) */}
-        {showNidManager && canEditNotes && (onUpdateStudentNid || onUpdateStudentBiodata) && (
+        {showNidManager && canEditBiodata && (onUpdateStudentNid || onUpdateStudentBiodata) && (
           <div className="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-900/60 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
@@ -1707,7 +1711,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                       <BarChart2 className="w-3.5 h-3.5" />
                                       <span>Lihat Grafik</span>
                                     </button>
-                                    {canEditNotes && onUpdateStudentBiodata && row.student && (
+                                    {canEditBiodata && onUpdateStudentBiodata && row.student && (
                                       <button
                                         type="button"
                                         onClick={() => setEditingBiodataStudent(row.student!)}
@@ -2021,7 +2025,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
               {selectedStudent.name}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-              {editingNid && canEditNotes && onUpdateStudentNid ? (
+              {editingNid && canEditBiodata && onUpdateStudentNid ? (
                 <div className="inline-flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-slate-700 dark:text-slate-200">
                     NID:
@@ -2060,7 +2064,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 font-mono font-semibold text-[#0F4C81] dark:text-sky-300">
                     NID: {getStudentNid(selectedStudent)}
                   </span>
-                  {canEditNotes && onUpdateStudentNid && (
+                  {canEditBiodata && onUpdateStudentNid && (
                     <button
                       type="button"
                       onClick={() => {
@@ -2074,7 +2078,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       <span>Edit NID</span>
                     </button>
                   )}
-                  {canEditNotes && onUpdateStudentBiodata && (
+                  {canEditBiodata && onUpdateStudentBiodata && (
                     <button
                       type="button"
                       onClick={() => setEditingBiodataStudent(selectedStudent)}

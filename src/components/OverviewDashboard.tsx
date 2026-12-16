@@ -23,6 +23,7 @@ import {
   UserPlus,
   Wallet,
   QrCode,
+  User,
 } from 'lucide-react';
 import {
   Assessment,
@@ -314,11 +315,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-8">
       {/* Header Banner */}
-      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-        <div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+      <div className="flex flex-col gap-4 pb-5 sm:pb-6 border-b border-slate-200 dark:border-slate-800">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
             <span>Bintang Cendekia</span>
             <span aria-hidden="true">·</span>
             <span>
@@ -331,15 +332,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </>
             )}
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
             {roleHeadline[roleView].title}
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-3xl leading-relaxed">
             {roleHeadline[roleView].subtitle}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5">
           {canOpenAttendance && (
             <button
               type="button"
@@ -380,6 +381,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               <span>Input Nilai</span>
             </button>
           )}
+          {isLearnerSide && (
+            <button
+              type="button"
+              onClick={() => onNavigate('student-profile', scopedStudents[0]?.id)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <User className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+              <span>Profil &amp; Biodata</span>
+            </button>
+          )}
           {roleView !== 'bendahara' && (
             <>
               <button
@@ -404,10 +415,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       </div>
 
       {canViewFinance && (
-        <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
+        <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
             <Wallet className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
-            <div>
+            <div className="min-w-0">
               <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 Ringkasan Administrasi Pembayaran
               </p>
@@ -507,8 +518,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       </div>
 
       {/* Main Chart + Leaders Split */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <div className="xl:col-span-2 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 xl:gap-6">
+        <div className="lg:col-span-2 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">

@@ -368,8 +368,8 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0 flex-1">
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
             Sinkronisasi Real-Time Google Sheets &amp; Drive
           </h1>
@@ -378,7 +378,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
             dan kelola arsip Drive.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={loadDriveFiles}

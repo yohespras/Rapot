@@ -19,6 +19,7 @@ import {
   Table2,
   QrCode,
   BookOpen,
+  User,
   X,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
@@ -26,6 +27,7 @@ import { UserRole } from '../types';
 
 export type NavTab =
   | 'overview'
+  | 'student-profile'
   | 'attendance'
   | 'rapot'
   | 'rekap-download'
@@ -110,6 +112,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Ringkasan Dashboard',
       icon: LayoutDashboard,
       roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      group: 'main',
+    },
+    {
+      id: 'student-profile',
+      label: 'Profil & Biodata',
+      icon: User,
+      roles: ['team_it', 'admin', 'pengajar', 'murid', 'orang_tua'],
       group: 'main',
     },
     {

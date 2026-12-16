@@ -26,6 +26,9 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  LayoutDashboard,
+  FileBarChart2,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
@@ -168,6 +171,7 @@ import {
 } from './components/RegistrationsDashboardPanel';
 import { PaymentsPanel } from './components/PaymentsPanel';
 import { AttendancePanel } from './components/AttendancePanel';
+import { StudentProfilePanel } from './components/StudentProfilePanel';
 import { TeamItGuidePanel } from './components/TeamItGuidePanel';
 import { ConfirmModal } from './components/ConfirmModal';
 
@@ -4086,6 +4090,13 @@ function MainApp() {
       return;
     }
     if (
+      activeTab === 'student-profile' &&
+      effectiveRoleView === 'bendahara'
+    ) {
+      setActiveTab('overview');
+      return;
+    }
+    if (
       activeTab === 'attendance' &&
       effectiveRoleView !== 'team_it' &&
       effectiveRoleView !== 'admin' &&
@@ -4231,6 +4242,7 @@ function MainApp() {
     if (nextRole === 'orang_tua') {
       if (
         activeTab !== 'overview' &&
+        activeTab !== 'student-profile' &&
         activeTab !== 'rapot' &&
         activeTab !== 'calendar' &&
         !(isFinanceTab && nextFinance !== 'none')
@@ -4382,6 +4394,7 @@ function MainApp() {
 
   const tabTitles: Record<NavTab, string> = {
     overview: 'Ringkasan Dashboard',
+    'student-profile': 'Profil & Biodata Siswa',
     attendance: 'Absensi Barcode & Jadwal',
     rapot: 'Rapot Digital & Grafik PDF',
     'rekap-download': 'Unduh Semua Rekapan Nilai',
@@ -4446,10 +4459,11 @@ function MainApp() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg shrink-0"
+              className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-1 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-slate-100 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700 rounded-lg shrink-0 whitespace-nowrap"
               aria-label="Buka menu navigasi"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
+              <span className="text-xs font-semibold">Menu</span>
             </button>
             <button
               type="button"
@@ -4589,9 +4603,27 @@ function MainApp() {
                 />
               )}
 
+            {activeTab === 'student-profile' &&
+              effectiveRoleView !== 'bendahara' && (
+                <StudentProfilePanel
+                  roleView={effectiveRoleView}
+                  authMode={authMode}
+                  students={students}
+                  piiMap={piiMap}
+                  registrations={registrations}
+                  siteConfig={siteConfig}
+                  linkedStudentIds={effectiveLinkedIds}
+                  canViewFinance={canViewFinance}
+                  initialStudentId={rapotFocusStudentId}
+                  onUpdateStudentBiodata={handleUpdateStudentBiodata}
+                  onNavigate={handleNavigate}
+                />
+              )}
+
             {activeTab === 'rapot' && (
               <RapotView
                 roleView={effectiveRoleView}
+                authMode={authMode}
                 students={students}
                 assessments={assessmentsWithRanks}
                 siteConfig={siteConfig}
@@ -4748,6 +4780,64 @@ function MainApp() {
             )}
           </div>
         </main>
+
+        {/* Mobile Bottom Quick Bar (ensures Murid, Orang Tua & Staff always have visible navigation on mobile/tablet) */}
+        <nav
+          aria-label="Navigasi cepat mobile"
+          className="lg:hidden bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around gap-1 shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => handleNavigate('overview')}
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'overview'
+                ? 'text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <LayoutDashboard className="w-4 h-4" />
+            <span>Beranda</span>
+          </button>
+
+          {effectiveRoleView !== 'bendahara' && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleNavigate('student-profile')}
+                className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'student-profile'
+                    ? 'text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <UserIcon className="w-4 h-4" />
+                <span>Profil</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNavigate('rapot')}
+                className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'rapot'
+                    ? 'text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <FileBarChart2 className="w-4 h-4" />
+                <span>Rapot</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className="flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap"
+          >
+            <Menu className="w-4 h-4" />
+            <span>Menu</span>
+          </button>
+        </nav>
       </div>
 
       {/* Confirmation Dialog for Mutating Workspace Actions */}

@@ -556,18 +556,18 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <div className="flex flex-col gap-4">
         <div className="min-w-0">
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
             Unduh Semua Rekapan Nilai (Putra &amp; Putri Terpisah)
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-3xl">
             Data Putra dan Putri dipisahkan otomatis di pratinjau, sheet Excel
             (.xlsx), tabel PDF Rekapan Master, maupun unduhan khusus Putra/Putri.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => handleDownloadExcel()}
