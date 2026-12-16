@@ -14,10 +14,14 @@ import {
   Sparkles,
   Copy,
   Check,
+  ShieldCheck,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { TempAuthStatus, UserAccount } from '../types';
-import { fetchTempAuthStatus } from '../lib/tempAuthApi';
+import {
+  fetchTempAuthStatus,
+  TempPinChallengeResponse,
+} from '../lib/tempAuthApi';
 import {
   generateCryptoTempPassword,
   sanitizeUsernameInput,
@@ -33,9 +37,13 @@ interface LoginScreenProps {
   onTempBootstrap: (params: {
     username: string;
     password: string;
+    pin: string;
     displayName: string;
     durationHours: number | null;
   }) => Promise<void>;
+  pendingPinChallenge?: TempPinChallengeResponse | null;
+  onVerifyTempPin?: (challengeToken: string, pin: string) => Promise<void>;
+  onCancelPinChallenge?: () => void;
   isLoading: boolean;
   errorMessage: string | null;
   pendingAccount?: UserAccount | null;
@@ -56,6 +64,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onGoogleLogin,
   onTempLogin,
   onTempBootstrap,
+  pendingPinChallenge = null,
+  onVerifyTempPin,
+  onCancelPinChallenge,
   isLoading,
   errorMessage,
   pendingAccount,
@@ -82,10 +93,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
+  // 2nd-layer 6-digit PIN verification / initial setup state
+  const [pinInput, setPinInput] = useState('');
+  const [pinConfirmInput, setPinConfirmInput] = useState('');
+  const [showPinInput, setShowPinInput] = useState(false);
+
   // First-run Team IT temporary credential claim form state
   const [bootDisplayName, setBootDisplayName] = useState('Team IT Utama');
   const [bootUsername, setBootUsername] = useState('teamit');
   const [bootPassword, setBootPassword] = useState('');
+  const [bootPin, setBootPin] = useState('');
   const [showBootPassword, setShowBootPassword] = useState(false);
   const [bootDurationHours, setBootDurationHours] = useState<number>(0);
   const [copiedBoot, setCopiedBoot] = useState(false);
@@ -169,6 +186,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLocalError(null);
     const cleanUser = sanitizeUsernameInput(bootUsername);
     const cleanPass = bootPassword.trim();
+    const cleanPin = bootPin.replace(/\D/g, '').slice(0, 6);
     if (cleanUser.length < 3) {
       setLocalError(
         'Username minimal 3 karakter (huruf kecil, angka, titik, -, _).'
@@ -179,11 +197,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setLocalError('Password minimal 6 karakter.');
       return;
     }
+    if (!/^\d{6}$/.test(cleanPin)) {
+      setLocalError('PIN keamanan ke-2 wajib terdiri dari tepat 6 angka.');
+      return;
+    }
     setSubmitting(true);
     try {
       await onTempBootstrap({
         username: cleanUser,
         password: cleanPass,
+        pin: cleanPin,
         displayName: bootDisplayName.trim() || 'Team IT Utama',
         durationHours: bootDurationHours === 0 ? null : bootDurationHours,
       });
@@ -192,6 +215,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         err instanceof Error
           ? err.message
           : 'Gagal membuat akun pertama.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePinChallengeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingPinChallenge || !onVerifyTempPin) return;
+    setLocalError(null);
+    const cleanPin = pinInput.replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) {
+      setLocalError('PIN keamanan wajib terdiri dari tepat 6 angka.');
+      return;
+    }
+    if (pendingPinChallenge.requiresPinSetup) {
+      const cleanConfirm = pinConfirmInput.replace(/\D/g, '').slice(0, 6);
+      if (cleanPin !== cleanConfirm) {
+        setLocalError('Konfirmasi PIN 6 angka tidak cocok.');
+        return;
+      }
+    }
+    setSubmitting(true);
+    try {
+      await onVerifyTempPin(pendingPinChallenge.challengeToken, cleanPin);
+      setPinInput('');
+      setPinConfirmInput('');
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : 'Verifikasi PIN 6 angka gagal.'
       );
     } finally {
       setSubmitting(false);
@@ -226,7 +281,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleCopyBootCreds = async () => {
     const text = `Akun Team IT\nUsername: ${sanitizeUsernameInput(
       bootUsername
-    )}\nPassword: ${bootPassword.trim()}`;
+    )}\nPassword: ${bootPassword.trim()}\nPIN 6 Angka: ${bootPin.replace(/\D/g, '').slice(0, 6) || '-'}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedBoot(true);
@@ -400,7 +455,122 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
             )}
 
-            {allowTeamItBootstrap &&
+            {pendingPinChallenge ? (
+              <form
+                onSubmit={handlePinChallengeSubmit}
+                className="space-y-3.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-4"
+              >
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>
+                      {pendingPinChallenge.requiresPinSetup
+                        ? 'Pengaman Ke-2: Buat PIN 6 Angka'
+                        : 'Verifikasi Pengaman Ke-2 (PIN 6 Angka)'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Akun <strong>@{pendingPinChallenge.userPreview.username}</strong> (
+                    {pendingPinChallenge.userPreview.displayName}).{' '}
+                    {pendingPinChallenge.requiresPinSetup
+                      ? 'Akun ini belum memiliki PIN keamanan. Tetapkan PIN 6 angka pribadi untuk login berikutnya.'
+                      : 'Masukkan PIN 6 angka Anda untuk melanjutkan masuk ke dasbor.'}
+                  </p>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="login-pin-code"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      {pendingPinChallenge.requiresPinSetup
+                        ? 'Buat PIN 6 Angka'
+                        : 'PIN Keamanan (6 Angka)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowPinInput((p) => !p)}
+                      className="text-[11px] font-medium text-[#0F4C81] dark:text-sky-400 hover:underline"
+                    >
+                      {showPinInput ? 'Sembunyikan' : 'Tampilkan'}
+                    </button>
+                  </div>
+                  <input
+                    id="login-pin-code"
+                    type={showPinInput ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    value={pinInput}
+                    onChange={(e) =>
+                      setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="••••••"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    className="w-full px-3.5 py-2.5 text-center text-lg tracking-[0.45em] font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    required
+                  />
+                </div>
+
+                {pendingPinChallenge.requiresPinSetup && (
+                  <div>
+                    <label
+                      htmlFor="login-pin-confirm"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Ulangi PIN 6 Angka
+                    </label>
+                    <input
+                      id="login-pin-confirm"
+                      type={showPinInput ? 'text' : 'password'}
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      value={pinConfirmInput}
+                      onChange={(e) =>
+                        setPinConfirmInput(
+                          e.target.value.replace(/\D/g, '').slice(0, 6)
+                        )
+                      }
+                      placeholder="••••••"
+                      autoComplete="off"
+                      className="w-full px-3.5 py-2.5 text-center text-lg tracking-[0.45em] font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      required
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy || pinInput.length !== 6}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F4C81] text-white text-sm font-semibold rounded-lg hover:bg-[#0c3d68] transition-colors disabled:opacity-60"
+                >
+                  <span>
+                    {submitting
+                      ? 'Memverifikasi PIN...'
+                      : pendingPinChallenge.requiresPinSetup
+                      ? 'Simpan PIN & Masuk'
+                      : 'Verifikasi PIN & Masuk'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinInput('');
+                    setPinConfirmInput('');
+                    setLocalError(null);
+                    onCancelPinChallenge?.();
+                  }}
+                  className="w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  Kembali / Ganti Akun
+                </button>
+              </form>
+            ) : allowTeamItBootstrap &&
             !participantOnly &&
             authStatus?.bootstrapRequired &&
             showBootstrapForm ? (
@@ -547,6 +717,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       )}
                     </button>
                   </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="boot-pin"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    PIN Pengaman Ke-2 (Wajib 6 Angka)
+                  </label>
+                  <input
+                    id="boot-pin"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    value={bootPin}
+                    onChange={(e) =>
+                      setBootPin(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="Contoh: 123456"
+                    autoComplete="off"
+                    className="w-full px-3 py-2 text-sm font-mono tracking-[0.35em] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    required
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    PIN 6 angka diminta sebagai pengaman kedua setelah password, dan akun Team IT hanya dibuat 1x.
+                  </p>
                 </div>
 
                 <button

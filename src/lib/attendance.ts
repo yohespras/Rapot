@@ -690,3 +690,73 @@ export function parseCoordinatesOrMapsUrl(
   return null;
 }
 
+export function detectAttendanceDeviceLabel(): string {
+  if (typeof navigator === 'undefined') {
+    return 'Perangkat Web';
+  }
+  const ua = String(navigator.userAgent || '');
+  const uaData = (
+    navigator as unknown as {
+      userAgentData?: {
+        mobile?: boolean;
+        platform?: string;
+        model?: string;
+      };
+    }
+  ).userAgentData;
+
+  let deviceOs = 'Perangkat Lain';
+  if (/iPad/i.test(ua)) {
+    deviceOs = 'iPad (iPadOS)';
+  } else if (/iPhone/i.test(ua)) {
+    deviceOs = 'iPhone (iOS)';
+  } else if (/Android/i.test(ua)) {
+    const androidModelMatch = ua.match(/Android[^;]*;\s*([^)]+)\)/i);
+    const rawModel = androidModelMatch?.[1]
+      ? androidModelMatch[1]
+          .replace(/Build\/.*$/i, '')
+          .replace(/\b(wv|U|Linux|Mobile)\b/gi, '')
+          .trim()
+      : '';
+    const cleanModel =
+      rawModel &&
+      rawModel.length >= 2 &&
+      rawModel.length <= 36 &&
+      !/^K$/i.test(rawModel)
+        ? rawModel
+        : '';
+    deviceOs = cleanModel ? `HP Android (${cleanModel})` : 'HP Android';
+  } else if (/CrOS/i.test(ua)) {
+    deviceOs = 'Chromebook';
+  } else if (/Windows/i.test(ua) || /Windows/i.test(uaData?.platform || '')) {
+    deviceOs = 'PC/Laptop Windows';
+  } else if (/Macintosh|Mac OS X/i.test(ua) || /macOS/i.test(uaData?.platform || '')) {
+    deviceOs = 'MacBook / macOS';
+  } else if (/Linux/i.test(ua)) {
+    deviceOs = uaData?.mobile ? 'HP Linux' : 'PC Linux';
+  }
+
+  let browser = 'Browser Web';
+  if (/EdgA?|EdgiOS/i.test(ua)) {
+    browser = 'Edge';
+  } else if (/SamsungBrowser/i.test(ua)) {
+    browser = 'Samsung Internet';
+  } else if (/OPR|Opera/i.test(ua)) {
+    browser = 'Opera';
+  } else if (/MiuiBrowser/i.test(ua)) {
+    browser = 'Mi Browser';
+  } else if (/Firefox|FxiOS/i.test(ua)) {
+    browser = 'Firefox';
+  } else if (/CriOS|Chrome/i.test(ua)) {
+    browser = 'Chrome';
+  } else if (/Safari/i.test(ua)) {
+    browser = 'Safari';
+  }
+
+  const label = `${deviceOs} · ${browser}`.trim();
+  return label.slice(0, 150) || 'Perangkat Web';
+}
+
+export function formatManualStaffDeviceLabel(): string {
+  return `Input Staf (${detectAttendanceDeviceLabel()})`.slice(0, 160);
+}

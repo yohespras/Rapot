@@ -31,6 +31,7 @@ export interface UserAccount {
   branchId?: string;
   branchName?: string;
   canEditBiodata?: boolean;
+  canEditGrades?: boolean;
   status: AccountStatus;
   claimedInviteCode?: string;
   createdAt?: unknown;
@@ -442,6 +443,7 @@ export interface AttendanceRecord {
   distanceMeters?: number;
   locationVerified?: boolean;
   locationLabel?: string;
+  deviceInfo?: string;
   authorizedUids: string[];
   createdBy: string;
   createdAt?: unknown;
@@ -458,6 +460,8 @@ export interface TemporaryAccount {
   branchId?: string;
   branchName?: string;
   canEditBiodata?: boolean;
+  canEditGrades?: boolean;
+  hasPin?: boolean;
   status: 'active' | 'disabled';
   expiresAt: string | null;
   createdBy: string;
@@ -482,5 +486,6 @@ export interface TemporaryAccountCredentialExport extends TemporaryAccount {
 export interface TempAuthStatus {
   bootstrapRequired: boolean;
   envConfigured: boolean;
+  hasTeamItAccount?: boolean;
 }
 

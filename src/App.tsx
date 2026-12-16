@@ -29,6 +29,8 @@ import {
   LayoutDashboard,
   FileBarChart2,
   User as UserIcon,
+  KeyRound,
+  X,
 } from 'lucide-react';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
@@ -92,7 +94,9 @@ import {
   DEFAULT_ATTENDANCE_LATE_AFTER_TIME,
   DEFAULT_ATTENDANCE_OPEN_TIME,
   DEFAULT_ATTENDANCE_RADIUS_METERS,
+  detectAttendanceDeviceLabel,
   evaluateAttendanceSchedule,
+  formatManualStaffDeviceLabel,
   generateAttendanceSalt,
   getCurrentSlotIndex,
   getTodayDateKey,
@@ -111,6 +115,7 @@ import {
   deleteWorkspacePayment,
   deleteWorkspaceRegistration,
   fetchPublicSiteConfig,
+  fetchTempAuthStatus,
   fetchTempAccounts,
   fetchTempAccountsExport,
   fetchTempSessionMe,
@@ -128,12 +133,15 @@ import {
   saveWorkspaceSyncConfig,
   saveWorkspaceTeacherNote,
   submitPublicRegistration,
+  TempPinChallengeResponse,
   TempSessionUser,
   toggleWorkspaceStudentSelfEdit,
+  updateOwnTempPin,
   updateTempAccount,
   updateWorkspaceRegistration,
   updateWorkspaceStudentBiodata,
   updateWorkspaceStudentNid,
+  verifyTempPin,
 } from './lib/tempAuthApi';
 import {
   NOVEMBER_2026_PARTICIPANTS,
@@ -147,6 +155,7 @@ import type { StudentBiodataUpdatePayload } from './components/StudentBiodataMod
 import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
 import {
   buildBranchFilterOptions,
+  isCentralBranchId,
   resolveAssessmentBranch,
   resolveBranchSelection,
   resolveRegistrationBranch,
@@ -288,6 +297,14 @@ function MainApp() {
   const [tempToken, setTempToken] = useState<string | null>(null);
   const [tempUsername, setTempUsername] = useState('');
   const [tempAccounts, setTempAccounts] = useState<TemporaryAccount[]>([]);
+  const [pendingPinChallenge, setPendingPinChallenge] =
+    useState<TempPinChallengeResponse | null>(null);
+  const [tempHasTeamItAccount, setTempHasTeamItAccount] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalCurrent, setPinModalCurrent] = useState('');
+  const [pinModalNew, setPinModalNew] = useState('');
+  const [pinModalConfirm, setPinModalConfirm] = useState('');
+  const [pinModalSaving, setPinModalSaving] = useState(false);
   const [isParticipantLink] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -408,7 +425,7 @@ function MainApp() {
   const [invitesList, setInvitesList] = useState<RoleInvite[]>([]);
   const [syncConfig, setSyncConfig] = useState<SyncConfig | null>(null);
   const [piiMap, setPiiMap] = useState<Record<string, StudentSensitivePii>>({});
-  const [, setWorkspaceConnected] = useState(false);
+  const [workspaceConnected, setWorkspaceConnected] = useState(false);
 
   const authModeRef = useRef<'none' | 'firebase' | 'temp'>('none');
   useEffect(() => {
@@ -504,6 +521,11 @@ function MainApp() {
       }
     };
     void loadPublicConfig();
+    void fetchTempAuthStatus()
+      .then((status) => setTempHasTeamItAccount(Boolean(status.hasTeamItAccount)))
+      .catch(() => {
+        // Ignore transient status failure
+      });
 
     const restoreTempSession = async () => {
       try {
@@ -591,6 +613,7 @@ function MainApp() {
             'branchId',
             'branchName',
             'canEditBiodata',
+            'canEditGrades',
             'status',
             'claimedInviteCode',
             'createdAt',
@@ -745,11 +768,14 @@ function MainApp() {
     const isBootOwner = firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL;
     const isTeamIt = userAccount.role === 'team_it';
     const isViewAdmin = userAccount.role === 'admin';
+    const isCentralAdminUser =
+      isViewAdmin && isCentralBranchId(userAccount.branchId);
+    const hasFullReadScope = isBootOwner || isCentralAdminUser;
     const isStaffOperational =
       isTeamIt || isViewAdmin || userAccount.role === 'pengajar';
 
     const userFinanceLevel =
-      isTeamIt
+      isTeamIt || isCentralAdminUser
         ? 'manage'
         : isViewAdmin
         ? 'none'
@@ -758,20 +784,21 @@ function MainApp() {
         : userAccount.financeAccess ??
           getDefaultFinanceAccessForRole(userAccount.role);
     const canReadPayments =
-      !isViewAdmin &&
-      (isTeamIt ||
-        userAccount.role === 'bendahara' ||
-        userFinanceLevel === 'view' ||
-        userFinanceLevel === 'manage');
+      isTeamIt ||
+      isCentralAdminUser ||
+      (!isViewAdmin &&
+        (userAccount.role === 'bendahara' ||
+          userFinanceLevel === 'view' ||
+          userFinanceLevel === 'manage'));
 
-    const studentsQuery = isBootOwner
+    const studentsQuery = hasFullReadScope
       ? collection(db, 'students')
       : query(
           collection(db, 'students'),
           where('authorizedUids', 'array-contains', uid)
         );
 
-    const assessmentsQuery = isBootOwner
+    const assessmentsQuery = hasFullReadScope
       ? collection(db, 'assessments')
       : isStaffOperational
       ? query(
@@ -784,14 +811,14 @@ function MainApp() {
           where('authorizedUids', 'array-contains', uid)
         );
 
-    const paymentsQuery = isBootOwner
+    const paymentsQuery = hasFullReadScope
       ? collection(db, 'payments')
       : query(
           collection(db, 'payments'),
           where('authorizedUids', 'array-contains', uid)
         );
 
-    const attendanceRecordsQuery = isBootOwner
+    const attendanceRecordsQuery = hasFullReadScope
       ? collection(db, 'attendanceRecords')
       : userAccount.role === 'murid'
       ? query(
@@ -960,6 +987,9 @@ function MainApp() {
               prev.role === latestAcc.role &&
               prev.financeAccess === latestAcc.financeAccess &&
               prev.displayName === latestAcc.displayName &&
+              prev.branchId === latestAcc.branchId &&
+              Boolean(prev.canEditBiodata) === Boolean(latestAcc.canEditBiodata) &&
+              Boolean(prev.canEditGrades) === Boolean(latestAcc.canEditGrades) &&
               prev.linkedStudentIds.join(',') === latestAcc.linkedStudentIds.join(',')
             ) {
               return prev;
@@ -976,7 +1006,7 @@ function MainApp() {
       }
     );
 
-    if (isTeamIt || isViewAdmin) {
+    if (isTeamIt) {
       void firebaseUser
         .getIdToken()
         .then((idTok) => fetchTempAccounts(idTok))
@@ -1003,7 +1033,7 @@ function MainApp() {
       setInvitesList([]);
     }
 
-    if (isStaffOperational) {
+    if (isTeamIt || userAccount.role === 'pengajar') {
       unsubSync = onSnapshot(
         doc(db, 'syncConfigs', 'main'),
         (snap) => {
@@ -1012,8 +1042,12 @@ function MainApp() {
         (error) =>
           handleFirestoreError(error, OperationType.GET, 'syncConfigs/main')
       );
+    } else {
+      setSyncConfig(null);
+    }
 
-      const regsQuery = isBootOwner
+    if (isStaffOperational) {
+      const regsQuery = hasFullReadScope
         ? collection(db, 'registrations')
         : query(
             collection(db, 'registrations'),
@@ -1062,7 +1096,7 @@ function MainApp() {
   ) => {
     const boot = await fetchWorkspaceBootstrap(token);
     let tempList: TemporaryAccount[] = [];
-    if (user.role === 'team_it' || user.role === 'admin') {
+    if (user.role === 'team_it') {
       try {
         tempList = await fetchTempAccounts(token);
       } catch {
@@ -1079,6 +1113,7 @@ function MainApp() {
     }
     setFirebaseUser(null);
     setWorkspaceConnected(false);
+    setPendingPinChallenge(null);
     setTempUsername(`@${user.username}`);
     setPreAuthView('profile');
     setUserAccount({
@@ -1090,8 +1125,12 @@ function MainApp() {
       branchId: user.branchId,
       branchName: user.branchName,
       canEditBiodata: Boolean(user.canEditBiodata),
+      canEditGrades: Boolean(user.canEditGrades),
       status: 'active',
     });
+    if (user.role === 'team_it') {
+      setTempHasTeamItAccount(true);
+    }
     setSimulatedAdminBranchId('ALL');
     setActiveRoleView(user.role);
     setActiveTab('overview');
@@ -1161,31 +1200,49 @@ function MainApp() {
   ) => {
     setLoginError(null);
     const activePortal =
-      portal ?? (isTeamItLink && !isParticipantLink ? 'teamit' : isParticipantLink ? 'peserta' : undefined);
-    const { token, user } = await loginWithTempAccount(
-      username,
-      password,
-      activePortal
+      portal ??
+      (isTeamItLink && !isParticipantLink
+        ? 'teamit'
+        : isParticipantLink
+        ? 'peserta'
+        : undefined);
+    const res = await loginWithTempAccount(username, password, activePortal);
+    if ('requiresPin' in res && res.requiresPin) {
+      setPendingPinChallenge(res);
+      return;
+    }
+    await hydrateTempSession(
+      res.token,
+      res.user,
+      `Masuk sebagai ${res.user.displayName}.`
     );
+  };
+
+  const handleVerifyTempPin = async (challengeToken: string, pin: string) => {
+    setLoginError(null);
+    const { token, user } = await verifyTempPin(challengeToken, pin);
+    setPendingPinChallenge(null);
     await hydrateTempSession(
       token,
       user,
-      `Masuk sebagai ${user.displayName}.`
+      `Verifikasi PIN berhasil. Masuk sebagai ${user.displayName}.`
     );
   };
 
   const handleTempBootstrap = async (params: {
     username: string;
     password: string;
+    pin: string;
     displayName: string;
     durationHours: number | null;
   }) => {
     setLoginError(null);
     const { token, user } = await bootstrapTempTeamIt(params);
+    setTempHasTeamItAccount(true);
     await hydrateTempSession(
       token,
       user,
-      `Akun Team IT (@${user.username}) berhasil diaktifkan.`
+      `Akun Team IT (@${user.username}) berhasil diaktifkan dengan PIN 6 angka.`
     );
   };
 
@@ -1197,6 +1254,7 @@ function MainApp() {
       if (res) {
         setAuthMode('firebase');
         setTempToken(null);
+        setPendingPinChallenge(null);
         setTempUsername('');
         setPreAuthView('profile');
         setFirebaseUser(res.user);
@@ -1219,6 +1277,8 @@ function MainApp() {
     }
     setAuthMode('none');
     setTempToken(null);
+    setPendingPinChallenge(null);
+    setPinModalOpen(false);
     try {
       sessionStorage.removeItem('bc_temp_session_token_v1');
     } catch {
@@ -1485,8 +1545,11 @@ function MainApp() {
   };
 
   const handleDeleteAssessment = async (assessmentId: string) => {
-    if (userAccount?.role !== 'team_it') {
-      const msg = 'Hanya Team IT yang dapat menghapus data rapot.';
+    const canDeleteAss =
+      userAccount?.role === 'team_it' ||
+      (userAccount?.role === 'admin' && isCentralBranchId(userAccount.branchId));
+    if (!canDeleteAss) {
+      const msg = 'Hanya Team IT atau Admin Pusat yang dapat menghapus data rapot.';
       showToast(msg, 'error');
       throw new Error(msg);
     }
@@ -1792,7 +1855,13 @@ function MainApp() {
   };
 
   const handlePullRowsFromSheet = async (rows: string[][]): Promise<number> => {
-    if (!firebaseUser || rows.length <= 1) return 0;
+    if (rows.length <= 1) return 0;
+    const actorUid =
+      authMode === 'temp'
+        ? userAccount?.uid || 'temp-teamit'
+        : firebaseUser?.uid;
+    if (!actorUid) return 0;
+
     const studentByIdMap = new Map(students.map((s) => [s.id, s]));
     const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
     const pulledItems: Assessment[] = [];
@@ -1831,7 +1900,7 @@ function MainApp() {
       const stuBranch = resolveStudentBranch(stu, siteConfig);
 
       const authUids = Array.from(
-        new Set([...(stu.authorizedUids || []), firebaseUser.uid])
+        new Set([...(stu.authorizedUids || []), actorUid])
       ).slice(0, 50);
 
       pulledItems.push({
@@ -1848,8 +1917,8 @@ function MainApp() {
         totalNilai,
         published: true,
         authorizedUids: authUids,
-        createdBy: existingAssessmentMap.get(id)?.createdBy || firebaseUser.uid,
-        updatedBy: firebaseUser.uid,
+        createdBy: existingAssessmentMap.get(id)?.createdBy || actorUid,
+        updatedBy: actorUid,
         ...(lari !== undefined && !Number.isNaN(lari) ? { lari } : {}),
         ...(pullUpOrChinning !== undefined && !Number.isNaN(pullUpOrChinning)
           ? { pullUpOrChinning }
@@ -1868,11 +1937,39 @@ function MainApp() {
     if (pulledItems.length === 0) return 0;
 
     const pulledIds = new Set(pulledItems.map((p) => p.id));
+    const affectedGroupKeys = new Set(
+      pulledItems.map((p) =>
+        getAssessmentRankGroupKey(p, studentByIdMap.get(p.studentId))
+      )
+    );
     const rankedList = recomputeAllAssessmentRankings(
       [...assessments.filter((a) => !pulledIds.has(a.id)), ...pulledItems],
       students,
       siteConfig
     );
+
+    if (authMode === 'temp' && tempToken) {
+      const itemsToPersist = rankedList.filter((a) => {
+        if (pulledIds.has(a.id)) return true;
+        const prev = existingAssessmentMap.get(a.id);
+        if (!prev) return false;
+        const stu = studentByIdMap.get(a.studentId);
+        if (!affectedGroupKeys.has(getAssessmentRankGroupKey(a, stu))) {
+          return false;
+        }
+        return (
+          prev.ranking !== a.ranking ||
+          prev.branchRanking !== a.branchRanking ||
+          prev.branchId !== a.branchId ||
+          prev.branchName !== a.branchName
+        );
+      });
+      await batchWorkspaceAssessments(tempToken, itemsToPersist);
+      setAssessments(rankedList);
+      return pulledItems.length;
+    }
+
+    if (!firebaseUser) return 0;
     const rankedMap = new Map(rankedList.map((a) => [a.id, a]));
     const batch = writeBatch(db);
 
@@ -1972,6 +2069,7 @@ function MainApp() {
   const handleCreateTempAccount = async (payload: {
     username: string;
     password: string;
+    pin?: string;
     displayName: string;
     role: UserRole;
     financeAccess: FinanceAccessLevel;
@@ -1979,11 +2077,15 @@ function MainApp() {
     branchId?: string;
     branchName?: string;
     canEditBiodata?: boolean;
+    canEditGrades?: boolean;
     durationHours: number | null;
   }): Promise<TemporaryAccount> => {
     const token = await getActiveBearerToken();
     const created = await createTempAccount(token, payload);
     setTempAccounts((prev) => [created, ...prev]);
+    if (created.role === 'team_it') {
+      setTempHasTeamItAccount(true);
+    }
     showToast(
       `Akun @${created.username} berhasil dibuat.`,
       'success'
@@ -2024,9 +2126,11 @@ function MainApp() {
       branchId?: string;
       branchName?: string;
       canEditBiodata?: boolean;
+      canEditGrades?: boolean;
       status?: 'active' | 'disabled';
       durationHours?: number | null;
       password?: string;
+      pin?: string;
     }
   ): Promise<TemporaryAccount> => {
     const token = await getActiveBearerToken();
@@ -2044,6 +2148,7 @@ function MainApp() {
               branchId: updated.branchId,
               branchName: updated.branchName,
               canEditBiodata: Boolean(updated.canEditBiodata),
+              canEditGrades: Boolean(updated.canEditGrades),
             }
           : prev
       );
@@ -2417,6 +2522,27 @@ function MainApp() {
         canEditBiodata
           ? 'Izin edit biodata Admin Cabang diaktifkan.'
           : 'Izin edit biodata Admin Cabang dicabut (Lihat Saja).',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  const handleToggleUserAdminEditGrades = async (
+    uid: string,
+    canEditGrades: boolean
+  ) => {
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        canEditGrades,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        canEditGrades
+          ? 'Izin edit nilai rapot Admin Cabang diaktifkan.'
+          : 'Izin edit nilai rapot Admin Cabang dicabut.',
         'success'
       );
     } catch (err) {
@@ -3563,6 +3689,7 @@ function MainApp() {
     latitude?: number;
     longitude?: number;
     gpsAccuracyMeters?: number;
+    deviceInfo?: string;
   }) => {
     if (!attendanceSession.isActive) {
       showToast(
@@ -3636,6 +3763,9 @@ function MainApp() {
 
     const nowIso = new Date().toISOString().slice(0, 40);
     const authUids = resolveAttendanceAuthorizedUids(params.student.id, actorUid);
+    const resolvedDeviceInfo = (
+      params.deviceInfo?.trim() || detectAttendanceDeviceLabel()
+    ).slice(0, 160);
     const cleanRecord: AttendanceRecord = {
       id: recordId,
       sessionId: 'main',
@@ -3651,6 +3781,7 @@ function MainApp() {
       checkedInAtIso: nowIso,
       method: 'QR_SCAN',
       verifiedByName: attendanceSession.activatedByName.slice(0, 120),
+      deviceInfo: resolvedDeviceInfo,
       authorizedUids: authUids,
       createdBy: actorUid.slice(0, 128),
     };
@@ -3758,6 +3889,7 @@ function MainApp() {
     const verifierName = (userAccount?.displayName || 'Petugas').slice(0, 120);
 
     const existing = attendanceRecords.find((r) => r.id === recordId);
+    const manualDeviceInfo = formatManualStaffDeviceLabel();
     const cleanRecord: AttendanceRecord = {
       id: recordId,
       sessionId: 'main',
@@ -3776,6 +3908,7 @@ function MainApp() {
       checkedInAtIso: nowIso,
       method: 'MANUAL',
       verifiedByName: verifierName,
+      deviceInfo: manualDeviceInfo,
       authorizedUids: authUids,
       createdBy: existing?.createdBy || actorUid.slice(0, 128),
     };
@@ -3804,6 +3937,7 @@ function MainApp() {
           checkedInAtIso: cleanRecord.checkedInAtIso,
           method: cleanRecord.method,
           verifiedByName: cleanRecord.verifiedByName,
+          deviceInfo: cleanRecord.deviceInfo,
           authorizedUids: cleanRecord.authorizedUids,
           updatedAt: serverTimestamp(),
         });
@@ -4019,7 +4153,10 @@ function MainApp() {
         })
       );
       if (linkedReg) {
-        if (userAccount?.role === 'team_it') {
+        if (
+          userAccount?.role === 'team_it' ||
+          (userAccount?.role === 'admin' && isCentralBranchId(userAccount.branchId))
+        ) {
           const nextRegProgram =
             payload.program !== 'TNI/POLRI' ? payload.program : linkedReg.program;
           ops.push((b) =>
@@ -4297,20 +4434,28 @@ function MainApp() {
       effectiveRoleView !== userAccount.role
   );
 
+  const isCentralAdmin =
+    effectiveRoleView === 'admin' &&
+    (userAccount?.role === 'team_it'
+      ? simulatedAdminBranchId === 'ALL' ||
+        isCentralBranchId(simulatedAdminBranchId)
+      : isCentralBranchId(userAccount?.branchId));
+
   const effectiveFinanceAccess = useMemo(
     () =>
       resolveEffectiveFinanceAccess({
         roleView: effectiveRoleView,
         actualUser: userAccount,
         isSimulatingRole,
+        isCentralAdmin,
       }),
-    [effectiveRoleView, userAccount, isSimulatingRole]
+    [effectiveRoleView, userAccount, isSimulatingRole, isCentralAdmin]
   );
 
   const canViewFinance = effectiveFinanceAccess !== 'none';
 
   const canAdminEditBiodata =
-    effectiveRoleView === 'team_it'
+    effectiveRoleView === 'team_it' || isCentralAdmin
       ? true
       : effectiveRoleView === 'admin'
       ? userAccount?.role === 'admin'
@@ -4318,8 +4463,21 @@ function MainApp() {
         : false
       : false;
 
+  const canAdminEditGrades =
+    effectiveRoleView === 'team_it' || isCentralAdmin
+      ? true
+      : effectiveRoleView === 'admin'
+      ? userAccount?.role === 'admin'
+        ? Boolean(userAccount.canEditGrades)
+        : false
+      : false;
+
   const hasFullAssessmentDataset =
-    userAccount?.role === 'team_it' || userAccount?.role === 'pengajar';
+    userAccount?.role === 'team_it' ||
+    userAccount?.role === 'pengajar' ||
+    Boolean(
+      userAccount?.role === 'admin' && isCentralBranchId(userAccount.branchId)
+    );
 
   const assessmentsWithRanks = useMemo(() => {
     if (!hasFullAssessmentDataset) return assessments;
@@ -4333,13 +4491,20 @@ function MainApp() {
 
   const effectiveAdminBranch = useMemo(() => {
     if (userAccount?.role === 'admin') {
+      if (isCentralBranchId(userAccount.branchId)) {
+        return null;
+      }
       return resolveBranchSelection(
         siteConfig,
         userAccount.branchId,
         userAccount.branchName
       );
     }
-    if (effectiveRoleView === 'admin' && simulatedAdminBranchId !== 'ALL') {
+    if (
+      effectiveRoleView === 'admin' &&
+      simulatedAdminBranchId !== 'ALL' &&
+      !isCentralBranchId(simulatedAdminBranchId)
+    ) {
       return resolveBranchSelection(siteConfig, simulatedAdminBranchId);
     }
     return null;
@@ -4394,7 +4559,7 @@ function MainApp() {
   }, [attendanceRecords, effectiveAdminBranchId, branchStudentIdSet]);
 
   useEffect(() => {
-    if (isInputNavTab(activeTab) && effectiveRoleView !== 'team_it') {
+    if (isInputNavTab(activeTab) && effectiveRoleView !== 'team_it' && !isCentralAdmin) {
       setActiveTab('overview');
       return;
     }
@@ -4439,7 +4604,7 @@ function MainApp() {
     ) {
       setActiveTab('overview');
     }
-  }, [activeTab, effectiveRoleView, canViewFinance]);
+  }, [activeTab, effectiveRoleView, isCentralAdmin, canViewFinance]);
 
   // Silent daily 00:00 WIB automatic full-data backup to Google Spreadsheets (no notification)
   useEffect(() => {
@@ -4546,10 +4711,15 @@ function MainApp() {
       return;
     }
     setActiveRoleView(nextRole);
+    const nextIsCentralAdmin =
+      nextRole === 'admin' &&
+      (simulatedAdminBranchId === 'ALL' ||
+        isCentralBranchId(simulatedAdminBranchId));
     const nextFinance = resolveEffectiveFinanceAccess({
       roleView: nextRole,
       actualUser: userAccount,
       isSimulatingRole: Boolean(userAccount && nextRole !== userAccount.role),
+      isCentralAdmin: nextIsCentralAdmin,
     });
 
     const isFinanceTab =
@@ -4557,8 +4727,7 @@ function MainApp() {
 
     if (nextRole === 'admin') {
       if (
-        isInputNavTab(activeTab) ||
-        isFinanceTab ||
+        (!nextIsCentralAdmin && (isInputNavTab(activeTab) || isFinanceTab)) ||
         activeTab === 'access' ||
         activeTab === 'branch-permissions' ||
         activeTab === 'teamit-guide' ||
@@ -4661,13 +4830,19 @@ function MainApp() {
           onGoogleLogin={handleGoogleLogin}
           onTempLogin={handleTempLogin}
           onTempBootstrap={handleTempBootstrap}
+          pendingPinChallenge={pendingPinChallenge}
+          onVerifyTempPin={handleVerifyTempPin}
+          onCancelPinChallenge={() => setPendingPinChallenge(null)}
           isLoading={loginLoading}
           errorMessage={loginError}
           pendingAccount={userAccount}
           userEmail={null}
           onClaimInviteCode={handleClaimInviteCode}
           onLogout={handleLogout}
-          onBackToPublic={() => openPreAuthView('profile')}
+          onBackToPublic={() => {
+            setPendingPinChallenge(null);
+            openPreAuthView('profile');
+          }}
           onGoToRegister={() => openPreAuthView('register')}
           isDark={isDark}
           onToggleTheme={toggleTheme}
@@ -4721,6 +4896,9 @@ function MainApp() {
         onGoogleLogin={handleGoogleLogin}
         onTempLogin={handleTempLogin}
         onTempBootstrap={handleTempBootstrap}
+        pendingPinChallenge={pendingPinChallenge}
+        onVerifyTempPin={handleVerifyTempPin}
+        onCancelPinChallenge={() => setPendingPinChallenge(null)}
         isLoading={loginLoading}
         errorMessage={loginError}
         pendingAccount={userAccount}
@@ -4747,8 +4925,8 @@ function MainApp() {
     registrations: 'Dashboard Pendaftaran Siswa',
     payments: 'Administrasi & Pembayaran Biaya',
     'payment-table': 'Tabel Pembayaran & Tagihan Siswa',
-    'input-kesamaptaan': 'TNI & POLRI (Kesamaptaan & Psikotes)',
-    'input-psikotes-tni-polri': 'TNI & POLRI (Kesamaptaan & Psikotes)',
+    'input-kesamaptaan': 'Kesamaptaan Jasmani & Psikotes (TNI & POLRI)',
+    'input-psikotes-tni-polri': 'Kesamaptaan Jasmani & Psikotes (TNI & POLRI)',
     'input-kebugaran-kedinasan': 'Input Samaptaan Kebugaran Kedinasan',
     'input-kedinasan': 'Input Nilai Seleksi Kedinasan',
     'input-cpns': 'Input Nilai Seleksi CPNS',
@@ -4780,6 +4958,53 @@ function MainApp() {
   const activeKesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' =
     activeTab === 'input-kebugaran-kedinasan' ? 'KEDINASAN' : 'TNI_POLRI';
 
+  const handleOpenPinModal = () => {
+    setPinModalCurrent('');
+    setPinModalNew('');
+    setPinModalConfirm('');
+    setPinModalOpen(true);
+  };
+
+  const handleSaveOwnPinModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tempToken) return;
+    const cleanNew = pinModalNew.trim();
+    if (!/^\d{6}$/.test(cleanNew)) {
+      showToast('PIN baru harus berupa tepat 6 angka (0–9).', 'error');
+      return;
+    }
+    if (cleanNew !== pinModalConfirm.trim()) {
+      showToast('Konfirmasi PIN 6 angka tidak cocok.', 'error');
+      return;
+    }
+    if (!pinModalCurrent.trim()) {
+      showToast('Masukkan password atau PIN saat ini untuk verifikasi.', 'error');
+      return;
+    }
+    setPinModalSaving(true);
+    try {
+      const currentVal = pinModalCurrent.trim();
+      await updateOwnTempPin(
+        tempToken,
+        /^\d{6}$/.test(currentVal)
+          ? { currentPin: currentVal, newPin: cleanNew }
+          : { currentPassword: currentVal, newPin: cleanNew }
+      );
+      setPinModalOpen(false);
+      setPinModalCurrent('');
+      setPinModalNew('');
+      setPinModalConfirm('');
+      showToast('PIN pengaman 6 angka berhasil diperbarui.', 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui PIN 6 angka.',
+        'error'
+      );
+    } finally {
+      setPinModalSaving(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex transition-colors">
       <Sidebar
@@ -4787,6 +5012,7 @@ function MainApp() {
         onSelectTab={(tab) => handleNavigate(tab)}
         actualRole={userAccount.role}
         activeRoleView={effectiveRoleView}
+        isCentralAdmin={isCentralAdmin}
         canViewFinance={canViewFinance}
         activeBranchName={effectiveAdminBranchName}
         simulatedBranchId={simulatedAdminBranchId}
@@ -4797,6 +5023,8 @@ function MainApp() {
         onSwitchRoleView={
           userAccount.role === 'team_it' ? handleSwitchRoleView : undefined
         }
+        authMode={authMode === 'temp' ? 'temp' : 'google'}
+        onOpenPinModal={authMode === 'temp' ? handleOpenPinModal : undefined}
         displayName={userAccount.displayName}
         email={firebaseUser?.email || tempUsername}
         onLogout={handleLogout}
@@ -4894,6 +5122,7 @@ function MainApp() {
             {activeTab === 'overview' && (
               <OverviewDashboard
                 roleView={effectiveRoleView}
+                isCentralAdmin={isCentralAdmin}
                 students={branchFilteredStudents}
                 assessments={branchFilteredAssessments}
                 siteConfig={siteConfig}
@@ -4971,6 +5200,7 @@ function MainApp() {
                   linkedStudentIds={effectiveLinkedIds}
                   lockedBranchId={effectiveAdminBranchId}
                   canViewFinance={canViewFinance}
+                  isCentralAdmin={isCentralAdmin}
                   canAdminEditBiodata={canAdminEditBiodata}
                   initialStudentId={rapotFocusStudentId}
                   onUpdateStudentBiodata={handleUpdateStudentBiodata}
@@ -4982,7 +5212,9 @@ function MainApp() {
               <RapotView
                 roleView={effectiveRoleView}
                 authMode={authMode}
+                isCentralAdmin={isCentralAdmin}
                 canAdminEditBiodata={canAdminEditBiodata}
+                canAdminEditGrades={canAdminEditGrades}
                 students={branchFilteredStudents}
                 assessments={branchFilteredAssessments}
                 siteConfig={siteConfig}
@@ -4997,12 +5229,14 @@ function MainApp() {
                 onUpdateStudentNid={handleUpdateStudentNid}
                 onUpdateStudentBiodata={handleUpdateStudentBiodata}
                 onSaveAssessment={
-                  userAccount.role === 'team_it'
+                  userAccount.role === 'team_it' ||
+                  isCentralAdmin ||
+                  canAdminEditGrades
                     ? handleSaveAssessment
                     : undefined
                 }
                 onDeleteAssessment={
-                  userAccount.role === 'team_it'
+                  userAccount.role === 'team_it' || isCentralAdmin
                     ? handleDeleteAssessment
                     : undefined
                 }
@@ -5035,6 +5269,7 @@ function MainApp() {
                 <RegistrationsDashboardPanel
                   roleView={effectiveRoleView}
                   authMode={authMode}
+                  isCentralAdmin={isCentralAdmin}
                   canAdminEditBiodata={canAdminEditBiodata}
                   registrations={branchFilteredRegistrations}
                   siteConfig={siteConfig}
@@ -5050,30 +5285,31 @@ function MainApp() {
                 />
               )}
 
-            {activeInputMode && effectiveRoleView === 'team_it' && (
-              <GradesManagerPanel
-                key={`${activeInputMode}-${activeKesamaptaanScope}`}
-                mode={activeInputMode}
-                kesamaptaanScope={activeKesamaptaanScope}
-                students={students}
-                assessments={assessmentsWithRanks}
-                siteConfig={siteConfig}
-                readOnly={false}
-                onOpenRapot={(sid, section = 'top') =>
-                  handleNavigate('rapot', sid, section)
-                }
-                onOpenKebugaranInput={
-                  activeInputMode !== 'KESAMAPTAAN' &&
-                  activeInputMode !== 'PSIKOTES'
-                    ? () => handleNavigate('input-kebugaran-kedinasan')
-                    : undefined
-                }
-                onSaveAssessment={handleSaveAssessment}
-                onDeleteAssessment={handleDeleteAssessment}
-                onRequestConfirm={setConfirmDialog}
-                onImportAssessmentsBatch={handleImportAssessmentsBatch}
-              />
-            )}
+            {activeInputMode &&
+              (effectiveRoleView === 'team_it' || isCentralAdmin) && (
+                <GradesManagerPanel
+                  key={`${activeInputMode}-${activeKesamaptaanScope}`}
+                  mode={activeInputMode}
+                  kesamaptaanScope={activeKesamaptaanScope}
+                  students={branchFilteredStudents}
+                  assessments={branchFilteredAssessments}
+                  siteConfig={siteConfig}
+                  readOnly={false}
+                  onOpenRapot={(sid, section = 'top') =>
+                    handleNavigate('rapot', sid, section)
+                  }
+                  onOpenKebugaranInput={
+                    activeInputMode !== 'KESAMAPTAAN' &&
+                    activeInputMode !== 'PSIKOTES'
+                      ? () => handleNavigate('input-kebugaran-kedinasan')
+                      : undefined
+                  }
+                  onSaveAssessment={handleSaveAssessment}
+                  onDeleteAssessment={handleDeleteAssessment}
+                  onRequestConfirm={setConfirmDialog}
+                  onImportAssessmentsBatch={handleImportAssessmentsBatch}
+                />
+              )}
 
             {activeTab === 'sheets' &&
               (effectiveRoleView === 'team_it' ||
@@ -5087,6 +5323,8 @@ function MainApp() {
                   attendanceRecords={attendanceRecords}
                   syncConfig={syncConfig}
                   readOnly={false}
+                  authMode={authMode === 'temp' ? 'temp' : 'google'}
+                  workspaceConnected={workspaceConnected}
                   onSaveSyncConfig={handleSaveSyncConfig}
                   onPullRowsFromSheet={handlePullRowsFromSheet}
                   onRequestConfirm={setConfirmDialog}
@@ -5124,6 +5362,7 @@ function MainApp() {
             {activeTab === 'access' && effectiveRoleView === 'team_it' && (
               <AccessControlPanel
                 currentUserUid={userAccount.uid}
+                hasEnvTeamIt={tempHasTeamItAccount}
                 users={usersList}
                 invites={invitesList}
                 tempAccounts={tempAccounts}
@@ -5167,6 +5406,15 @@ function MainApp() {
                   onToggleUserAdminEditBiodata={
                     handleToggleUserAdminEditBiodata
                   }
+                  onToggleTempAdminEditGrades={async (
+                    accountId,
+                    canEditGrades
+                  ) => {
+                    await handleUpdateTempAccount(accountId, {
+                      canEditGrades,
+                    });
+                  }}
+                  onToggleUserAdminEditGrades={handleToggleUserAdminEditGrades}
                   onToggleStudentSelfEdit={handleToggleStudentSelfEdit}
                   onRevokeAllStudentSelfEdit={handleRevokeAllStudentSelfEdit}
                   onStatusToast={showToast}
@@ -5243,6 +5491,109 @@ function MainApp() {
         state={confirmDialog}
         onClose={() => setConfirmDialog((prev) => ({ ...prev, open: false }))}
       />
+
+      {/* Second-layer 6-Digit PIN Management Modal for Temp Accounts */}
+      {pinModalOpen && authMode === 'temp' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-slate-950/75 p-4">
+          <form
+            onSubmit={handleSaveOwnPinModal}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-[#0F4C81] dark:text-sky-400">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Ubah PIN Pengaman 6 Angka
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Pengaman lapis ke-2 untuk akun {tempUsername || userAccount.displayName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg"
+                aria-label="Tutup modal PIN"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Password atau PIN Saat Ini
+                </label>
+                <input
+                  type="password"
+                  value={pinModalCurrent}
+                  onChange={(e) => setPinModalCurrent(e.target.value)}
+                  placeholder="Masukkan password akun atau PIN 6 angka lama"
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  PIN Baru (Tepat 6 Angka)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinModalNew}
+                  onChange={(e) =>
+                    setPinModalNew(e.target.value.replace(/\D/g, '').slice(0, 6))
+                  }
+                  placeholder="••••••"
+                  className="w-full px-3 py-2 text-sm font-mono tracking-[0.35em] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Konfirmasi PIN Baru
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinModalConfirm}
+                  onChange={(e) =>
+                    setPinModalConfirm(
+                      e.target.value.replace(/\D/g, '').slice(0, 6)
+                    )
+                  }
+                  placeholder="••••••"
+                  className="w-full px-3 py-2 text-sm font-mono tracking-[0.35em] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={pinModalSaving}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#0F4C81] rounded-lg hover:bg-[#0c3d68] disabled:opacity-60"
+              >
+                {pinModalSaving ? 'Menyimpan...' : 'Simpan PIN 6 Angka'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Non-intrusive Toast Notification */}
       {toast && (

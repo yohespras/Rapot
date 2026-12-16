@@ -42,6 +42,7 @@ interface StudentProfilePanelProps {
   linkedStudentIds: string[];
   lockedBranchId?: string;
   canViewFinance?: boolean;
+  isCentralAdmin?: boolean;
   canAdminEditBiodata?: boolean;
   initialStudentId?: string;
   onUpdateStudentBiodata?: (
@@ -75,6 +76,7 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
   linkedStudentIds,
   lockedBranchId,
   canViewFinance = false,
+  isCentralAdmin = false,
   canAdminEditBiodata = false,
   initialStudentId,
   onUpdateStudentBiodata,
@@ -82,9 +84,10 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
   const canStaffEditProfile =
-    roleView === 'team_it' || (roleView === 'admin' && Boolean(canAdminEditBiodata));
+    roleView === 'team_it' ||
+    (roleView === 'admin' && (isCentralAdmin || Boolean(canAdminEditBiodata)));
   const isAdminWithoutEditPermission =
-    roleView === 'admin' && !canAdminEditBiodata;
+    roleView === 'admin' && !isCentralAdmin && !canAdminEditBiodata;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(

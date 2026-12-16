@@ -17,6 +17,7 @@ import {
 } from '../types';
 import {
   buildBranchFilterOptions,
+  isCentralBranchId,
   resolveBranchSelection,
   resolveStudentBranch,
 } from '../lib/branches';
@@ -35,6 +36,14 @@ interface BranchPermissionsPanelProps {
     uid: string,
     canEditBiodata: boolean
   ) => Promise<void>;
+  onToggleTempAdminEditGrades?: (
+    accountId: string,
+    canEditGrades: boolean
+  ) => Promise<void>;
+  onToggleUserAdminEditGrades?: (
+    uid: string,
+    canEditGrades: boolean
+  ) => Promise<void>;
   onToggleStudentSelfEdit: (
     studentId: string,
     canSelfEditBiodata: boolean
@@ -50,6 +59,8 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
   siteConfig,
   onToggleTempAdminEditBiodata,
   onToggleUserAdminEditBiodata,
+  onToggleTempAdminEditGrades,
+  onToggleUserAdminEditGrades,
   onToggleStudentSelfEdit,
   onRevokeAllStudentSelfEdit,
   onStatusToast,
@@ -231,6 +242,50 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
     }
   };
 
+  const handleToggleAdminTempGrades = async (acc: TemporaryAccount) => {
+    if (!onToggleTempAdminEditGrades) return;
+    const next = !acc.canEditGrades;
+    setBusyAdminId(`${acc.id}:grades`);
+    try {
+      await onToggleTempAdminEditGrades(acc.id, next);
+      onStatusToast(
+        next
+          ? `Izin edit nilai diaktifkan untuk @${acc.username}.`
+          : `Izin edit nilai dicabut dari @${acc.username}.`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui izin nilai admin cabang.',
+        'error'
+      );
+    } finally {
+      setBusyAdminId(null);
+    }
+  };
+
+  const handleToggleAdminUserGrades = async (u: UserAccount) => {
+    if (!onToggleUserAdminEditGrades) return;
+    const next = !u.canEditGrades;
+    setBusyAdminId(`${u.uid}:grades`);
+    try {
+      await onToggleUserAdminEditGrades(u.uid, next);
+      onStatusToast(
+        next
+          ? `Izin edit nilai diaktifkan untuk ${u.displayName}.`
+          : `Izin edit nilai dicabut dari ${u.displayName}.`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui izin nilai admin cabang.',
+        'error'
+      );
+    } finally {
+      setBusyAdminId(null);
+    }
+  };
+
   const handleToggleStudent = async (stu: Student) => {
     const next = !stu.canSelfEditBiodata;
     setBusyStudentId(stu.id);
@@ -274,13 +329,13 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
       <div className="flex flex-col gap-2 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div className="flex items-center gap-2 text-xs font-semibold text-[#0F4C81] dark:text-sky-400">
           <ShieldCheck className="w-4 h-4" />
-          <span>Kontrol Izin Edit Biodata (Khusus Team IT)</span>
+          <span>Kontrol Izin Edit Biodata &amp; Nilai (Khusus Team IT)</span>
         </div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
           Setting Izin Akses Admin Cabang &amp; Peserta
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
-          Secara bawaan, Admin Cabang dan Peserta hanya dapat melihat data. Aktifkan izin di bawah ini secara spesifik untuk Admin Cabang atau Peserta tertentu yang perlu mengubah biodata.
+          Secara bawaan, Admin Cabang hanya dapat melihat data dan mengelola absensi. Aktifkan izin di bawah ini secara spesifik jika Admin Cabang perlu mengoreksi nilai rapot yang salah atau mengubah biodata peserta cabangnya. Admin Sekretariat Pusat otomatis memiliki akses operasional penuh kecuali menu Integrasi &amp; Sistem.
         </p>
       </div>
 
@@ -341,10 +396,10 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-              <span>1. Izin Edit Biodata Admin Cabang</span>
+              <span>1. Izin Edit Biodata &amp; Nilai Admin Cabang</span>
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Admin Cabang hanya dapat mengedit biodata dan NID peserta di cabangnya jika izin di bawah ini diaktifkan.
+              Admin Cabang dapat mengubah biodata/NID atau mengoreksi nilai rapot yang salah khusus untuk peserta di cabangnya jika izin Team IT diaktifkan.
             </p>
           </div>
 
@@ -391,12 +446,15 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                 acc.branchId,
                 acc.branchName
               );
-              const allowed = Boolean(acc.canEditBiodata);
-              const isBusy = busyAdminId === acc.id;
+              const isCentral = isCentralBranchId(branch.branchId);
+              const allowed = isCentral || Boolean(acc.canEditBiodata);
+              const allowedGrades = isCentral || Boolean(acc.canEditGrades);
+              const isBusyBio = busyAdminId === acc.id;
+              const isBusyGrades = busyAdminId === `${acc.id}:grades`;
               return (
                 <div
                   key={acc.id}
-                  className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900"
+                  className="p-3.5 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900"
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -406,6 +464,11 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                       <span className="text-xs font-mono text-[#0F4C81] dark:text-sky-400 font-semibold">
                         @{acc.username}
                       </span>
+                      {isCentral && (
+                        <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300">
+                          Admin Pusat (Akses Penuh Non-Sistem)
+                        </span>
+                      )}
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
                           allowed
@@ -421,7 +484,26 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                         ) : (
                           <>
                             <Lock className="w-3 h-3" />
-                            <span>Lihat Saja</span>
+                            <span>Biodata Terkunci</span>
+                          </>
+                        )}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                          allowedGrades
+                            ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {allowedGrades ? (
+                          <>
+                            <Unlock className="w-3 h-3" />
+                            <span>Bisa Edit Nilai</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3" />
+                            <span>Nilai Terkunci</span>
                           </>
                         )}
                       </span>
@@ -437,28 +519,57 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleToggleAdminTemp(acc)}
-                    className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                      allowed
-                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950'
-                        : 'bg-[#0F4C81] border-[#0F4C81] text-white hover:bg-[#0c3d68]'
-                    }`}
-                  >
-                    {allowed ? (
-                      <>
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>{isBusy ? 'Menyimpan...' : 'Cabut Izin Edit'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <UserCheck className="w-3.5 h-3.5" />
-                        <span>{isBusy ? 'Menyimpan...' : 'Izinkan Edit Biodata'}</span>
-                      </>
-                    )}
-                  </button>
+                  {!isCentral && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusyBio}
+                        onClick={() => void handleToggleAdminTemp(acc)}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 ${
+                          allowed
+                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950'
+                            : 'bg-[#0F4C81] border-[#0F4C81] text-white hover:bg-[#0c3d68]'
+                        }`}
+                      >
+                        {allowed ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>{isBusyBio ? 'Menyimpan...' : 'Cabut Biodata'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>{isBusyBio ? 'Menyimpan...' : 'Izinkan Biodata'}</span>
+                          </>
+                        )}
+                      </button>
+
+                      {onToggleTempAdminEditGrades && (
+                        <button
+                          type="button"
+                          disabled={isBusyGrades}
+                          onClick={() => void handleToggleAdminTempGrades(acc)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 ${
+                            allowedGrades
+                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950'
+                              : 'bg-teal-700 border-teal-700 text-white hover:bg-teal-800'
+                          }`}
+                        >
+                          {allowedGrades ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>{isBusyGrades ? 'Menyimpan...' : 'Cabut Edit Nilai'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" />
+                              <span>{isBusyGrades ? 'Menyimpan...' : 'Izinkan Edit Nilai'}</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -469,12 +580,15 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                 u.branchId,
                 u.branchName
               );
-              const allowed = Boolean(u.canEditBiodata);
-              const isBusy = busyAdminId === u.uid;
+              const isCentral = isCentralBranchId(branch.branchId);
+              const allowed = isCentral || Boolean(u.canEditBiodata);
+              const allowedGrades = isCentral || Boolean(u.canEditGrades);
+              const isBusyBio = busyAdminId === u.uid;
+              const isBusyGrades = busyAdminId === `${u.uid}:grades`;
               return (
                 <div
                   key={u.uid}
-                  className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900"
+                  className="p-3.5 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900"
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -484,6 +598,11 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                       <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                         Google ({u.uid.slice(0, 8)}...)
                       </span>
+                      {isCentral && (
+                        <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300">
+                          Admin Pusat (Akses Penuh Non-Sistem)
+                        </span>
+                      )}
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
                           allowed
@@ -499,7 +618,26 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                         ) : (
                           <>
                             <Lock className="w-3 h-3" />
-                            <span>Lihat Saja</span>
+                            <span>Biodata Terkunci</span>
+                          </>
+                        )}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                          allowedGrades
+                            ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {allowedGrades ? (
+                          <>
+                            <Unlock className="w-3 h-3" />
+                            <span>Bisa Edit Nilai</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3" />
+                            <span>Nilai Terkunci</span>
                           </>
                         )}
                       </span>
@@ -509,29 +647,57 @@ export const BranchPermissionsPanel: React.FC<BranchPermissionsPanelProps> = ({
                     </p>
                   </div>
 
-                  {onToggleUserAdminEditBiodata && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleToggleAdminUser(u)}
-                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                        allowed
-                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950'
-                          : 'bg-[#0F4C81] border-[#0F4C81] text-white hover:bg-[#0c3d68]'
-                      }`}
-                    >
-                      {allowed ? (
-                        <>
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>{isBusy ? 'Menyimpan...' : 'Cabut Izin Edit'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>{isBusy ? 'Menyimpan...' : 'Izinkan Edit Biodata'}</span>
-                        </>
+                  {!isCentral && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {onToggleUserAdminEditBiodata && (
+                        <button
+                          type="button"
+                          disabled={isBusyBio}
+                          onClick={() => void handleToggleAdminUser(u)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 ${
+                            allowed
+                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950'
+                              : 'bg-[#0F4C81] border-[#0F4C81] text-white hover:bg-[#0c3d68]'
+                          }`}
+                        >
+                          {allowed ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>{isBusyBio ? 'Menyimpan...' : 'Cabut Biodata'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>{isBusyBio ? 'Menyimpan...' : 'Izinkan Biodata'}</span>
+                            </>
+                          )}
+                        </button>
                       )}
-                    </button>
+                      {onToggleUserAdminEditGrades && (
+                        <button
+                          type="button"
+                          disabled={isBusyGrades}
+                          onClick={() => void handleToggleAdminUserGrades(u)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 ${
+                            allowedGrades
+                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950'
+                              : 'bg-teal-700 border-teal-700 text-white hover:bg-teal-800'
+                          }`}
+                        >
+                          {allowedGrades ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>{isBusyGrades ? 'Menyimpan...' : 'Cabut Edit Nilai'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" />
+                              <span>{isBusyGrades ? 'Menyimpan...' : 'Izinkan Edit Nilai'}</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               );

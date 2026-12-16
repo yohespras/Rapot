@@ -69,9 +69,9 @@ service cloud.firestore {
       return isTeamIt() || isReadOnlyAdmin() || isTeacher();
     }
 
-    // Can mutate operational data (grades, students, registrations, sheets): Team IT & Pengajar only
+    // Can mutate operational data (grades, students, registrations): Team IT, Central Admin, & Pengajar
     function canMutateOperational() {
-      return isTeamIt() || isTeacher();
+      return isTeamIt() || isCentralAdmin() || isTeacher();
     }
 
     // Can open & activate/deactivate Attendance barcode: Team IT, Read-Only Admin, Pengajar
@@ -79,10 +79,28 @@ service cloud.firestore {
       return isTeamIt() || isReadOnlyAdmin() || isTeacher();
     }
 
+    function isCentralAdmin() {
+      return isReadOnlyAdmin() && (
+        !('branchId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.branchId == '' ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.branchId == 'pusat'
+      );
+    }
+
     function isAdminWithBiodataPermission() {
-      return isReadOnlyAdmin() &&
+      return isCentralAdmin() || (
+        isReadOnlyAdmin() &&
         'canEditBiodata' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.canEditBiodata == true;
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.canEditBiodata == true
+      );
+    }
+
+    function isAdminWithGradesPermission() {
+      return isCentralAdmin() || (
+        isReadOnlyAdmin() &&
+        'canEditGrades' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.canEditGrades == true
+      );
     }
 
     function canSelfEditStudent(studentId) {
@@ -94,7 +112,7 @@ service cloud.firestore {
     }
 
     function hasFinanceManage() {
-      return isTeamIt() || (
+      return isTeamIt() || isCentralAdmin() || (
         isVerifiedEmail() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
@@ -133,7 +151,7 @@ service cloud.firestore {
 
     function isValidUserAccount(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'linkedStudentIds', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'role', 'financeAccess', 'linkedStudentIds', 'branchId', 'branchName', 'canEditBiodata', 'status', 'claimedInviteCode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'financeAccess', 'linkedStudentIds', 'branchId', 'branchName', 'canEditBiodata', 'canEditGrades', 'status', 'claimedInviteCode', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.role in ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'] &&
@@ -142,6 +160,7 @@ service cloud.firestore {
         (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 80)) &&
         (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
         (!('canEditBiodata' in data) || data.canEditBiodata is bool) &&
+        (!('canEditGrades' in data) || data.canEditGrades is bool) &&
         data.status in ['active', 'pending', 'disabled'] &&
         (!('claimedInviteCode' in data) || (isValidId(data.claimedInviteCode) && data.claimedInviteCode.size() <= 64)) &&
         data.createdAt is timestamp &&
@@ -472,7 +491,7 @@ service cloud.firestore {
           'checkedInAtIso', 'method', 'verifiedByName',
           'isLate', 'lateMinutes',
           'latitude', 'longitude', 'gpsAccuracyMeters', 'distanceMeters',
-          'locationVerified', 'locationLabel',
+          'locationVerified', 'locationLabel', 'deviceInfo',
           'authorizedUids', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -497,6 +516,7 @@ service cloud.firestore {
         (!('distanceMeters' in data) || (data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 20000000)) &&
         (!('locationVerified' in data) || data.locationVerified is bool) &&
         (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120)) &&
+        (!('deviceInfo' in data) || (data.deviceInfo is string && data.deviceInfo.size() <= 160)) &&
         isValidStringArray(data.authorizedUids, 50) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -632,7 +652,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gender', 'program', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(studentId) && isTeamIt();
+      allow delete: if isValidId(studentId) && (isTeamIt() || isCentralAdmin());
 
       // Encrypted Student & Parent PII subcollection
       match /private/{docId} {
@@ -667,7 +687,7 @@ service cloud.firestore {
         existing().createdBy == request.auth.uid
       );
       allow create: if isValidId(assessmentId) &&
-        canMutateOperational() &&
+        (canMutateOperational() || isAdminWithGradesPermission()) &&
         isValidAssessment(incoming()) &&
         incoming().id == assessmentId &&
         existsAfter(/databases/$(database)/documents/students/$(incoming().studentId)) &&
@@ -676,7 +696,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(assessmentId) &&
-        canMutateOperational() &&
+        (canMutateOperational() || isAdminWithGradesPermission()) &&
         isValidAssessment(incoming()) &&
         incoming().id == existing().id &&
         incoming().studentId == existing().studentId &&
@@ -696,7 +716,7 @@ service cloud.firestore {
             'authorizedUids', 'updatedBy', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(assessmentId) && isTeamIt();
+      allow delete: if isValidId(assessmentId) && (isTeamIt() || isCentralAdmin());
     }
 
     // 5. Role Invites (Team IT creates; Admin can only view; users can claim an unused code)
@@ -736,12 +756,12 @@ service cloud.firestore {
       allow delete: if isValidId(inviteCode) && isTeamIt();
     }
 
-    // 6. Google Sheets Sync Configs
+    // 6. Google Sheets Sync Configs (Integrasi & Sistem: Team IT & Pengajar only)
     match /syncConfigs/{configId} {
       allow get: if isValidId(configId) && canReadOperational();
       allow list: if isBootstrapAdmin();
       allow create, update: if isValidId(configId) &&
-        canMutateOperational() &&
+        (isTeamIt() || isTeacher()) &&
         isValidSyncConfig(incoming()) &&
         incoming().id == configId &&
         incoming().updatedBy == request.auth.uid &&
@@ -791,7 +811,7 @@ service cloud.firestore {
             'nid', 'branchId', 'branchName', 'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(registrationId) && isTeamIt();
+      allow delete: if isValidId(registrationId) && (isTeamIt() || isCentralAdmin());
     }
 
     // 9. Non-PII Registration Sequence Counter & Launch State Marker
@@ -925,7 +945,7 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
-      allow delete: if isValidId(recordId) && isTeamIt();
+      allow delete: if isValidId(recordId) && (isTeamIt() || isCentralAdmin());
     }
   }
 }

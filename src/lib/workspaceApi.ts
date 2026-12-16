@@ -454,6 +454,7 @@ export async function backupAllWorkspaceDataToSheets(params: {
       'STATUS',
       'METODE',
       'WAKTU_CHECKIN',
+      'PERANGKAT',
       'PETUGAS',
     ],
     ...attendanceRecords.map((r) => [
@@ -466,6 +467,7 @@ export async function backupAllWorkspaceDataToSheets(params: {
       r.status,
       r.method,
       r.checkedInAtIso,
+      r.deviceInfo || '',
       r.verifiedByName || '',
     ]),
   ];

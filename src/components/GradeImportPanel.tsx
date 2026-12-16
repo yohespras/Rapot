@@ -6,6 +6,8 @@ import {
   Check,
   AlertTriangle,
   X,
+  Building2,
+  Layers,
 } from 'lucide-react';
 import {
   Assessment,
@@ -18,12 +20,13 @@ import {
   getCompetencyShortLabel,
   isTniOrPolriProgram,
 } from '../lib/categories';
-import { resolveStudentBranch } from '../lib/branches';
+import { getBranchOptions, resolveStudentBranch } from '../lib/branches';
 import {
   downloadImportTemplate,
   ParsedImportRow,
   parseGradeImportFile,
 } from '../lib/gradeImport';
+import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 
 interface GradeImportPanelProps {
   mode: AssessmentCategory;
@@ -72,10 +75,18 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
   >('ALL');
   const [dragActive, setDragActive] = useState(false);
   const [parsing, setParsing] = useState(false);
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [fileName, setFileName] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [rows, setRows] = useState<ParsedImportRow[]>([]);
+
+  const branchSheetCount = useMemo(() => {
+    if (branchFilter && branchFilter !== 'ALL') return 1;
+    const configured = getBranchOptions(siteConfig);
+    return configured.length > 0 ? configured.length : 1;
+  }, [branchFilter, siteConfig]);
 
   const MONTHS_LIST = [
     { num: '01', label: 'Januari' },
@@ -188,6 +199,38 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       ]);
     } finally {
       setParsing(false);
+    }
+  };
+
+  const handleDownloadTemplate = async () => {
+    if (downloadingTemplate) return;
+    setDownloadingTemplate(true);
+    setTemplateNotice('');
+    try {
+      const res = await downloadImportTemplate(
+        mode,
+        branchStudents,
+        defaultPeriodLabel,
+        templateScope === 'ALL',
+        assessments,
+        defaultPeriod,
+        kesamaptaanScope,
+        kedinasanTrackScope,
+        branchFilter !== 'ALL' ? branchLabel : '',
+        siteConfig
+      );
+      setTemplateNotice(
+        `Template ${res.fileName} berhasil diunduh (${res.sheetCount} sheet cabang · ${res.studentCount} peserta).`
+      );
+    } catch (err) {
+      setWarnings((prev) => [
+        ...prev,
+        err instanceof Error
+          ? `Gagal membuat template Excel: ${err.message}`
+          : 'Gagal membuat template Excel.',
+      ]);
+    } finally {
+      setDownloadingTemplate(false);
     }
   };
 
@@ -469,55 +512,75 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Impor Nilai dari Excel / PDF ({modeLabel}
-            {branchFilter && branchFilter !== 'ALL' ? ` · ${branchLabel}` : ''})
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Unggah file <span className="font-mono">.xlsx</span>,{' '}
-            <span className="font-mono">.xls</span>,{' '}
-            <span className="font-mono">.csv</span>, atau{' '}
-            <span className="font-mono">.pdf</span> berbasis teks untuk mengisi
-            nilai banyak peserta sekaligus.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              downloadImportTemplate(
-                mode,
-                branchStudents,
-                defaultPeriodLabel,
-                templateScope === 'ALL',
-                assessments,
-                defaultPeriod,
-                kesamaptaanScope,
-                kedinasanTrackScope,
-                branchFilter !== 'ALL' ? branchLabel : ''
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>
-              Unduh Template Excel ({templateExportCount} Peserta)
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 rounded-lg"
-          >
-            <X className="w-4 h-4" />
-            <span>Tutup</span>
-          </button>
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
+      {/* Rapot-style Institutional Header */}
+      <div className="bg-gradient-to-r from-[#0F4C81] via-[#135b99] to-[#0E7490] px-5 py-4 border-b-2 border-amber-400 text-white">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="p-1.5 rounded-xl bg-white shadow-sm ring-1 ring-amber-300/60 shrink-0">
+              <BintangCendekiaLogo
+                size="sm"
+                logoUrl={siteConfig?.profile?.logoUrl}
+              />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-bold tracking-wider uppercase text-amber-200">
+                  Lembaga Bimbingan Belajar Bintang Cendekia
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 border border-white/25 text-[10px] font-semibold text-sky-50">
+                  <Layers className="w-3 h-3 text-amber-300" />
+                  <span>
+                    {branchSheetCount > 1
+                      ? `${branchSheetCount} Sheet Cabang`
+                      : `Sheet: ${branchLabel}`}
+                  </span>
+                </span>
+              </div>
+              <h2 className="text-base sm:text-lg font-bold text-white leading-snug mt-0.5">
+                Impor Nilai dari Excel / PDF ({modeLabel}
+                {branchFilter && branchFilter !== 'ALL' ? ` · ${branchLabel}` : ''})
+              </h2>
+              <p className="text-xs text-sky-100/90 mt-0.5">
+                Template Excel berdesain rapot resmi dengan logo lembaga, kolom{' '}
+                <span className="font-semibold text-amber-200">Cabang</span>, dan
+                sheet terpisah untuk tiap percabangan.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={downloadingTemplate}
+              onClick={() => void handleDownloadTemplate()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-lg shadow-sm transition-colors whitespace-nowrap disabled:opacity-65"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {downloadingTemplate
+                  ? 'Menyiapkan Template...'
+                  : `Unduh Template Rapot (${templateExportCount} Peserta)`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-sky-100 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+            >
+              <X className="w-4 h-4" />
+              <span>Tutup</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      <div className="p-5 sm:p-6 space-y-5">
+      {templateNotice && (
+        <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
+          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>{templateNotice}</span>
+        </div>
+      )}
 
       {/* Default Period & Dropzone */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
@@ -622,7 +685,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Template otomatis berisi semua Nama, NIS, dan Periode (
+            Template otomatis berisi semua Nama, NIS, Cabang (tiap cabang dibuatkan
+            sheet sendiri lengkap dengan logo rapot), dan Periode (
             <span className="font-medium text-slate-700 dark:text-slate-200">
               {defaultPeriodLabel}
             </span>
@@ -817,11 +881,19 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                         <p className="font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
                           {row.rawName}
                         </p>
-                        {row.rawNis && (
-                          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                            {row.rawNis}
-                          </p>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          {row.rawNis && (
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {row.rawNis}
+                            </span>
+                          )}
+                          {row.rawBranch && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200/70 dark:border-sky-800 text-[10px] font-medium text-[#0F4C81] dark:text-sky-300">
+                              <Building2 className="w-2.5 h-2.5" />
+                              {row.rawBranch}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2 px-3">
                         <select
@@ -1094,6 +1166,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };

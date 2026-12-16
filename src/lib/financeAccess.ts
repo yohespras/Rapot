@@ -24,11 +24,17 @@ export function resolveEffectiveFinanceAccess(params: {
   roleView: UserRole;
   actualUser?: UserAccount | null;
   isSimulatingRole?: boolean;
+  isCentralAdmin?: boolean;
 }): FinanceAccessLevel {
-  const { roleView, actualUser, isSimulatingRole = false } = params;
+  const {
+    roleView,
+    actualUser,
+    isSimulatingRole = false,
+    isCentralAdmin = false,
+  } = params;
 
   if (roleView === 'team_it') return 'manage';
-  if (roleView === 'admin') return 'none';
+  if (roleView === 'admin') return isCentralAdmin ? 'manage' : 'none';
 
   // When an active user views their own assigned role (not Team IT role-preview), honor their server/Firestore financeAccess
   if (actualUser && actualUser.role === roleView && !isSimulatingRole) {

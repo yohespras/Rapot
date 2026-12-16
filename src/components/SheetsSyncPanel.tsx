@@ -7,6 +7,7 @@ import {
   PlusCircle,
   FolderOpen,
   ExternalLink,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   Assessment,
@@ -53,6 +54,8 @@ interface SheetsSyncPanelProps {
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
   readOnly?: boolean;
+  authMode?: 'google' | 'temp';
+  workspaceConnected?: boolean;
 }
 
 export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
@@ -68,6 +71,8 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   onRequestConfirm,
   onStatusToast,
   readOnly = false,
+  authMode = 'google',
+  workspaceConnected = false,
 }) => {
   const [spreadsheets, setSpreadsheets] = useState<WorkspaceSpreadsheet[]>([]);
   const [driveFiles, setDriveFiles] = useState<WorkspaceSpreadsheet[]>([]);
@@ -86,6 +91,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   const [loadingDrive, setLoadingDrive] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [needsReauth, setNeedsReauth] = useState(false);
+  const [reauthError, setReauthError] = useState<string | null>(null);
 
   useEffect(() => {
     if (syncConfig) {
@@ -251,12 +257,17 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
             'success'
           );
         } catch (err) {
-          onStatusToast(
-            err instanceof Error
-              ? err.message
-              : 'Gagal menulis ke Google Sheets.',
-            'error'
-          );
+          if (err instanceof WorkspaceAuthError) {
+            setNeedsReauth(true);
+            setReauthError(err.message);
+          } else {
+            onStatusToast(
+              err instanceof Error
+                ? err.message
+                : 'Gagal menulis ke Google Sheets.',
+              'error'
+            );
+          }
         } finally {
           setSyncing(false);
         }
@@ -325,12 +336,17 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
             'success'
           );
         } catch (err) {
-          onStatusToast(
-            err instanceof Error
-              ? err.message
-              : 'Gagal membuat Master Spreadsheet.',
-            'error'
-          );
+          if (err instanceof WorkspaceAuthError) {
+            setNeedsReauth(true);
+            setReauthError(err.message);
+          } else {
+            onStatusToast(
+              err instanceof Error
+                ? err.message
+                : 'Gagal membuat Master Spreadsheet.',
+              'error'
+            );
+          }
         } finally {
           setSyncing(false);
         }
@@ -339,12 +355,18 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   };
 
   const handleReauth = async () => {
+    setReauthError(null);
     try {
       await googleSignIn();
       await loadDriveFiles();
       onStatusToast('Koneksi Google Workspace aktif kembali.', 'success');
-    } catch {
-      onStatusToast('Autentikasi ulang dibatalkan atau gagal.', 'error');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Autentikasi ulang dibatalkan atau gagal.';
+      setReauthError(msg);
+      onStatusToast(msg, 'error');
     }
   };
 
@@ -410,24 +432,45 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
         </div>
       )}
 
-      {needsReauth && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-              Token Akses Google Workspace Perlu Disegarkan
-            </p>
-            <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
-              Demi keamanan, token akses Google hanya disimpan di memori sesi.
-              Klik tombol di samping untuk menghubungkan ulang Drive &amp; Sheets.
-            </p>
+      {(needsReauth || (authMode === 'temp' && !workspaceConnected)) && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {authMode === 'temp'
+                    ? 'Akun Login Username/Password Belum Terhubung ke Google Workspace'
+                    : 'Token Akses Google Workspace Perlu Disegarkan'}
+                </span>
+              </p>
+              <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                {authMode === 'temp'
+                  ? 'Masuk via username & password hanya membuat sesi internal aplikasi dan tidak membawa token Google Drive/Sheets. Klik tombol di samping untuk menghubungkan akun Google Drive/Sheets Anda.'
+                  : 'Demi keamanan, token akses Google hanya disimpan di memori sesi. Klik tombol di samping untuk menghubungkan ulang Drive & Sheets.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleReauth}
+              className="px-4 py-2 bg-amber-700 text-white text-xs font-semibold rounded-lg hover:bg-amber-800 whitespace-nowrap shrink-0"
+            >
+              Hubungkan Google Workspace
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleReauth}
-            className="px-4 py-2 bg-amber-700 text-white text-xs font-semibold rounded-lg hover:bg-amber-800 whitespace-nowrap shrink-0"
-          >
-            Hubungkan Ulang Google Workspace
-          </button>
+          {reauthError && (
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1.5">
+              <p className="font-semibold">Penyebab Koneksi Google Gagal:</p>
+              <p>{reauthError}</p>
+              {typeof window !== 'undefined' && (
+                <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                  Domain aktif saat ini:{' '}
+                  <code className="font-mono font-semibold">{window.location.hostname}</code>.{' '}
+                  Pastikan domain ini sudah terdaftar di Firebase Console → Authentication → Authorized domains, pop-up browser diizinkan, dan email Gmail pengelola sudah ditambahkan ke Test Users OAuth Consent Screen (jika aplikasi OAuth masih mode Testing).
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 

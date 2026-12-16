@@ -23,6 +23,12 @@ export const WORKSPACE_SCOPES = [
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'bintangcendikia19@gmail.com';
 
+export const FIREBASE_CONNECTION_INFO = {
+  projectId: firebaseConfig.projectId,
+  authDomain: firebaseConfig.authDomain,
+  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+} as const;
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);

@@ -63,6 +63,7 @@ export type RegistrationUpdatePayload = Partial<
 interface RegistrationsDashboardPanelProps {
   roleView: UserRole;
   authMode?: 'firebase' | 'temp' | 'none' | null;
+  isCentralAdmin?: boolean;
   canAdminEditBiodata?: boolean;
   registrations: StudentRegistration[];
   siteConfig: SiteConfigData;
@@ -115,6 +116,7 @@ export const RegistrationsDashboardPanel: React.FC<
 > = ({
   roleView,
   authMode: _authMode = 'temp',
+  isCentralAdmin = false,
   canAdminEditBiodata = false,
   registrations,
   siteConfig,
@@ -129,13 +131,17 @@ export const RegistrationsDashboardPanel: React.FC<
   isDark = false,
 }) => {
   const canManageForm = roleView === 'team_it';
+  const canDeleteRegistrations =
+    roleView === 'team_it' || (roleView === 'admin' && Boolean(isCentralAdmin));
   const canEditBiodata =
     roleView === 'team_it' ||
-    (roleView === 'admin' && Boolean(canAdminEditBiodata));
+    (roleView === 'admin' &&
+      (Boolean(isCentralAdmin) || Boolean(canAdminEditBiodata)));
   const canMutate =
     roleView === 'team_it' || roleView === 'pengajar' || canEditBiodata;
   const canEditFullBiodata = canEditBiodata;
-  const isReadOnlyAdmin = roleView === 'admin' && !canAdminEditBiodata;
+  const isReadOnlyAdmin =
+    roleView === 'admin' && !isCentralAdmin && !canAdminEditBiodata;
   const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
 
   // Filter states
@@ -1466,7 +1472,7 @@ export const RegistrationsDashboardPanel: React.FC<
                                   : 'Unduh PDF'}
                               </span>
                             </button>
-                            {canManageForm && (
+                            {canDeleteRegistrations && (
                               <button
                                 type="button"
                                 onClick={() => onDeleteRegistration(reg.id)}

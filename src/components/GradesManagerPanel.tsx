@@ -98,6 +98,17 @@ interface GradesManagerPanelProps {
   readOnly?: boolean;
 }
 
+interface UnifiedTniPolriRow {
+  key: string;
+  studentId: string;
+  studentName: string;
+  gender: GenderType;
+  period: string;
+  periodLabel: string;
+  kes?: Assessment;
+  psi?: Assessment;
+}
+
 export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   mode,
   kesamaptaanScope = 'TNI_POLRI',
@@ -115,18 +126,17 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const isTniPolriUnified =
     kesamaptaanScope === 'TNI_POLRI' &&
     (mode === 'KESAMAPTAAN' || mode === 'PSIKOTES');
-  const [tniPolriSubMode, setTniPolriSubMode] = useState<
-    'KESAMAPTAAN' | 'PSIKOTES'
-  >(mode === 'PSIKOTES' ? 'PSIKOTES' : 'KESAMAPTAAN');
   const effectiveMode: AssessmentCategory = isTniPolriUnified
-    ? tniPolriSubMode
+    ? 'KESAMAPTAAN'
     : mode;
 
   const isKesamaptaanMode = effectiveMode === 'KESAMAPTAAN';
   const isPsikotesMode = effectiveMode === 'PSIKOTES';
   const isKedinasanSamaptaan =
     isKesamaptaanMode && kesamaptaanScope === 'KEDINASAN';
-  const modeLabel = isKesamaptaanMode
+  const modeLabel = isTniPolriUnified
+    ? 'Kesamaptaan Jasmani & Psikotes (TNI & POLRI)'
+    : isKesamaptaanMode
     ? isKedinasanSamaptaan
       ? 'Samaptaan Kebugaran Kedinasan'
       : 'TNI & POLRI (Kesamaptaan)'
@@ -144,10 +154,16 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN'
   >('ALL');
   const [editing, setEditing] = useState<Assessment | null>(null);
+  const [editingUnified, setEditingUnified] =
+    useState<UnifiedTniPolriRow | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [showImportPanel, setShowImportPanel] = useState(false);
+  const [importSubMode, setImportSubMode] = useState<
+    'KESAMAPTAAN' | 'PSIKOTES'
+  >(mode === 'PSIKOTES' ? 'PSIKOTES' : 'KESAMAPTAAN');
   const [showRefImage, setShowRefImage] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
 
   const studentById = useMemo(() => {
@@ -250,12 +266,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   );
   const [bateraiBManual, setBateraiBManual] = useState(false);
 
-  // Psikotes TNI & POLRI fields
-  const [formPsiTotal, setFormPsiTotal] = useState(78);
+  // Unified toggles & Psikotes TNI & POLRI fields
+  const [includeKesamaptaan, setIncludeKesamaptaan] = useState(true);
+  const [includePsikotes, setIncludePsikotes] = useState(false);
+  const [formPsiTotal, setFormPsiTotal] = useState<string>('');
   const [showPsiComponents, setShowPsiComponents] = useState(false);
   const [formPsiKecerdasan, setFormPsiKecerdasan] = useState(0);
   const [formPsiKepribadian, setFormPsiKepribadian] = useState(0);
   const [formPsiKecermatan, setFormPsiKecermatan] = useState(0);
+  const [formPsiNotes, setFormPsiNotes] = useState('');
   // Kedinasan / CPNS / PPPK / BUMN fields
   const [formSkdTotal, setFormSkdTotal] = useState(464);
   const [formKebugaran, setFormKebugaran] = useState(84);
@@ -322,6 +341,14 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
   const modeAssessments = useMemo(() => {
     return assessments.filter((a) => {
+      if (isTniPolriUnified) {
+        if (a.category === 'PSIKOTES') return true;
+        if (a.category === 'KESAMAPTAAN') {
+          const stu = studentById.get(a.studentId);
+          return isTniOrPolriProgram(stu?.program);
+        }
+        return false;
+      }
       if (a.category !== effectiveMode) return false;
       if (isKesamaptaanMode) {
         const stu = studentById.get(a.studentId);
@@ -332,11 +359,39 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     });
   }, [
     assessments,
+    isTniPolriUnified,
     effectiveMode,
     isKesamaptaanMode,
     isKedinasanSamaptaan,
     studentById,
   ]);
+
+  const unifiedAllRows = useMemo<UnifiedTniPolriRow[]>(() => {
+    if (!isTniPolriUnified) return [];
+    const grouped = new Map<string, UnifiedTniPolriRow>();
+    modeAssessments.forEach((a) => {
+      const key = `${a.studentId}::${a.period}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        if (a.category === 'KESAMAPTAAN') existing.kes = a;
+        if (a.category === 'PSIKOTES') existing.psi = a;
+        if (!existing.periodLabel && a.periodLabel) {
+          existing.periodLabel = a.periodLabel;
+        }
+      } else {
+        grouped.set(key, {
+          key,
+          studentId: a.studentId,
+          studentName: a.studentName,
+          gender: a.gender,
+          period: a.period,
+          periodLabel: a.periodLabel,
+          ...(a.category === 'KESAMAPTAAN' ? { kes: a } : { psi: a }),
+        });
+      }
+    });
+    return Array.from(grouped.values());
+  }, [isTniPolriUnified, modeAssessments]);
 
   const getKesamaptaanForStudent = (studentId: string) =>
     assessments
@@ -355,13 +410,29 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
   const branchCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    if (isTniPolriUnified) {
+      unifiedAllRows.forEach((row) => {
+        const ref = row.kes || row.psi;
+        if (!ref) return;
+        const stu = studentById.get(row.studentId);
+        const resolved = resolveAssessmentBranch(ref, stu, siteConfig);
+        counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
+      });
+      return counts;
+    }
     modeAssessments.forEach((a) => {
       const stu = studentById.get(a.studentId);
       const resolved = resolveAssessmentBranch(a, stu, siteConfig);
       counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
     });
     return counts;
-  }, [modeAssessments, studentById, siteConfig]);
+  }, [
+    isTniPolriUnified,
+    unifiedAllRows,
+    modeAssessments,
+    studentById,
+    siteConfig,
+  ]);
 
   const modeBranchAssessments = useMemo(() => {
     if (branchFilter === 'ALL') return modeAssessments;
@@ -376,6 +447,54 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     modeBranchAssessments.forEach((a) => map.set(a.period, a.periodLabel));
     return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   }, [modeBranchAssessments]);
+
+  const filteredUnifiedRows = useMemo<UnifiedTniPolriRow[]>(() => {
+    if (!isTniPolriUnified) return [];
+    const q = search.trim().toLowerCase();
+    return unifiedAllRows
+      .filter((row) => {
+        const ref = row.kes || row.psi;
+        if (!ref) return false;
+        const stu = studentById.get(row.studentId);
+        if (branchFilter !== 'ALL') {
+          if (resolveAssessmentBranch(ref, stu, siteConfig).branchId !== branchFilter) {
+            return false;
+          }
+        }
+        if (periodFilter !== 'ALL' && row.period !== periodFilter) return false;
+        if (genderFilter !== 'ALL' && row.gender !== genderFilter) return false;
+        if (tniPolriFilter !== 'ALL') {
+          const resolved = resolveTniOrPolri(stu?.program);
+          if (resolved !== tniPolriFilter) return false;
+        }
+        if (q && !row.studentName.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.period !== b.period) return b.period.localeCompare(a.period);
+        const refA = a.kes || a.psi!;
+        const refB = b.kes || b.psi!;
+        if (branchFilter !== 'ALL') {
+          const branchDiff =
+            (refA.branchRanking ?? refA.ranking) -
+            (refB.branchRanking ?? refB.ranking);
+          if (branchDiff !== 0) return branchDiff;
+        }
+        const rankDiff = refA.ranking - refB.ranking;
+        if (rankDiff !== 0) return rankDiff;
+        return a.studentName.localeCompare(b.studentName);
+      });
+  }, [
+    isTniPolriUnified,
+    unifiedAllRows,
+    studentById,
+    branchFilter,
+    siteConfig,
+    periodFilter,
+    genderFilter,
+    tniPolriFilter,
+    search,
+  ]);
 
   const filtered = useMemo(() => {
     return modeBranchAssessments
@@ -428,11 +547,36 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     search,
   ]);
 
+  const syncUnifiedExistingPair = (studentId: string, period: string) => {
+    const existingKes = assessments.find(
+      (a) =>
+        a.studentId === studentId &&
+        a.period === period &&
+        a.category === 'KESAMAPTAAN'
+    );
+    const existingPsi = assessments.find(
+      (a) =>
+        a.studentId === studentId &&
+        a.period === period &&
+        a.category === 'PSIKOTES'
+    );
+    if (existingKes || existingPsi) {
+      loadUnifiedFormFields(existingKes, existingPsi);
+    } else {
+      loadUnifiedFormFields(undefined, undefined);
+      setIncludeKesamaptaan(true);
+    }
+  };
+
   const applySelectedStudent = (stu: Student) => {
     setFormStudentId(stu.id);
     setStudentQuery(stu.name);
     setStudentQueryDirty(false);
     setStudentDropdownOpen(false);
+    if (isTniPolriUnified && !editing) {
+      syncUnifiedExistingPair(stu.id, formPeriod);
+      return;
+    }
     const kesList = getKesamaptaanForStudent(stu.id);
     const matchingKes =
       kesList.find((k) => k.period === formPeriod) || kesList[0];
@@ -457,6 +601,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       setCalendarYear(Number(yearMatch[1]));
       setFormPeriodLabel(formatPeriodLabelFromCode(cleanPeriod));
     }
+    if (isTniPolriUnified && !editing && formStudentId) {
+      syncUnifiedExistingPair(formStudentId, cleanPeriod);
+      return;
+    }
     if (!editing && !isKesamaptaanMode && !isPsikotesMode) {
       const matched =
         studentKesamaptaanList.find((k) => k.period === cleanPeriod) ||
@@ -468,12 +616,103 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     }
   };
 
+  const loadUnifiedFormFields = (
+    kes?: Assessment,
+    psi?: Assessment
+  ) => {
+    setFormError('');
+    if (kes) {
+      const pull = kes.pullUpOrChinning ?? 85;
+      const push = kes.pushUp ?? 95;
+      const sit = kes.sitUp ?? 90;
+      const shuttle = kes.shuttleRun ?? 60;
+      const autoBatB = computeAutoBateraiB(pull, push, sit, shuttle);
+      const savedBatB = kes.bateraiB ?? autoBatB;
+      setIncludeKesamaptaan(true);
+      setFormLari(kes.lari ?? 70);
+      setFormPullUp(pull);
+      setFormPushUp(push);
+      setFormSitUp(sit);
+      setFormShuttle(shuttle);
+      setFormBateraiB(savedBatB);
+      setBateraiBManual(
+        kes.bateraiB !== undefined && Math.abs(kes.bateraiB - autoBatB) > 0.01
+      );
+      setFormNotes(kes.teacherNotes || '');
+    } else {
+      setIncludeKesamaptaan(false);
+      setFormLari(76);
+      setFormPullUp(90);
+      setFormPushUp(100);
+      setFormSitUp(96);
+      setFormShuttle(68);
+      setFormBateraiB(computeAutoBateraiB(90, 100, 96, 68));
+      setBateraiBManual(false);
+      setFormNotes(
+        'Evaluasi Kesamaptaan Jasmani: daya tahan dan kekuatan fisik terukur dengan baik.'
+      );
+    }
+
+    if (psi) {
+      const hasPsiComps =
+        psi.psikotesKecerdasan !== undefined ||
+        psi.psikotesKepribadian !== undefined ||
+        psi.psikotesKecermatan !== undefined;
+      const existingPsiKet = psi.psikotes ?? '';
+      setIncludePsikotes(true);
+      setShowPsiComponents(hasPsiComps);
+      setFormPsiTotal(String(psi.totalNilai ?? 0));
+      setFormPsiKecerdasan(psi.psikotesKecerdasan ?? 0);
+      setFormPsiKepribadian(psi.psikotesKepribadian ?? 0);
+      setFormPsiKecermatan(psi.psikotesKecermatan ?? 0);
+      setFormPsikotes(existingPsiKet);
+      setPsikotesCustomMode(
+        existingPsiKet !== '' && !['MS', 'TMS', 'PROSES'].includes(existingPsiKet)
+      );
+      setFormPsiNotes(psi.teacherNotes || '');
+    } else {
+      setIncludePsikotes(false);
+      setShowPsiComponents(false);
+      setFormPsiTotal('');
+      setFormPsiKecerdasan(0);
+      setFormPsiKepribadian(0);
+      setFormPsiKecermatan(0);
+      setFormPsikotes('');
+      setPsikotesCustomMode(false);
+      setFormPsiNotes('');
+    }
+  };
+
+  const openEditUnifiedModal = (row: UnifiedTniPolriRow) => {
+    const ref = row.kes || row.psi;
+    if (!ref) return;
+    setEditing(ref);
+    setEditingUnified(row);
+    setFormStudentId(row.studentId);
+    setStudentQuery(row.studentName);
+    setStudentQueryDirty(false);
+    setStudentDropdownOpen(false);
+    setPeriodCalendarOpen(false);
+    setFormPeriod(row.period);
+    setFormPeriodDate(
+      /^\d{4}-\d{2}$/.test(row.period) ? `${row.period}-01` : '2026-12-01'
+    );
+    const editYear = /^(\d{4})/.exec(row.period);
+    if (editYear) setCalendarYear(Number(editYear[1]));
+    setFormPeriodLabel(row.periodLabel);
+    loadUnifiedFormFields(row.kes, row.psi);
+    setShowImportPanel(false);
+    setShowAddForm(true);
+  };
+
   const openEditModal = (row: Assessment) => {
     const kesList = getKesamaptaanForStudent(row.studentId);
     const matchingKes =
       kesList.find((k) => k.period === row.period) || kesList[0];
 
+    setFormError('');
     setEditing(row);
+    setEditingUnified(null);
     setFormStudentId(row.studentId);
     setStudentQuery(row.studentName);
     setStudentQueryDirty(false);
@@ -493,6 +732,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     const shuttle = row.shuttleRun ?? 60;
     const autoBatB = computeAutoBateraiB(pull, push, sit, shuttle);
     const savedBatB = row.bateraiB ?? autoBatB;
+    setIncludeKesamaptaan(true);
     setFormLari(row.lari ?? 70);
     setFormPullUp(pull);
     setFormPushUp(push);
@@ -507,11 +747,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       row.psikotesKecerdasan !== undefined ||
       row.psikotesKepribadian !== undefined ||
       row.psikotesKecermatan !== undefined;
+    setIncludePsikotes(false);
     setShowPsiComponents(hasPsiComps);
-    setFormPsiTotal(row.totalNilai ?? 0);
+    setFormPsiTotal(String(row.totalNilai ?? 0));
     setFormPsiKecerdasan(row.psikotesKecerdasan ?? 0);
     setFormPsiKepribadian(row.psikotesKepribadian ?? 0);
     setFormPsiKecermatan(row.psikotesKecermatan ?? 0);
+    setFormPsiNotes(row.teacherNotes || '');
     const existingSkdTotal =
       row.skdTotal ?? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0);
     setFormSkdTotal(existingSkdTotal > 0 ? existingSkdTotal : 438);
@@ -540,7 +782,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   };
 
   const openCreateModal = () => {
+    setFormError('');
     setEditing(null);
+    setEditingUnified(null);
     const stuId = defaultStudentId;
     const stuObj = studentById.get(stuId);
     const kesList = getKesamaptaanForStudent(stuId);
@@ -556,6 +800,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPeriodDate('2026-12-01');
     setCalendarYear(2026);
     setFormPeriodLabel('Desember 2026');
+    setIncludeKesamaptaan(true);
+    setIncludePsikotes(false);
     setFormLari(76);
     setFormPullUp(90);
     setFormPushUp(100);
@@ -564,10 +810,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormBateraiB(computeAutoBateraiB(90, 100, 96, 68));
     setBateraiBManual(false);
     setShowPsiComponents(false);
-    setFormPsiTotal(78);
+    setFormPsiTotal('');
     setFormPsiKecerdasan(0);
     setFormPsiKepribadian(0);
     setFormPsiKecermatan(0);
+    setFormPsiNotes('');
     setFormSkdTotal(464);
     setFormKesehatan('');
     setKesehatanCustomMode(false);
@@ -591,6 +838,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         ? 'Evaluasi Psikotes TNI & POLRI: capaian total nilai psikotes terjaga baik.'
         : `Evaluasi ${modeLabel}: memenuhi target kompetensi dan siap seleksi tahap berikutnya.`
     );
+    if (isTniPolriUnified && stuId) {
+      syncUnifiedExistingPair(stuId, '2026-12');
+    }
     setShowImportPanel(false);
     setShowAddForm(true);
   };
@@ -599,7 +849,51 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     const randInt = (min: number, max: number) =>
       Math.floor(Math.random() * (max - min + 1)) + min;
 
-    if (isKesamaptaanMode) {
+    if (isTniPolriUnified) {
+      const lari = randInt(58, 86);
+      const pull = randInt(64, 100);
+      const push = randInt(78, 100);
+      const sit = randInt(80, 100);
+      const shuttle = randInt(48, 88);
+      const batB = computeAutoBateraiB(pull, push, sit, shuttle);
+      setIncludeKesamaptaan(true);
+      setFormLari(lari);
+      setFormPullUp(pull);
+      setFormPushUp(push);
+      setFormSitUp(sit);
+      setFormShuttle(shuttle);
+      setFormBateraiB(batB);
+      setBateraiBManual(false);
+      setFormNotes(
+        `Nilai demo otomatis Kesamaptaan: Lari ${lari}, Baterai B ${batB}, Shuttle Run ${shuttle}. Pertahankan ritme latihan!`
+      );
+
+      setIncludePsikotes(true);
+      if (showPsiComponents) {
+        const kecerdasan = randInt(64, 92);
+        const kepribadian = randInt(65, 90);
+        const kecermatan = randInt(60, 94);
+        const avg = Number(((kecerdasan + kepribadian + kecermatan) / 3).toFixed(2));
+        setFormPsiKecerdasan(kecerdasan);
+        setFormPsiKepribadian(kepribadian);
+        setFormPsiKecermatan(kecermatan);
+        setFormPsiTotal(String(avg));
+        setPsikotesCustomMode(false);
+        setFormPsikotes(avg >= 61 ? 'MS' : 'TMS');
+        setFormPsiNotes(
+          `Nilai demo Psikotes TNI & POLRI: Kecerdasan ${kecerdasan}, Kepribadian ${kepribadian}, Kecermatan ${kecermatan} (Total ${avg}).`
+        );
+      } else {
+        const total = Number((randInt(400, 880) / 10).toFixed(1));
+        setFormPsiTotal(String(total));
+        setPsikotesCustomMode(false);
+        setFormPsikotes(total >= 61 ? 'MS' : 'TMS');
+        setFormPsiNotes(
+          `Nilai demo Psikotes TNI & POLRI: Total Nilai ${total}.`
+        );
+      }
+      setFormError('');
+    } else if (isKesamaptaanMode) {
       const lari = randInt(58, 86);
       const pull = randInt(64, 100);
       const push = randInt(78, 100);
@@ -625,7 +919,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         setFormPsiKecerdasan(kecerdasan);
         setFormPsiKepribadian(kepribadian);
         setFormPsiKecermatan(kecermatan);
-        setFormPsiTotal(avg);
+        setFormPsiTotal(String(avg));
         setPsikotesCustomMode(false);
         setFormPsikotes(avg >= 61 ? 'MS' : 'TMS');
         setFormNotes(
@@ -633,7 +927,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         );
       } else {
         const total = Number((randInt(400, 880) / 10).toFixed(1));
-        setFormPsiTotal(total);
+        setFormPsiTotal(String(total));
         setPsikotesCustomMode(false);
         setFormPsikotes(total >= 61 ? 'MS' : 'TMS');
         setFormNotes(
@@ -668,13 +962,123 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     e.preventDefault();
     const stu = students.find((s) => s.id === formStudentId);
     if (!stu) return;
+    setFormError('');
+
+    if (isTniPolriUnified && !includeKesamaptaan && !includePsikotes) {
+      setFormError(
+        'Aktifkan minimal satu bagian penilaian (Kesamaptaan Jasmani atau Psikotes) sebelum menyimpan.'
+      );
+      return;
+    }
+
     setSaving(true);
     try {
+      const cleanPeriodSlug = formPeriod.replace(/[^a-zA-Z0-9]/g, '') || '202612';
+      const stuBranch = resolveStudentBranch(stu, siteConfig);
+
+      if (isTniPolriUnified) {
+        const existingKes =
+          editingUnified?.kes ||
+          assessments.find(
+            (a) =>
+              a.studentId === stu.id &&
+              a.period === formPeriod &&
+              a.category === 'KESAMAPTAAN'
+          );
+        const existingPsi =
+          editingUnified?.psi ||
+          assessments.find(
+            (a) =>
+              a.studentId === stu.id &&
+              a.period === formPeriod &&
+              a.category === 'PSIKOTES'
+          );
+
+        const payloads: Omit<
+          Assessment,
+          'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+        >[] = [];
+
+        if (includeKesamaptaan) {
+          const batA = Number(formLari) || 0;
+          const batB = Number((Number(formBateraiB) || 0).toFixed(2));
+          const total = Number(((batA + batB) / 2).toFixed(3));
+          payloads.push({
+            id: existingKes?.id || `ass-${cleanPeriodSlug}-${stu.id}`,
+            studentId: stu.id,
+            studentName: stu.name,
+            gender: stu.gender,
+            branchId: stuBranch.branchId,
+            branchName: stuBranch.branchName,
+            period: formPeriod,
+            periodLabel: formPeriodLabel,
+            category: 'KESAMAPTAAN',
+            ranking: existingKes?.ranking || 1,
+            lari: formLari,
+            pullUpOrChinning: formPullUp,
+            pushUp: formPushUp,
+            sitUp: formSitUp,
+            shuttleRun: formShuttle,
+            bateraiA: batA,
+            bateraiB: batB,
+            totalNilai: total,
+            teacherNotes: formNotes,
+            published: true,
+          });
+        }
+
+        if (includePsikotes) {
+          const totalPsi = Number((Number(formPsiTotal) || 0).toFixed(2));
+          const psiKet =
+            formPsikotes.trim().slice(0, 20) || (totalPsi >= 61 ? 'MS' : 'TMS');
+          const psiStatus: GraduationStatus =
+            psiKet.toUpperCase() === 'TMS' || psiKet.toUpperCase() === 'TL'
+              ? 'TL'
+              : psiKet.toUpperCase() === 'PROSES'
+              ? 'PROSES'
+              : 'MS';
+          payloads.push({
+            id: existingPsi?.id || `ass-${cleanPeriodSlug}-psikotes-${stu.id}`,
+            studentId: stu.id,
+            studentName: stu.name,
+            gender: stu.gender,
+            branchId: stuBranch.branchId,
+            branchName: stuBranch.branchName,
+            period: formPeriod,
+            periodLabel: formPeriodLabel,
+            category: 'PSIKOTES',
+            ranking: existingPsi?.ranking || 1,
+            ...(showPsiComponents
+              ? {
+                  psikotesKecerdasan: formPsiKecerdasan,
+                  psikotesKepribadian: formPsiKepribadian,
+                  psikotesKecermatan: formPsiKecermatan,
+                }
+              : {}),
+            psikotes: psiKet,
+            finalScore: totalPsi,
+            totalNilai: totalPsi,
+            statusKelulusan: psiStatus,
+            teacherNotes:
+              formPsiNotes.trim() ||
+              `Evaluasi Psikotes TNI & POLRI (${formPeriodLabel}): Total Nilai ${totalPsi} (${psiKet}).`,
+            published: true,
+          });
+        }
+
+        if (payloads.length === 1) {
+          await onSaveAssessment(payloads[0]);
+        } else if (payloads.length > 1) {
+          await onImportAssessmentsBatch(payloads);
+        }
+        setShowAddForm(false);
+        return;
+      }
+
       const catSlug = isKesamaptaanMode ? '' : `-${effectiveMode.toLowerCase()}`;
       const docId =
         editing?.id ||
         `ass-${formPeriod.replace(/[^a-zA-Z0-9]/g, '')}${catSlug}-${stu.id}`;
-      const stuBranch = resolveStudentBranch(stu, siteConfig);
 
       if (isKesamaptaanMode) {
         const batA = Number(formLari) || 0;
@@ -787,7 +1191,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            {isKesamaptaanMode
+            {isTniPolriUnified
+              ? 'Input Kesamaptaan Jasmani & Psikotes (TNI & POLRI)'
+              : isKesamaptaanMode
               ? isKedinasanSamaptaan
                 ? 'Input Samaptaan Kebugaran Kedinasan'
                 : 'Input Nilai Kesamaptaan (TNI & POLRI)'
@@ -796,7 +1202,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               : `Input Nilai Seleksi ${modeLabel}`}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-            {isKesamaptaanMode
+            {isTniPolriUnified
+              ? 'Menu terpadu Kesamaptaan Jasmani (Baterai A & B) dan Psikotes TNI & POLRI. Input maupun edit nilai Jasmani dan Psikotes dilakukan langsung dalam satu tabel dan satu form.'
+              : isKesamaptaanMode
               ? isKedinasanSamaptaan
                 ? 'Nilai Samaptaan Jasmani (Lari, Pull Up, Push Up, Sit Up, Shuttle Run) khusus peserta Kedinasan, CPNS, PPPK & BUMN (terpisah dari TNI & POLRI). Nilai total otomatis masuk ke kolom Kebugaran & Template Excel di Input Kedinasan, CPNS, PPPK & BUMN.'
                 : 'Menu terpadu TNI & POLRI: kelola Tes Kesamaptaan Jasmani (Baterai A & B) dan Tes Psikotes TNI & POLRI langsung dari satu halaman.'
@@ -807,7 +1215,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {(effectiveMode === 'KEDINASAN' || isPsikotesMode) && (
+          {(effectiveMode === 'KEDINASAN' || isPsikotesMode || isTniPolriUnified) && (
             <button
               type="button"
               onClick={() => setShowRefImage(!showRefImage)}
@@ -815,7 +1223,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             >
               <FileImage className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
               <span>
-                {isPsikotesMode
+                {isPsikotesMode || isTniPolriUnified
                   ? showRefImage
                     ? 'Tutup Arsip Psikotes'
                     : 'Arsip Try Out TNI/POLRI'
@@ -845,59 +1253,23 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
               >
                 <Plus className="w-4 h-4" />
                 <span>
-                  Input Nilai{' '}
-                  {isKesamaptaanMode
-                    ? isKedinasanSamaptaan
-                      ? 'Samaptaan'
-                      : 'Kesamaptaan'
-                    : isPsikotesMode
-                    ? 'Psikotes'
-                    : modeLabel}
+                  {isTniPolriUnified
+                    ? 'Input Kesamaptaan & Psikotes'
+                    : `Input Nilai ${
+                        isKesamaptaanMode
+                          ? isKedinasanSamaptaan
+                            ? 'Samaptaan'
+                            : 'Kesamaptaan'
+                          : isPsikotesMode
+                          ? 'Psikotes'
+                          : modeLabel
+                      }`}
                 </span>
               </button>
             </>
           )}
         </div>
       </div>
-
-      {isTniPolriUnified && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setShowAddForm(false);
-              setShowImportPanel(false);
-              setShowRefImage(false);
-              setTniPolriSubMode('KESAMAPTAAN');
-            }}
-            className={`flex-1 min-w-[200px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
-              tniPolriSubMode === 'KESAMAPTAAN'
-                ? 'bg-[#0F4C81] text-white shadow-sm'
-                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-          >
-            Kesamaptaan Jasmani (Baterai A &amp; B)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setShowAddForm(false);
-              setShowImportPanel(false);
-              setShowRefImage(false);
-              setTniPolriSubMode('PSIKOTES');
-            }}
-            className={`flex-1 min-w-[200px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
-              tniPolriSubMode === 'PSIKOTES'
-                ? 'bg-[#0F4C81] text-white shadow-sm'
-                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-          >
-            Psikotes TNI &amp; POLRI
-          </button>
-        </div>
-      )}
 
       {readOnly && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
@@ -921,7 +1293,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         </div>
       )}
 
-      {showRefImage && isPsikotesMode && (
+      {showRefImage && (isPsikotesMode || isTniPolriUnified) && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3">
             Lampiran Referensi: Hasil Try Out Bulan November — Tabel TNI/POLRI (Kolom TOTAL yang Dimasukkan ke Psikotes)
@@ -960,7 +1332,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             }`}
           >
             <span>Semua Cabang</span>
-            <span className="font-mono opacity-85">({modeAssessments.length})</span>
+            <span className="font-mono opacity-85">
+              ({isTniPolriUnified ? unifiedAllRows.length : modeAssessments.length})
+            </span>
           </button>
           {branchOptions.map((branch) => {
             const count = branchCounts.get(branch.id) || 0;
@@ -1074,18 +1448,46 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
       {/* Batch Excel / PDF Import Panel */}
       {showImportPanel && (
-        <GradeImportPanel
-          key={effectiveMode}
-          mode={effectiveMode}
-          kesamaptaanScope={kesamaptaanScope}
-          students={students}
-          assessments={assessments}
-          branchFilter={branchFilter}
-          branchLabel={activeBranchLabel}
-          siteConfig={siteConfig}
-          onImportBatch={onImportAssessmentsBatch}
-          onClose={() => setShowImportPanel(false)}
-        />
+        <div className="space-y-3">
+          {isTniPolriUnified && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setImportSubMode('KESAMAPTAAN')}
+                className={`flex-1 min-w-[180px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  importSubMode === 'KESAMAPTAAN'
+                    ? 'bg-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                Impor Format Kesamaptaan Jasmani (Baterai A &amp; B)
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportSubMode('PSIKOTES')}
+                className={`flex-1 min-w-[180px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  importSubMode === 'PSIKOTES'
+                    ? 'bg-[#0F4C81] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                Impor Format Psikotes TNI &amp; POLRI
+              </button>
+            </div>
+          )}
+          <GradeImportPanel
+            key={isTniPolriUnified ? importSubMode : effectiveMode}
+            mode={isTniPolriUnified ? importSubMode : effectiveMode}
+            kesamaptaanScope={kesamaptaanScope}
+            students={students}
+            assessments={assessments}
+            branchFilter={branchFilter}
+            branchLabel={activeBranchLabel}
+            siteConfig={siteConfig}
+            onImportBatch={onImportAssessmentsBatch}
+            onClose={() => setShowImportPanel(false)}
+          />
+        </div>
       )}
 
       {/* Add/Edit Input Form */}
@@ -1102,7 +1504,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                   : `Input Nilai ${modeLabel}`}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {isKesamaptaanMode
+                {isTniPolriUnified
+                  ? 'Isi atau perbarui Kesamaptaan Jasmani dan Psikotes sekaligus dalam satu form.'
+                  : isKesamaptaanMode
                   ? isKedinasanSamaptaan
                     ? 'Formulir Samaptaan Kebugaran Jasmani khusus Kedinasan, CPNS, PPPK & BUMN (otomatis terhubung ke kolom Kebugaran)'
                     : 'Formulir khusus Tes Kesamaptaan Jasmani (TNI & POLRI)'
@@ -1372,7 +1776,514 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             </div>
           </div>
 
-          {isKesamaptaanMode ? (
+          {formError && (
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+              {formError}
+            </div>
+          )}
+
+          {isTniPolriUnified ? (
+            <div className="space-y-5">
+              {/* Bagian 1: Kesamaptaan Jasmani */}
+              <div
+                className={`rounded-xl border p-4 space-y-4 transition-colors ${
+                  includeKesamaptaan
+                    ? 'border-sky-200 dark:border-sky-800/80 bg-sky-50/30 dark:bg-sky-950/15'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 opacity-85'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeKesamaptaan}
+                      onChange={(e) => {
+                        setIncludeKesamaptaan(e.target.checked);
+                        setFormError('');
+                      }}
+                      className="w-4 h-4 rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
+                    />
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      1. Kesamaptaan Jasmani (Baterai A &amp; B)
+                    </span>
+                  </label>
+                  {editingUnified?.kes && onDeleteAssessment && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const kesTarget = editingUnified.kes!;
+                        if (onRequestConfirm) {
+                          onRequestConfirm({
+                            open: true,
+                            title: 'Hapus Nilai Kesamaptaan Jasmani?',
+                            description: `Hanya data Kesamaptaan Jasmani untuk ${kesTarget.studentName} (${kesTarget.periodLabel}) yang akan dihapus; nilai Psikotes (jika ada) tetap aman.`,
+                            confirmLabel: 'Hapus Kesamaptaan',
+                            tone: 'danger',
+                            onConfirm: async () => {
+                              await onDeleteAssessment(kesTarget.id);
+                              setShowAddForm(false);
+                            },
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-md hover:bg-rose-100 dark:hover:bg-rose-900/60"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Hapus Kesamaptaan</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="p-3 bg-white dark:bg-slate-900 border border-sky-200/80 dark:border-sky-800/60 rounded-lg grid grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Baterai A (Lari)
+                    </span>
+                    <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5 text-sm">
+                      {Number(formLari) || 0}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Baterai B ({bateraiBManual ? 'Input Manual' : 'Otomatis'})
+                    </span>
+                    <p className="font-mono tabular-nums font-semibold text-[#0F4C81] dark:text-sky-300 mt-0.5 text-sm">
+                      {Number((Number(formBateraiB) || 0).toFixed(2))}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Total Nilai (A + B) / 2
+                    </span>
+                    <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5 text-sm">
+                      {Number(
+                        (((Number(formLari) || 0) + (Number(formBateraiB) || 0)) / 2).toFixed(3)
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Lari (Baterai A)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formLari}
+                      onChange={(e) => {
+                        setIncludeKesamaptaan(true);
+                        setFormLari(Number(e.target.value));
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Pull Up / Chinning
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formPullUp}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setIncludeKesamaptaan(true);
+                        setFormPullUp(v);
+                        if (!bateraiBManual) {
+                          setFormBateraiB(
+                            computeAutoBateraiB(v, formPushUp, formSitUp, formShuttle)
+                          );
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Push Up
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formPushUp}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setIncludeKesamaptaan(true);
+                        setFormPushUp(v);
+                        if (!bateraiBManual) {
+                          setFormBateraiB(
+                            computeAutoBateraiB(formPullUp, v, formSitUp, formShuttle)
+                          );
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Sit Up
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formSitUp}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setIncludeKesamaptaan(true);
+                        setFormSitUp(v);
+                        if (!bateraiBManual) {
+                          setFormBateraiB(
+                            computeAutoBateraiB(formPullUp, formPushUp, v, formShuttle)
+                          );
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Shuttle Run
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formShuttle}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setIncludeKesamaptaan(true);
+                        setFormShuttle(v);
+                        if (!bateraiBManual) {
+                          setFormBateraiB(
+                            computeAutoBateraiB(formPullUp, formPushUp, formSitUp, v)
+                          );
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-medium text-[#0F4C81] dark:text-sky-300">
+                        Baterai B
+                      </label>
+                      {bateraiBManual && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBateraiBManual(false);
+                            setFormBateraiB(
+                              computeAutoBateraiB(
+                                formPullUp,
+                                formPushUp,
+                                formSitUp,
+                                formShuttle
+                              )
+                            );
+                          }}
+                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#0F4C81] dark:text-sky-400 hover:underline whitespace-nowrap"
+                          title="Hitung ulang otomatis dari rata-rata 4 item"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Otomatis</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formBateraiB}
+                      onChange={(e) => {
+                        setIncludeKesamaptaan(true);
+                        setBateraiBManual(true);
+                        setFormBateraiB(Number(e.target.value));
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono font-semibold bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-[#0F4C81] dark:text-sky-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Catatan Pembina Kesamaptaan
+                  </label>
+                  <input
+                    type="text"
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    placeholder="Saran latihan jasmani atau catatan evaluasi..."
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              {/* Bagian 2: Psikotes TNI & POLRI */}
+              <div
+                className={`rounded-xl border p-4 space-y-4 transition-colors ${
+                  includePsikotes
+                    ? 'border-teal-200 dark:border-teal-800/80 bg-teal-50/30 dark:bg-teal-950/15'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={includePsikotes}
+                        onChange={(e) => {
+                          setIncludePsikotes(e.target.checked);
+                          setFormError('');
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                      />
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        2. Psikotes TNI &amp; POLRI (Dalam 1 Menu)
+                      </span>
+                    </label>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 ml-6">
+                      Isi atau edit Total Nilai Psikotes (0–100, mis. 29,6 / 67,6) dan keterangan MS/TMS langsung di sini.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {editingUnified?.psi && onDeleteAssessment && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const psiTarget = editingUnified.psi!;
+                          if (onRequestConfirm) {
+                            onRequestConfirm({
+                              open: true,
+                              title: 'Hapus Nilai Psikotes?',
+                              description: `Hanya data Psikotes untuk ${psiTarget.studentName} (${psiTarget.periodLabel}) yang akan dihapus; nilai Kesamaptaan Jasmani tetap tersimpan.`,
+                              confirmLabel: 'Hapus Psikotes',
+                              tone: 'danger',
+                              onConfirm: async () => {
+                                await onDeleteAssessment(psiTarget.id);
+                                setShowAddForm(false);
+                              },
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/60"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Hapus Psikotes</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !showPsiComponents;
+                        setShowPsiComponents(next);
+                        if (
+                          next &&
+                          formPsiKecerdasan === 0 &&
+                          formPsiKepribadian === 0 &&
+                          formPsiKecermatan === 0
+                        ) {
+                          const base = Number(formPsiTotal) || 75;
+                          setFormPsiKecerdasan(base);
+                          setFormPsiKepribadian(base);
+                          setFormPsiKecermatan(base);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 text-[#0F4C81] dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
+                    >
+                      {showPsiComponents
+                        ? 'Sembunyikan Rincian Komponen'
+                        : 'Rincian Komponen (Opsional)'}
+                    </button>
+                    <div className="text-right">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                        Total Psikotes
+                      </span>
+                      <span className="text-base font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                        {formPsiTotal !== ''
+                          ? (Number(formPsiTotal) || 0).toFixed(2).replace(/\.?0+$/, '')
+                          : '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Total Nilai Psikotes (0–100)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      value={formPsiTotal}
+                      required={includePsikotes}
+                      placeholder="Contoh: 67.6 (otomatis aktif saat diisi)"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFormPsiTotal(val);
+                        if (val.trim() !== '') {
+                          setIncludePsikotes(true);
+                          setFormError('');
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono font-semibold bg-white dark:bg-slate-800 border border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Keterangan Psikotes
+                    </label>
+                    <select
+                      value={psikotesCustomMode ? '__CUSTOM__' : formPsikotes}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val !== '') setIncludePsikotes(true);
+                        if (val === '__CUSTOM__') {
+                          setPsikotesCustomMode(true);
+                          setFormPsikotes('');
+                        } else {
+                          setPsikotesCustomMode(false);
+                          setFormPsikotes(val);
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                    >
+                      <option value="">Otomatis (MS ≥ 61)</option>
+                      <option value="MS">MS (Memenuhi Syarat)</option>
+                      <option value="TMS">TMS (Tidak Memenuhi Syarat)</option>
+                      <option value="PROSES">PROSES</option>
+                      <option value="__CUSTOM__">Isi Keterangan Manual</option>
+                    </select>
+                    {psikotesCustomMode && (
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={formPsikotes}
+                        onChange={(e) => {
+                          setIncludePsikotes(true);
+                          setFormPsikotes(e.target.value);
+                        }}
+                        placeholder="Contoh: MS / Disarankan"
+                        className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-teal-300 dark:border-teal-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {showPsiComponents && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Kecerdasan (Opsional, 0–100)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={100}
+                        value={formPsiKecerdasan}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setIncludePsikotes(true);
+                          setFormPsiKecerdasan(v);
+                          setFormPsiTotal(
+                            String(
+                              Number(
+                                ((v + formPsiKepribadian + formPsiKecermatan) / 3).toFixed(2)
+                              )
+                            )
+                          );
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Kepribadian (Opsional, 0–100)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={100}
+                        value={formPsiKepribadian}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setIncludePsikotes(true);
+                          setFormPsiKepribadian(v);
+                          setFormPsiTotal(
+                            String(
+                              Number(
+                                ((formPsiKecerdasan + v + formPsiKecermatan) / 3).toFixed(2)
+                              )
+                            )
+                          );
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Kecermatan (Opsional, 0–100)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={100}
+                        value={formPsiKecermatan}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setIncludePsikotes(true);
+                          setFormPsiKecermatan(v);
+                          setFormPsiTotal(
+                            String(
+                              Number(
+                                ((formPsiKecerdasan + formPsiKepribadian + v) / 3).toFixed(2)
+                              )
+                            )
+                          );
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Catatan Psikotes (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={formPsiNotes}
+                    onChange={(e) => {
+                      setFormPsiNotes(e.target.value);
+                      if (e.target.value.trim() !== '') setIncludePsikotes(true);
+                    }}
+                    placeholder="Catatan hasil atau evaluasi psikotes..."
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : isKesamaptaanMode ? (
             <div className="space-y-4">
               <div className="p-3.5 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/80 rounded-xl grid grid-cols-3 gap-3 text-xs">
                 <div>
@@ -1605,7 +2516,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     min={0}
                     max={100}
                     value={formPsiTotal}
-                    onChange={(e) => setFormPsiTotal(Number(e.target.value))}
+                    onChange={(e) => setFormPsiTotal(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-mono font-semibold bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-[#0F4C81] dark:text-sky-300 rounded-lg"
                     required
                   />
@@ -1663,8 +2574,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         const v = Number(e.target.value);
                         setFormPsiKecerdasan(v);
                         setFormPsiTotal(
-                          Number(
-                            ((v + formPsiKepribadian + formPsiKecermatan) / 3).toFixed(2)
+                          String(
+                            Number(
+                              ((v + formPsiKepribadian + formPsiKecermatan) / 3).toFixed(2)
+                            )
                           )
                         );
                       }}
@@ -1685,8 +2598,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         const v = Number(e.target.value);
                         setFormPsiKepribadian(v);
                         setFormPsiTotal(
-                          Number(
-                            ((formPsiKecerdasan + v + formPsiKecermatan) / 3).toFixed(2)
+                          String(
+                            Number(
+                              ((formPsiKecerdasan + v + formPsiKecermatan) / 3).toFixed(2)
+                            )
                           )
                         );
                       }}
@@ -1707,8 +2622,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         const v = Number(e.target.value);
                         setFormPsiKecermatan(v);
                         setFormPsiTotal(
-                          Number(
-                            ((formPsiKecerdasan + formPsiKepribadian + v) / 3).toFixed(2)
+                          String(
+                            Number(
+                              ((formPsiKecerdasan + formPsiKepribadian + v) / 3).toFixed(2)
+                            )
                           )
                         );
                       }}
@@ -1947,18 +2864,20 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Catatan Pembina
-            </label>
-            <input
-              type="text"
-              value={formNotes}
-              onChange={(e) => setFormNotes(e.target.value)}
-              placeholder="Saran latihan atau catatan evaluasi..."
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-            />
-          </div>
+          {!isTniPolriUnified && (
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Catatan Pembina
+              </label>
+              <input
+                type="text"
+                value={formNotes}
+                onChange={(e) => setFormNotes(e.target.value)}
+                placeholder="Saran latihan atau catatan evaluasi..."
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+              />
+            </div>
+          )}
 
           <div className="flex justify-end gap-2.5 pt-2">
             <button
@@ -1984,8 +2903,266 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         {(['PUTRA', 'PUTRI'] as const)
           .filter((g) => genderFilter === 'ALL' || genderFilter === g)
           .map((g) => {
-            const genderRows = filtered.filter((item) => item.gender === g);
             const isPutra = g === 'PUTRA';
+            if (isTniPolriUnified) {
+              const genderUnifiedRows = filteredUnifiedRows.filter(
+                (row) => row.gender === g
+              );
+              return (
+                <div
+                  key={g}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+                >
+                  <div
+                    className={`px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 ${
+                      isPutra
+                        ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                        : 'bg-teal-50/70 dark:bg-teal-950/30'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 text-xs font-bold rounded text-white ${
+                          isPutra ? 'bg-[#0F4C81]' : 'bg-teal-700'
+                        }`}
+                      >
+                        {g}
+                      </span>
+                      <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100">
+                        Daftar Nilai Kesamaptaan &amp; Psikotes —{' '}
+                        {isPutra ? 'Putra' : 'Putri'}
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {genderUnifiedRows.length} data
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto custom-scrollbar">
+                    <table className="w-full text-left border-collapse min-w-[980px]">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          <th className="py-3 px-4">Peringkat</th>
+                          <th className="py-3 px-4">Nama Peserta</th>
+                          <th className="py-3 px-3">Program</th>
+                          <th className="py-3 px-3">Periode</th>
+                          <th className="py-3 px-3 text-right">Baterai A</th>
+                          <th className="py-3 px-3 text-right">Baterai B</th>
+                          <th className="py-3 px-3 text-right">Total Jasmani</th>
+                          <th className="py-3 px-3 text-right">Psikotes</th>
+                          <th className="py-3 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
+                        {genderUnifiedRows.map((row) => {
+                          const ref = row.kes || row.psi!;
+                          const stu = studentById.get(row.studentId);
+                          const branchInfo = resolveAssessmentBranch(
+                            ref,
+                            stu,
+                            siteConfig
+                          );
+                          const resolvedProg =
+                            resolveTniOrPolri(stu?.program) ||
+                            stu?.program ||
+                            'TNI/POLRI';
+                          const psiLabel =
+                            row.psi?.psikotes || row.psi?.statusKelulusan || '';
+                          return (
+                            <tr
+                              key={row.key}
+                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
+                            >
+                              <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                                <div className="text-xs font-bold text-[#0F4C81] dark:text-sky-400">
+                                  {branchFilter !== 'ALL'
+                                    ? `Cabang #${ref.branchRanking ?? ref.ranking}`
+                                    : `Semua #${ref.ranking}`}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {branchFilter !== 'ALL'
+                                    ? `Semua #${ref.ranking}`
+                                    : `Cabang #${ref.branchRanking ?? ref.ranking}`}
+                                </div>
+                                {row.kes && row.psi && (
+                                  <div className="text-[10px] text-teal-700 dark:text-teal-400">
+                                    Psikotes #{row.psi.ranking}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-medium text-slate-900 dark:text-slate-100">
+                                  {row.studentName}
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {row.gender} · {branchInfo.branchName}
+                                </p>
+                              </td>
+                              <td className="py-3 px-3 text-xs font-medium text-[#0F4C81] dark:text-sky-400">
+                                {resolvedProg}
+                              </td>
+                              <td className="py-3 px-3 text-xs text-slate-600 dark:text-slate-400">
+                                {row.periodLabel}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.kes ? row.kes.bateraiA ?? '-' : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.kes ? row.kes.bateraiB ?? '-' : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-[#0F4C81] dark:text-sky-400">
+                                {row.kes
+                                  ? row.kes.totalNilai
+                                      .toFixed(3)
+                                      .replace(/\.?0+$/, '')
+                                  : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-right whitespace-nowrap">
+                                {row.psi ? (
+                                  <div className="inline-flex flex-col items-end">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <span className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-300">
+                                        {row.psi.totalNilai
+                                          .toFixed(2)
+                                          .replace(/\.?0+$/, '')}
+                                      </span>
+                                      {psiLabel && (
+                                        <span
+                                          className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
+                                            psiLabel.toUpperCase() === 'TMS' ||
+                                            psiLabel.toUpperCase() === 'TL'
+                                              ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                                              : 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800'
+                                          }`}
+                                        >
+                                          {psiLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {(row.psi.psikotesKecerdasan !== undefined ||
+                                      row.psi.psikotesKepribadian !== undefined ||
+                                      row.psi.psikotesKecermatan !== undefined) && (
+                                      <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                        {row.psi.psikotesKecerdasan ?? '-'} /{' '}
+                                        {row.psi.psikotesKepribadian ?? '-'} /{' '}
+                                        {row.psi.psikotesKecermatan ?? '-'}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-slate-400 dark:text-slate-500 italic">
+                                    Belum diisi
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenRapot(row.studentId, 'grafik')
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 rounded-md transition-colors whitespace-nowrap"
+                                    title="Lihat Grafik Perkembangan"
+                                  >
+                                    <BarChart2 className="w-3.5 h-3.5" />
+                                    <span>Lihat Grafik</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenRapot(row.studentId, 'top')
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap"
+                                    title="Buka Rapot & PDF"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>Rapot</span>
+                                  </button>
+                                  {!readOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditUnifiedModal(row)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-md transition-colors whitespace-nowrap"
+                                      title="Edit Kesamaptaan & Psikotes"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {!readOnly && onDeleteAssessment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const targets = [
+                                          row.kes,
+                                          row.psi,
+                                        ].filter(
+                                          (a): a is Assessment => Boolean(a)
+                                        );
+                                        if (targets.length === 0) return;
+                                        const runDeletes = async () => {
+                                          for (const target of targets) {
+                                            await onDeleteAssessment(target.id);
+                                          }
+                                        };
+                                        if (onRequestConfirm) {
+                                          onRequestConfirm({
+                                            open: true,
+                                            title: 'Hapus Data Rapot?',
+                                            description: `Data rapot ${row.studentName} untuk periode ${row.periodLabel} akan dihapus permanen dan peringkat otomatis dihitung ulang.`,
+                                            confirmLabel: 'Hapus Rapot',
+                                            tone: 'danger',
+                                            details: [
+                                              `Peserta: ${row.studentName}`,
+                                              `Periode: ${row.periodLabel}`,
+                                              ...(row.kes
+                                                ? [
+                                                    `Kesamaptaan: ${row.kes.totalNilai}`,
+                                                  ]
+                                                : []),
+                                              ...(row.psi
+                                                ? [
+                                                    `Psikotes: ${row.psi.totalNilai} (${row.psi.psikotes || row.psi.statusKelulusan || '-'})`,
+                                                  ]
+                                                : []),
+                                            ],
+                                            onConfirm: runDeletes,
+                                          });
+                                        } else {
+                                          void runDeletes();
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 rounded-md transition-colors whitespace-nowrap"
+                                      title="Hapus Data Rapot"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Hapus</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {genderUnifiedRows.length === 0 && (
+                          <tr>
+                            <td
+                              colSpan={9}
+                              className="py-10 text-center text-sm text-slate-500 dark:text-slate-400"
+                            >
+                              Belum ada data Kesamaptaan / Psikotes ({g}) yang cocok dengan filter pencarian. Klik &ldquo;Input Kesamaptaan &amp; Psikotes&rdquo; untuk menambahkan data baru.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            }
+
+            const genderRows = filtered.filter((item) => item.gender === g);
             const hasPsiComponentCols =
               isPsikotesMode &&
               genderRows.some(

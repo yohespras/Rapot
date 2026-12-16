@@ -29,6 +29,10 @@ import {
   UserCog,
   Users,
   Trash2,
+  CheckSquare,
+  Square,
+  Layers,
+  Files,
 } from 'lucide-react';
 import {
   Assessment,
@@ -40,7 +44,9 @@ import {
   UserRole,
 } from '../types';
 import {
+  generateStudentMultiMonthPdfs,
   generateStudentReportPdf,
+  MultiMonthDownloadMode,
   ReportExportScope,
 } from '../lib/pdfExport';
 import {
@@ -78,7 +84,9 @@ import {
 interface RapotViewProps {
   roleView: UserRole;
   authMode?: 'firebase' | 'temp' | 'none' | null;
+  isCentralAdmin?: boolean;
   canAdminEditBiodata?: boolean;
+  canAdminEditGrades?: boolean;
   lockedBranchId?: string;
   activeBranchName?: string;
   students: Student[];
@@ -152,7 +160,9 @@ function formatPeriodLabelId(periodCode: string): string {
 export const RapotView: React.FC<RapotViewProps> = ({
   roleView,
   authMode: _authMode = 'temp',
+  isCentralAdmin = false,
   canAdminEditBiodata = false,
+  canAdminEditGrades = false,
   lockedBranchId,
   activeBranchName,
   students,
@@ -174,11 +184,23 @@ export const RapotView: React.FC<RapotViewProps> = ({
   isDark,
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
-  const canEditNotes = roleView === 'team_it' || roleView === 'pengajar';
-  const canManageRapotScores = roleView === 'team_it';
+  const canEditGrades =
+    roleView === 'team_it' ||
+    (roleView === 'admin' &&
+      (Boolean(isCentralAdmin) || Boolean(canAdminEditGrades)));
+  const canDeleteGrades =
+    roleView === 'team_it' ||
+    (roleView === 'admin' && Boolean(isCentralAdmin));
+  const canEditNotes =
+    roleView === 'team_it' ||
+    roleView === 'pengajar' ||
+    (roleView === 'admin' &&
+      (Boolean(isCentralAdmin) || Boolean(canAdminEditGrades)));
+  const canManageRapotScores = canEditGrades;
   const canEditBiodata =
     roleView === 'team_it' ||
-    (roleView === 'admin' && Boolean(canAdminEditBiodata));
+    (roleView === 'admin' &&
+      (Boolean(isCentralAdmin) || Boolean(canAdminEditBiodata)));
 
   const accessibleStudents = useMemo(() => {
     if (!isLearnerSide) return students;
@@ -314,6 +336,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const [editStatusKelulusan, setEditStatusKelulusan] =
     useState<GraduationStatus>('P/L');
   const [editNotes, setEditNotes] = useState('');
+
+  // Multi-month PDF selector modal state (Semua Bulan / Pilih Bulan -> Jadikan 1 atau Dipisah)
+  const [multiPdfStudent, setMultiPdfStudent] = useState<Student | null>(null);
+  const [multiPdfSelectedPeriods, setMultiPdfSelectedPeriods] = useState<string[]>([]);
+  const [multiPdfMode, setMultiPdfMode] = useState<MultiMonthDownloadMode>('merged');
+  const [downloadingMultiPdf, setDownloadingMultiPdf] = useState(false);
 
   const missingNov2026Count = useMemo(() => {
     if (!canEditNotes) return 0;
@@ -878,6 +906,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
       onStatusToast(
         scope === 'monthly'
           ? `Rapot PDF bulanan "${fileName}" berhasil diunduh.`
+          : scope === 'all_months'
+          ? `Rapot PDF semua bulan "${fileName}" berhasil diunduh.`
           : `Rapot PDF 3 bulan terakhir "${fileName}" berhasil diunduh.`,
         'success'
       );
@@ -886,6 +916,124 @@ export const RapotView: React.FC<RapotViewProps> = ({
         err instanceof Error ? err.message : 'Gagal membuat file PDF.',
         'error'
       );
+    }
+  };
+
+  const getStudentDistinctPeriods = (studentId: string) => {
+    const map = new Map<string, { period: string; periodLabel: string; categories: string[] }>();
+    assessments
+      .filter((a) => a.studentId === studentId)
+      .sort((a, b) => a.period.localeCompare(b.period))
+      .forEach((a) => {
+        const stu = studentById.get(a.studentId);
+        const catLabel = getCategoryDisplayName(a.category, stu?.program);
+        const existing = map.get(a.period);
+        if (existing) {
+          if (!existing.categories.includes(catLabel)) {
+            existing.categories.push(catLabel);
+          }
+        } else {
+          map.set(a.period, {
+            period: a.period,
+            periodLabel: a.periodLabel,
+            categories: [catLabel],
+          });
+        }
+      });
+    return Array.from(map.values());
+  };
+
+  const openMultiMonthPdfModal = (targetStudent: Student | undefined = selectedStudent) => {
+    if (!targetStudent) return;
+    const distinct = getStudentDistinctPeriods(targetStudent.id);
+    if (distinct.length === 0) {
+      onStatusToast(`Belum ada nilai rapot untuk ${targetStudent.name}.`, 'error');
+      return;
+    }
+    setMultiPdfStudent(targetStudent);
+    setMultiPdfSelectedPeriods(distinct.map((d) => d.period));
+    setMultiPdfMode('merged');
+  };
+
+  const handleDownloadAllMonthsMerged = async (
+    targetStudent: Student | undefined = selectedStudent
+  ) => {
+    if (!targetStudent) return;
+    const targetAssessments = assessments
+      .filter((a) => a.studentId === targetStudent.id)
+      .sort((a, b) => a.period.localeCompare(b.period));
+    if (targetAssessments.length === 0) {
+      onStatusToast(`Belum ada nilai rapot untuk ${targetStudent.name}.`, 'error');
+      return;
+    }
+    const allPeriods = Array.from(new Set(targetAssessments.map((a) => a.period)));
+    setDownloadingMultiPdf(true);
+    try {
+      const outputs = await generateStudentMultiMonthPdfs(
+        targetStudent,
+        targetAssessments,
+        allPeriods,
+        'merged',
+        roleView
+      );
+      outputs.forEach((out) => out.doc.save(out.fileName));
+      onStatusToast(
+        `Rapot PDF semua bulan (${allPeriods.length} periode) berhasil diunduh dalam 1 file.`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal membuat file PDF semua bulan.',
+        'error'
+      );
+    } finally {
+      setDownloadingMultiPdf(false);
+    }
+  };
+
+  const handleConfirmMultiMonthDownload = async () => {
+    if (!multiPdfStudent || multiPdfSelectedPeriods.length === 0) {
+      onStatusToast('Pilih minimal 1 bulan periode untuk diunduh.', 'error');
+      return;
+    }
+    const targetAssessments = assessments
+      .filter((a) => a.studentId === multiPdfStudent.id)
+      .sort((a, b) => a.period.localeCompare(b.period));
+    setDownloadingMultiPdf(true);
+    try {
+      const outputs = await generateStudentMultiMonthPdfs(
+        multiPdfStudent,
+        targetAssessments,
+        multiPdfSelectedPeriods,
+        multiPdfMode,
+        roleView
+      );
+      if (outputs.length === 1) {
+        outputs[0].doc.save(outputs[0].fileName);
+        onStatusToast(
+          `Rapot PDF (${multiPdfSelectedPeriods.length} bulan digabung menjadi 1 file) berhasil diunduh.`,
+          'success'
+        );
+      } else {
+        for (let i = 0; i < outputs.length; i++) {
+          outputs[i].doc.save(outputs[i].fileName);
+          if (i < outputs.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 220));
+          }
+        }
+        onStatusToast(
+          `${outputs.length} file PDF rapot terpisah per bulan berhasil diunduh.`,
+          'success'
+        );
+      }
+      setMultiPdfStudent(null);
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal mengunduh PDF multi-bulan.',
+        'error'
+      );
+    } finally {
+      setDownloadingMultiPdf(false);
     }
   };
 
@@ -1563,6 +1711,177 @@ export const RapotView: React.FC<RapotViewProps> = ({
     />
   ) : null;
 
+  const multiPdfOptions = useMemo(() => {
+    if (!multiPdfStudent) return [];
+    return getStudentDistinctPeriods(multiPdfStudent.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiPdfStudent, assessments]);
+
+  const multiMonthPdfModalEl = multiPdfStudent ? (
+    <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden my-auto shadow-2xl">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+              Unduh Rapot PDF — Pilih Bulan
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              {multiPdfStudent.name} · NID {getStudentNid(multiPdfStudent)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMultiPdfStudent(null)}
+            className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg"
+            aria-label="Tutup pilihan bulan PDF"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {/* Output format choice: Jadikan 1 PDF vs Dipisah */}
+          <div>
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+              Mode Pengunduhan File PDF
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMultiPdfMode('merged')}
+                className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-colors ${
+                  multiPdfMode === 'merged'
+                    ? 'bg-sky-50 dark:bg-sky-950/50 border-[#0F4C81] dark:border-sky-500 text-[#0F4C81] dark:text-sky-200'
+                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Layers className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold">Jadikan 1 PDF</p>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Semua bulan terpilih digabung berurutan ke dalam 1 file PDF A4.
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMultiPdfMode('separate')}
+                className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-colors ${
+                  multiPdfMode === 'separate'
+                    ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-700 dark:border-teal-500 text-teal-800 dark:text-teal-200'
+                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Files className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold">Dipisah per Bulan</p>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Setiap bulan terpilih diunduh sebagai file PDF A4 tersendiri.
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Month selection checklist */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Pilih Bulan yang Diunduh ({multiPdfSelectedPeriods.length} / {multiPdfOptions.length})
+              </p>
+              <div className="flex items-center gap-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMultiPdfSelectedPeriods(multiPdfOptions.map((o) => o.period))
+                  }
+                  className="font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+                >
+                  Pilih Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMultiPdfSelectedPeriods([])}
+                  className="text-slate-500 dark:text-slate-400 hover:underline"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl max-h-60 overflow-y-auto custom-scrollbar">
+              {multiPdfOptions.map((opt) => {
+                const checked = multiPdfSelectedPeriods.includes(opt.period);
+                return (
+                  <button
+                    key={opt.period}
+                    type="button"
+                    onClick={() =>
+                      setMultiPdfSelectedPeriods((prev) =>
+                        prev.includes(opt.period)
+                          ? prev.filter((p) => p !== opt.period)
+                          : [...prev, opt.period]
+                      )
+                    }
+                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                      checked
+                        ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {checked ? (
+                        <CheckSquare className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {opt.periodLabel}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {opt.categories.join(' · ')}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                      {opt.period}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setMultiPdfStudent(null)}
+            className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={downloadingMultiPdf || multiPdfSelectedPeriods.length === 0}
+            onClick={() => void handleConfirmMultiMonthDownload()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F4C81] hover:bg-[#0c3d68] rounded-lg disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>
+              {downloadingMultiPdf
+                ? 'Menyiapkan PDF...'
+                : multiPdfMode === 'merged'
+                ? `Unduh 1 PDF (${multiPdfSelectedPeriods.length} Bulan)`
+                : `Unduh ${multiPdfSelectedPeriods.length} File PDF Terpisah`}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (!selectedStudent) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
@@ -1629,6 +1948,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
       <div id="rapot-directory-top" className="space-y-6 scroll-mt-4">
         {biodataModalEl}
         {editAssessmentModalEl}
+        {multiMonthPdfModalEl}
         {/* Directory Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -2333,6 +2653,17 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                       <Download className="w-3.5 h-3.5" />
                                       <span>PDF A4</span>
                                     </button>
+                                    {row.student && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openMultiMonthPdfModal(row.student)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 rounded-lg transition-colors whitespace-nowrap"
+                                        title="Pilih bulan / unduh semua bulan (jadikan 1 atau dipisah)"
+                                      >
+                                        <Layers className="w-3.5 h-3.5" />
+                                        <span>Multi Bulan</span>
+                                      </button>
+                                    )}
                                     {canManageRapotScores && onSaveAssessment && (
                                       <button
                                         type="button"
@@ -2344,7 +2675,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                         <span>Edit</span>
                                       </button>
                                     )}
-                                    {canManageRapotScores && onDeleteAssessment && (
+                                    {canDeleteGrades && onDeleteAssessment && (
                                       <button
                                         type="button"
                                         onClick={() => handleConfirmDeleteAssessment(item)}
@@ -2387,6 +2718,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
     <div id="rapot-detail-top" className="space-y-6 scroll-mt-4">
       {biodataModalEl}
       {editAssessmentModalEl}
+      {multiMonthPdfModalEl}
       {/* Top Toolbar (Two-row layout prevents landscape selector/button overlap) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
         {/* Row 1: Back to All Participants Table + Graph Jump + Student & Period Selectors */}
@@ -2607,6 +2939,33 @@ export const RapotView: React.FC<RapotViewProps> = ({
             <span>PDF 3 Bulan (A4)</span>
           </button>
 
+          {studentAssessments.length > 0 && (
+            <>
+              <button
+                type="button"
+                disabled={downloadingMultiPdf}
+                onClick={() => void handleDownloadAllMonthsMerged(selectedStudent)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-lg hover:bg-indigo-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                title="Gabungkan seluruh bulan terinput siswa ini ke dalam 1 PDF"
+              >
+                <Layers className="w-4 h-4" />
+                <span>
+                  {downloadingMultiPdf ? 'Memproses...' : 'PDF Semua Bulan (A4)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openMultiMonthPdfModal(selectedStudent)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 text-xs sm:text-sm font-medium rounded-lg hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors whitespace-nowrap shrink-0"
+                title="Pilih bulan tertentu & tentukan dijadikan 1 PDF atau dipisah per bulan"
+              >
+                <Files className="w-4 h-4" />
+                <span>Pilih Bulan PDF (1 / Pisah)</span>
+              </button>
+            </>
+          )}
+
           {canEditNotes && (
             <>
               <button
@@ -2638,7 +2997,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
               <span>Edit Rapot Ini</span>
             </button>
           )}
-          {canManageRapotScores && currentAssessment && onDeleteAssessment && (
+          {canDeleteGrades && currentAssessment && onDeleteAssessment && (
             <button
               type="button"
               onClick={() => handleConfirmDeleteAssessment(currentAssessment)}
@@ -3389,7 +3748,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                             <span>Edit</span>
                           </button>
                         )}
-                        {onDeleteAssessment && (
+                        {canDeleteGrades && onDeleteAssessment && (
                           <button
                             type="button"
                             onClick={() => handleConfirmDeleteAssessment(row)}

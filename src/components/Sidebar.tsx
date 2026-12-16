@@ -21,6 +21,7 @@ import {
   BookOpen,
   User,
   UserCheck,
+  KeyRound,
   X,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
@@ -66,12 +67,15 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   actualRole: UserRole;
   activeRoleView: UserRole;
+  isCentralAdmin?: boolean;
   canViewFinance?: boolean;
   activeBranchName?: string;
   simulatedBranchId?: string;
   branchOptions?: Array<{ id: string; name: string }>;
   onChangeSimulatedBranch?: (branchId: string) => void;
   onSwitchRoleView?: (role: UserRole) => void;
+  authMode?: 'google' | 'temp';
+  onOpenPinModal?: () => void;
   displayName: string;
   email: string;
   onLogout: () => void;
@@ -103,12 +107,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   actualRole,
   activeRoleView,
+  isCentralAdmin = false,
   canViewFinance = false,
   activeBranchName,
   simulatedBranchId = 'ALL',
   branchOptions = [],
   onChangeSimulatedBranch,
   onSwitchRoleView,
+  authMode = 'google',
+  onOpenPinModal,
   displayName,
   email,
   onLogout,
@@ -116,6 +123,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   collapsed = false,
 }) => {
+  const effectiveRoleLabel =
+    activeRoleView === 'admin' && isCentralAdmin
+      ? 'Admin Pusat (Operasional Penuh)'
+      : ROLE_LABEL[activeRoleView];
   const navItems: NavItemConfig[] = [
     {
       id: 'overview',
@@ -177,7 +188,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'input-kesamaptaan',
-      label: 'TNI & POLRI (Kesamaptaan & Psikotes)',
+      label: 'Kesamaptaan & Psikotes',
       icon: Activity,
       roles: ['team_it'],
       group: 'input',
@@ -262,10 +273,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const isNavVisible = (item: NavItemConfig) => {
+    const centralAdminOperational =
+      activeRoleView === 'admin' && isCentralAdmin && item.group !== 'system';
+    const roleAllowed =
+      item.roles.includes(activeRoleView) || centralAdminOperational;
     if (item.requiresFinanceAccess) {
-      return canViewFinance && item.roles.includes(activeRoleView);
+      return canViewFinance && roleAllowed;
     }
-    return item.roles.includes(activeRoleView);
+    return roleAllowed;
   };
 
   const visibleMain = navItems.filter(
@@ -331,7 +346,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Scrollable Sidebar Navigation */}
       <nav className="flex-1 overflow-y-auto custom-scrollbar px-3 py-2.5 space-y-0.5">
         <p className="px-3 pb-1 text-xs font-medium text-slate-400 dark:text-slate-500">
-          Menu {ROLE_LABEL[activeRoleView]}
+          Menu {effectiveRoleLabel}
         </p>
         {visibleMain.map(renderNavButton)}
 
@@ -429,7 +444,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {email}
           </p>
           <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400 mt-0.5">
-            {ROLE_LABEL[activeRoleView]}
+            {effectiveRoleLabel}
           </p>
           {activeRoleView === 'admin' && activeBranchName && (
             <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 mt-0.5 truncate">
@@ -437,14 +452,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>Keluar Sesi</span>
-        </button>
+        <div className="space-y-1.5">
+          {authMode === 'temp' && onOpenPinModal && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenPinModal();
+                onCloseMobile();
+              }}
+              className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-100/80 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Ubah PIN 6 Angka</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Keluar Sesi</span>
+          </button>
+        </div>
       </div>
     </div>
   );

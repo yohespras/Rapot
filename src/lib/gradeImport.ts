@@ -1,14 +1,24 @@
 import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   Assessment,
   AssessmentCategory,
   GraduationStatus,
+  SiteConfigData,
   Student,
 } from '../types';
 import { getCompetencyShortLabel, isTniOrPolriProgram } from './categories';
-import { PRIMARY_BRANCH_LABEL } from './branches';
+import {
+  getBranchOptions,
+  PRIMARY_BRANCH_ID,
+  PRIMARY_BRANCH_LABEL,
+  resolveBranchSelection,
+  resolveStudentBranch,
+} from './branches';
+import { renderLogoPng } from './pdfExport';
+import { getStudentNid } from './nid';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -17,6 +27,7 @@ export interface ParsedImportRow {
   sourceRowIndex: number;
   rawName: string;
   rawNis: string;
+  rawBranch?: string;
   matchedStudentId: string;
   matchConfidence: 'exact' | 'fuzzy' | 'unmatched';
   include: boolean;
@@ -273,6 +284,7 @@ function matchStudent(
 type ColumnKey =
   | 'nis'
   | 'name'
+  | 'branch'
   | 'period'
   | 'lari'
   | 'pullUp'
@@ -321,6 +333,14 @@ function classifyHeaderCell(cell: string): ColumnKey | null {
     norm === 'siswa'
   ) {
     return 'name';
+  }
+  if (
+    norm === 'cabang' ||
+    norm.includes('nama cabang') ||
+    norm.includes('kantor cabang') ||
+    norm === 'branch'
+  ) {
+    return 'branch';
   }
   if (
     norm === 'periode' ||
@@ -429,12 +449,14 @@ function buildParsedRow(
   assessments: Assessment[],
   fallbackPeriod: string,
   fallbackLabel: string,
-  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
+  sheetBranchFallback = ''
 ): ParsedImportRow | null {
   const rawName = String(rawValues.name ?? '').trim();
   const rawNis = String(rawValues.nis ?? '').trim();
+  const rawBranch = String(rawValues.branch ?? sheetBranchFallback ?? '').trim();
 
-  // Skip obvious summary/blank/header lines
+  // Skip obvious summary/blank/header/banner lines
   if (!rawName && !rawNis) return null;
   const lowerName = rawName.toLowerCase();
   if (
@@ -442,7 +464,12 @@ function buildParsedRow(
     lowerName === 'nama peserta' ||
     lowerName === 'rata-rata' ||
     lowerName === 'jumlah' ||
-    lowerName.startsWith('total ')
+    lowerName.startsWith('total ') ||
+    lowerName.startsWith('lembaga bimbingan') ||
+    lowerName.startsWith('template impor') ||
+    lowerName.startsWith('dicetak otomatis') ||
+    lowerName.startsWith('catatan:') ||
+    lowerName.startsWith('belum ada peserta')
   ) {
     return null;
   }
@@ -511,6 +538,7 @@ function buildParsedRow(
       sourceRowIndex: idx + 1,
       rawName: rawName || rawNis,
       rawNis,
+      rawBranch,
       matchedStudentId: matched.studentId,
       matchConfidence: matched.matchConfidence,
       include: Boolean(matched.studentId) && hasAnyScore,
@@ -599,6 +627,7 @@ function buildParsedRow(
       sourceRowIndex: idx + 1,
       rawName: rawName || rawNis,
       rawNis,
+      rawBranch,
       matchedStudentId: matched.studentId,
       matchConfidence: matched.matchConfidence,
       include: Boolean(matched.studentId) && hasAnyScore,
@@ -687,6 +716,7 @@ function buildParsedRow(
     sourceRowIndex: idx + 1,
     rawName: rawName || rawNis,
     rawNis,
+    rawBranch,
     matchedStudentId: matched.studentId,
     matchConfidence: matched.matchConfidence,
     include: Boolean(matched.studentId) && hasAnyScore,
@@ -761,7 +791,8 @@ function parseTabularGrid(
   assessments: Assessment[],
   fallbackPeriod: string,
   fallbackLabel: string,
-  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI'
+  kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
+  sheetBranchFallback = ''
 ): {
   rows: ParsedImportRow[];
   detectedColumns: string[];
@@ -890,7 +921,8 @@ function parseTabularGrid(
         assessments,
         fallbackPeriod,
         fallbackLabel,
-        kesamaptaanScope
+        kesamaptaanScope,
+        sheetBranchFallback
       );
       if (parsed) parsedRows.push(parsed);
     }
@@ -1196,14 +1228,16 @@ export async function parseGradeImportFile(
     };
   }
 
-  let fallbackResult: {
+  const allSheetResults: Array<{
+    sheetName: string;
     rows: ParsedImportRow[];
     detectedColumns: string[];
     warnings: string[];
     matchedSection: boolean;
-  } | null = null;
+  }> = [];
 
-  for (const sheetName of workbook.SheetNames) {
+  for (let sIdx = 0; sIdx < workbook.SheetNames.length; sIdx++) {
+    const sheetName = workbook.SheetNames[sIdx];
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
     const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
@@ -1211,6 +1245,9 @@ export async function parseGradeImportFile(
       defval: '',
       blankrows: false,
     });
+    const isGenericSheet =
+      /^sheet\d*$/i.test(sheetName) || /^template_/i.test(sheetName);
+    const sheetBranchFallback = isGenericSheet ? '' : sheetName;
     const res = parseTabularGrid(
       grid,
       mode,
@@ -1218,32 +1255,48 @@ export async function parseGradeImportFile(
       assessments,
       fallbackPeriod,
       fallbackLabel,
-      kesamaptaanScope
+      kesamaptaanScope,
+      sheetBranchFallback
     );
-    if (res.matchedSection && res.rows.length > 0) {
-      return {
-        rows: res.rows,
-        sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
+    if (res.rows.length > 0) {
+      allSheetResults.push({
+        sheetName,
+        rows: res.rows.map((row) => ({
+          ...row,
+          rowKey: `s${sIdx}-${row.rowKey}`,
+        })),
         detectedColumns: res.detectedColumns,
         warnings: res.warnings,
-      };
-    }
-    if (!fallbackResult || (fallbackResult.rows.length === 0 && res.rows.length > 0)) {
-      fallbackResult = res;
+        matchedSection: res.matchedSection,
+      });
     }
   }
 
-  const finalResult = fallbackResult || {
-    rows: [],
-    detectedColumns: [],
-    warnings: ['Workbook Excel tidak memiliki sheet yang dapat dibaca.'],
-  };
+  const matchedSheets = allSheetResults.filter((r) => r.matchedSection);
+  const selectedSheets =
+    matchedSheets.length > 0 ? matchedSheets : allSheetResults;
+
+  const aggregatedRows: ParsedImportRow[] = [];
+  const detectedColSet = new Set<string>();
+  const warningSet = new Set<string>();
+
+  for (const sheetRes of selectedSheets) {
+    aggregatedRows.push(...sheetRes.rows);
+    sheetRes.detectedColumns.forEach((col) => detectedColSet.add(col));
+    sheetRes.warnings.forEach((w) => warningSet.add(w));
+  }
+
+  if (aggregatedRows.length === 0) {
+    warningSet.add(
+      'Tidak ditemukan baris nilai yang valid di sheet Excel mana pun. Pastikan kolom NIS/Nama Peserta tetap ada.'
+    );
+  }
 
   return {
-    rows: finalResult.rows,
+    rows: aggregatedRows,
     sourceFormat: lowerName.endsWith('.csv') ? 'csv' : 'excel',
-    detectedColumns: finalResult.detectedColumns,
-    warnings: finalResult.warnings,
+    detectedColumns: Array.from(detectedColSet),
+    warnings: Array.from(warningSet),
   };
 }
 
@@ -1254,7 +1307,24 @@ const COMPETENCY_TRACK_ORDER: Record<string, number> = {
   BUMN: 3,
 };
 
-export function downloadImportTemplate(
+function sanitizeExcelSheetName(rawName: string, usedNames: Set<string>): string {
+  const cleaned =
+    rawName
+      .replace(/[\\/?*[\]:]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Cabang';
+  let candidate = cleaned.slice(0, 31).trim() || 'Cabang';
+  let counter = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffix = ` (${counter})`;
+    candidate = `${cleaned.slice(0, Math.max(1, 31 - suffix.length)).trim()}${suffix}`;
+    counter += 1;
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function downloadImportTemplate(
   mode: AssessmentCategory,
   students: Student[],
   defaultPeriodLabel: string,
@@ -1263,8 +1333,9 @@ export function downloadImportTemplate(
   defaultPeriodCode = '',
   kesamaptaanScope: 'TNI_POLRI' | 'KEDINASAN' = 'TNI_POLRI',
   competencyTrackFilter: 'ALL' | 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN' = 'ALL',
-  branchLabel = ''
-): void {
+  branchLabel = '',
+  siteConfig?: SiteConfigData
+): Promise<{ fileName: string; sheetCount: number; studentCount: number }> {
   const isTargetProgram = (s: Student) => {
     if (mode === 'KESAMAPTAAN') {
       return kesamaptaanScope === 'KEDINASAN'
@@ -1283,18 +1354,15 @@ export function downloadImportTemplate(
   let targetList: Student[];
   if (mode === 'KESAMAPTAAN') {
     if (kesamaptaanScope === 'KEDINASAN') {
-      // Strictly exclusive to Kedinasan, CPNS, PPPK, and BUMN (never TNI/POLRI)
       const trackFiltered =
         competencyTrackFilter === 'ALL'
           ? matchingStudents
           : matchingStudents.filter((s) => s.program === competencyTrackFilter);
       targetList = trackFiltered.length > 0 ? trackFiltered : matchingStudents;
     } else {
-      // Strictly exclusive to TNI & POLRI
       targetList = matchingStudents;
     }
   } else if (mode === 'PSIKOTES') {
-    // Strictly exclusive to TNI & POLRI
     targetList = matchingStudents;
   } else {
     targetList = includeAllStudents
@@ -1304,7 +1372,6 @@ export function downloadImportTemplate(
       : students;
   }
 
-  // Sort cleanly: target category first (and Kedinasan -> CPNS -> PPPK -> BUMN order), then Putra/Putri, then alphabetical name
   const sortedStudents = [...targetList].sort((a, b) => {
     const aMatch = isTargetProgram(a) ? 0 : 1;
     const bMatch = isTargetProgram(b) ? 0 : 1;
@@ -1322,7 +1389,8 @@ export function downloadImportTemplate(
   const isPsi = mode === 'PSIKOTES';
   const headers = isKes
     ? [
-        'NIS',
+        'No',
+        'NIS / NID',
         'Nama Peserta',
         'Program',
         'Cabang',
@@ -1336,7 +1404,8 @@ export function downloadImportTemplate(
       ]
     : isPsi
     ? [
-        'NIS',
+        'No',
+        'NIS / NID',
         'Nama Peserta',
         'Program',
         'Cabang',
@@ -1346,7 +1415,8 @@ export function downloadImportTemplate(
         'Catatan Pembina',
       ]
     : [
-        'NIS',
+        'No',
+        'NIS / NID',
         'Nama Peserta',
         'Program',
         'Cabang',
@@ -1372,66 +1442,88 @@ export function downloadImportTemplate(
     return match ? Number(match.totalNilai.toFixed(2)) : '';
   };
 
-  const rows = sortedStudents.map((s) =>
-    isKes
-      ? [
-          s.nis,
-          s.name,
-          s.program,
-          s.branchName || PRIMARY_BRANCH_LABEL,
-          defaultPeriodLabel,
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-        ]
-      : isPsi
-      ? [
-          s.nis,
-          s.name,
-          s.program,
-          s.branchName || PRIMARY_BRANCH_LABEL,
-          defaultPeriodLabel,
-          '',
-          '',
-          '',
-        ]
-      : [
-          s.nis,
-          s.name,
-          s.program,
-          s.branchName || PRIMARY_BRANCH_LABEL,
-          defaultPeriodLabel,
-          '',
-          '',
-          '',
-          getAutoKebugaran(s.id),
-          '',
-          '',
-          '',
-        ]
-  );
+  // Group participants into dedicated per-branch sheets
+  const isSingleBranchFilter = Boolean(branchLabel && branchLabel !== 'Semua Cabang');
+  const branchGroups = new Map<
+    string,
+    { branchId: string; branchName: string; students: Student[] }
+  >();
 
-  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-  ws['!cols'] = [
-    { wch: 24 }, // NIS
-    { wch: 30 }, // Nama Peserta
-    { wch: 14 }, // Program
-    { wch: 24 }, // Cabang
-    { wch: 18 }, // Periode
-    ...headers.slice(5).map((h) => ({ wch: Math.max(h.length + 4, 14) })),
-  ];
-  const wb = XLSX.utils.book_new();
-  const sheetName = isKes
+  if (isSingleBranchFilter) {
+    const resolved = resolveBranchSelection(siteConfig, undefined, branchLabel);
+    branchGroups.set(resolved.branchId, {
+      branchId: resolved.branchId,
+      branchName: branchLabel,
+      students: [],
+    });
+  } else {
+    for (const opt of getBranchOptions(siteConfig)) {
+      branchGroups.set(opt.id, {
+        branchId: opt.id,
+        branchName: opt.name,
+        students: [],
+      });
+    }
+  }
+
+  for (const stu of sortedStudents) {
+    const resolved = resolveStudentBranch(stu, siteConfig);
+    const targetKey = isSingleBranchFilter
+      ? Array.from(branchGroups.keys())[0]
+      : resolved.branchId;
+    const bucket = branchGroups.get(targetKey);
+    if (bucket) {
+      bucket.students.push(stu);
+    } else {
+      branchGroups.set(resolved.branchId, {
+        branchId: resolved.branchId,
+        branchName: resolved.branchName,
+        students: [stu],
+      });
+    }
+  }
+
+  // Ensure every sheet makes sense: if multi-branch, keep configured branches and any populated branches
+  const sheetEntries = Array.from(branchGroups.values());
+  if (sheetEntries.length === 0) {
+    sheetEntries.push({
+      branchId: PRIMARY_BRANCH_ID,
+      branchName: PRIMARY_BRANCH_LABEL,
+      students: sortedStudents,
+    });
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Rapot Bintang Cendikia';
+  workbook.created = new Date();
+
+  let logoImageId: number | null = null;
+  try {
+    const logoPngDataUrl = await renderLogoPng(1, 240, {
+      backgroundColor: '#FFFFFF',
+      paddingRatio: 0.05,
+    });
+    if (logoPngDataUrl && logoPngDataUrl.includes('base64,')) {
+      const base64 = logoPngDataUrl.split('base64,')[1];
+      if (base64) {
+        logoImageId = workbook.addImage({
+          base64,
+          extension: 'png',
+        });
+      }
+    }
+  } catch {
+    logoImageId = null;
+  }
+
+  const modeTitle = isKes
     ? kesamaptaanScope === 'KEDINASAN'
-      ? 'Template_Samaptaan_Kedinasan'
-      : 'Template_Kesamaptaan'
+      ? 'Samaptaan Kebugaran Kedinasan'
+      : 'Kesamaptaan TNI & POLRI'
     : isPsi
-    ? 'Template_Psikotes_TNI_POLRI'
-    : `Template_${getCompetencyShortLabel(mode)}`;
-  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+    ? 'Psikotes TNI & POLRI'
+    : getCompetencyShortLabel(mode);
+
   const labelSlug = isKes
     ? kesamaptaanScope === 'KEDINASAN'
       ? 'Samaptaan_Kebugaran_Kedinasan'
@@ -1439,13 +1531,339 @@ export function downloadImportTemplate(
     : isPsi
     ? 'Psikotes_TNI_POLRI'
     : getCompetencyShortLabel(mode);
-  const cleanBranchSlug =
-    branchLabel && branchLabel !== 'Semua Cabang'
-      ? `_${branchLabel.replace(/[^a-zA-Z0-9]+/g, '_')}`
-      : '';
-  const filename = `Template_Nilai_${labelSlug}${cleanBranchSlug}_${defaultPeriodLabel.replace(
+
+  const colCount = headers.length;
+  const usedSheetNames = new Set<string>();
+  const colWidths = headers.map((h, idx) => {
+    if (idx === 0) return 6; // No
+    if (idx === 1) return 22; // NIS / NID
+    if (idx === 2) return 30; // Nama Peserta
+    if (idx === 3) return 14; // Program
+    if (idx === 4) return 24; // Cabang
+    if (idx === 5) return 18; // Periode
+    if (idx === colCount - 1) return 28; // Catatan Pembina
+    return Math.max(h.length + 5, 14);
+  });
+
+  const thinBorder: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  };
+
+  const scoreStartColIndex = 6; // 0-based index in headers ('Periode' is 5, score cols start at 6)
+  const notesColIndex = colCount - 1;
+
+  for (const branch of sheetEntries) {
+    const sheetName = sanitizeExcelSheetName(branch.branchName, usedSheetNames);
+    const ws = workbook.addWorksheet(sheetName, {
+      views: [{ state: 'frozen', ySplit: 6, showGridLines: true }],
+      pageSetup: {
+        paperSize: 9, // A4
+        orientation: 'landscape',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+      },
+    });
+
+    ws.columns = colWidths.map((width) => ({ width }));
+
+    // Rows 1-3: Rapot-style Navy Institutional Banner + Gold Accent + Embedded Logo
+    ws.getRow(1).height = 24;
+    ws.getRow(2).height = 18;
+    ws.getRow(3).height = 22;
+
+    ws.mergeCells(1, 1, 3, 2); // Logo badge area A1:B3
+    ws.mergeCells(1, 3, 1, colCount);
+    ws.mergeCells(2, 3, 2, colCount);
+    ws.mergeCells(3, 3, 3, colCount);
+
+    const logoBoxCell = ws.getCell(1, 1);
+    logoBoxCell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFFFFFFF' },
+    };
+    logoBoxCell.border = {
+      top: { style: 'medium', color: { argb: 'FF0F4C81' } },
+      left: { style: 'medium', color: { argb: 'FF0F4C81' } },
+      bottom: { style: 'medium', color: { argb: 'FFD97706' } },
+      right: { style: 'medium', color: { argb: 'FFD97706' } },
+    };
+    logoBoxCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    if (logoImageId === null) {
+      logoBoxCell.value = 'BC';
+      logoBoxCell.font = {
+        name: 'Arial',
+        size: 16,
+        bold: true,
+        color: { argb: 'FF0F4C81' },
+      };
+    } else {
+      ws.addImage(logoImageId, {
+        tl: { col: 0.55, row: 0.16 },
+        ext: { width: 62, height: 62 },
+      });
+    }
+
+    const titleCell = ws.getCell(1, 3);
+    titleCell.value = 'LEMBAGA BIMBINGAN BELAJAR BINTANG CENDEKIA';
+    titleCell.font = {
+      name: 'Arial',
+      size: 14,
+      bold: true,
+      color: { argb: 'FFFFFFFF' },
+    };
+    titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    const subtitleCell = ws.getCell(2, 3);
+    subtitleCell.value =
+      'Bimbingan Belajar TNI, POLRI, Kedinasan, CPNS, PPPK & BUMN   |   Telp. 0822 3470 8236';
+    subtitleCell.font = {
+      name: 'Arial',
+      size: 9.5,
+      color: { argb: 'FFE0F2FE' },
+    };
+    subtitleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    const docTypeCell = ws.getCell(3, 3);
+    docTypeCell.value = `TEMPLATE IMPOR NILAI ${modeTitle.toUpperCase()}  ·  CABANG: ${branch.branchName.toUpperCase()}  ·  PERIODE: ${defaultPeriodLabel.toUpperCase()}`;
+    docTypeCell.font = {
+      name: 'Arial',
+      size: 9.5,
+      bold: true,
+      color: { argb: 'FFFDE68A' },
+    };
+    docTypeCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    for (let r = 1; r <= 3; r++) {
+      for (let c = 3; c <= colCount; c++) {
+        const cell = ws.getCell(r, c);
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FF0F4C81' },
+        };
+        if (r === 3) {
+          cell.border = {
+            bottom: { style: 'medium', color: { argb: 'FFD97706' } },
+          };
+        }
+      }
+    }
+
+    // Row 4: Branch & Metadata Strip
+    ws.getRow(4).height = 22;
+    ws.mergeCells(4, 1, 4, colCount);
+    const metaCell = ws.getCell(4, 1);
+    metaCell.value = `Cabang: ${branch.branchName}   |   Kategori: ${modeTitle}   |   Periode: ${defaultPeriodLabel}   |   Peserta: ${branch.students.length} Siswa`;
+    metaCell.font = {
+      name: 'Arial',
+      size: 9.5,
+      bold: true,
+      color: { argb: 'FF0F4C81' },
+    };
+    metaCell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFF0F9FF' },
+    };
+    metaCell.border = {
+      left: { style: 'thin', color: { argb: 'FFBAE6FD' } },
+      right: { style: 'thin', color: { argb: 'FFBAE6FD' } },
+      bottom: { style: 'thin', color: { argb: 'FFBAE6FD' } },
+    };
+    metaCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    // Row 5: Spacer
+    ws.getRow(5).height = 8;
+
+    // Row 6: Table Headers
+    const headerRow = ws.getRow(6);
+    headerRow.height = 28;
+    headers.forEach((h, idx) => {
+      const cell = headerRow.getCell(idx + 1);
+      cell.value = h;
+      cell.font = {
+        name: 'Arial',
+        size: 9.5,
+        bold: true,
+        color: { argb: 'FFFFFFFF' },
+      };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: idx >= scoreStartColIndex && idx < notesColIndex ? 'FF0E7490' : 'FF0F4C81' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: idx === 2 || idx === 4 || idx === notesColIndex ? 'left' : 'center',
+        wrapText: true,
+      };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF0F4C81' } },
+        left: { style: 'thin', color: { argb: 'FF1E3A8A' } },
+        bottom: { style: 'medium', color: { argb: 'FFD97706' } },
+        right: { style: 'thin', color: { argb: 'FF1E3A8A' } },
+      };
+    });
+
+    ws.autoFilter = {
+      from: { row: 6, column: 1 },
+      to: { row: 6, column: colCount },
+    };
+
+    // Row 7+: Student Rows
+    if (branch.students.length === 0) {
+      const emptyRow = ws.getRow(7);
+      emptyRow.height = 24;
+      ws.mergeCells(7, 1, 7, colCount);
+      const c = emptyRow.getCell(1);
+      c.value = `Belum ada peserta terdaftar di cabang ${branch.branchName} untuk kategori ${modeTitle}.`;
+      c.font = {
+        name: 'Arial',
+        size: 9.5,
+        italic: true,
+        color: { argb: 'FF64748B' },
+      };
+      c.alignment = { vertical: 'middle', horizontal: 'center' };
+      c.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFF8FAFC' },
+      };
+      c.border = thinBorder;
+    } else {
+      branch.students.forEach((s, idx) => {
+        const displayNid = getStudentNid(s) || s.nis;
+        const rowValues: Array<string | number> = isKes
+          ? [
+              idx + 1,
+              displayNid,
+              s.name,
+              s.program,
+              branch.branchName,
+              defaultPeriodLabel,
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+            ]
+          : isPsi
+          ? [
+              idx + 1,
+              displayNid,
+              s.name,
+              s.program,
+              branch.branchName,
+              defaultPeriodLabel,
+              '',
+              '',
+              '',
+            ]
+          : [
+              idx + 1,
+              displayNid,
+              s.name,
+              s.program,
+              branch.branchName,
+              defaultPeriodLabel,
+              '',
+              '',
+              '',
+              getAutoKebugaran(s.id),
+              '',
+              '',
+              '',
+            ];
+
+        const excelRow = ws.getRow(7 + idx);
+        excelRow.height = 22;
+        const isZebra = idx % 2 === 1;
+
+        rowValues.forEach((val, colIdx) => {
+          const cell = excelRow.getCell(colIdx + 1);
+          cell.value = val;
+          const isScoreInput = colIdx >= scoreStartColIndex && colIdx < notesColIndex;
+          cell.font = {
+            name: 'Arial',
+            size: 9.5,
+            bold: colIdx === 2,
+            color: {
+              argb: colIdx === 1 || colIdx === 4 ? 'FF0F4C81' : 'FF0F172A',
+            },
+          };
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: {
+              argb: isScoreInput
+                ? isZebra
+                  ? 'FFECFEFF'
+                  : 'FFF0F9FF'
+                : isZebra
+                ? 'FFF8FAFC'
+                : 'FFFFFFFF',
+            },
+          };
+          cell.border = thinBorder;
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal:
+              colIdx === 2 || colIdx === 4 || colIdx === notesColIndex
+                ? 'left'
+                : 'center',
+            wrapText: colIdx === notesColIndex,
+          };
+        });
+      });
+    }
+
+    // Bottom Official Note Row
+    const footerRowNum = Math.max(8, 7 + branch.students.length) + 1;
+    const footerRow = ws.getRow(footerRowNum);
+    footerRow.height = 20;
+    ws.mergeCells(footerRowNum, 1, footerRowNum, colCount);
+    const footerCell = footerRow.getCell(1);
+    footerCell.value =
+      'Dicetak otomatis oleh Sistem Rapot Bintang Cendikia · Isi nilai pada kolom berwarna biru muda & jangan mengubah nama header pada baris ke-6.';
+    footerCell.font = {
+      name: 'Arial',
+      size: 8.5,
+      italic: true,
+      color: { argb: 'FF64748B' },
+    };
+    footerCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  }
+
+  const cleanBranchSlug = isSingleBranchFilter
+    ? `_${branchLabel.replace(/[^a-zA-Z0-9]+/g, '_')}`
+    : '_Per_Cabang';
+  const fileName = `Template_Nilai_${labelSlug}${cleanBranchSlug}_${defaultPeriodLabel.replace(
     /\s+/g,
     '_'
   )}.xlsx`;
-  XLSX.writeFile(wb, filename);
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+  return {
+    fileName,
+    sheetCount: sheetEntries.length,
+    studentCount: sortedStudents.length,
+  };
 }

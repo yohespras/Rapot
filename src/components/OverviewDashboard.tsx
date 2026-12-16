@@ -46,6 +46,7 @@ import { NavTab } from './Sidebar';
 
 interface OverviewDashboardProps {
   roleView: UserRole;
+  isCentralAdmin?: boolean;
   students: Student[];
   assessments: Assessment[];
   siteConfig?: SiteConfigData;
@@ -64,6 +65,7 @@ interface OverviewDashboardProps {
 
 export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   roleView,
+  isCentralAdmin = false,
   students,
   assessments,
   siteConfig,
@@ -117,7 +119,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const effectiveRankBranch = lockedBranchId || rankBranchFilter;
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
-  const canInputGrades = roleView === 'team_it';
+  const canInputGrades =
+    roleView === 'team_it' || (roleView === 'admin' && isCentralAdmin);
   const canOpenAttendance =
     roleView === 'team_it' ||
     roleView === 'admin' ||
@@ -323,10 +326,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         'Kontrol penuh seluruh web: kelola hak akses & user, pengaturan profil bimbel, nilai & rapot PDF, pembayaran, pendaftaran, dan absensi barcode.',
     },
     admin: {
-      title: activeBranchName
+      title: isCentralAdmin
+        ? 'Dasbor Operasional Admin Pusat (Semua Cabang)'
+        : activeBranchName
         ? `Dasbor Admin Cabang — ${activeBranchName}`
         : 'Dasbor Pemantauan Admin (Cabang + Absensi)',
-      subtitle: activeBranchName
+      subtitle: isCentralAdmin
+        ? 'Kontrol operasional penuh semua cabang: input & edit nilai rapot, kelola pendaftaran, biodata/NID, pembayaran, absensi barcode, dan unduh rapot PDF.'
+        : activeBranchName
         ? `Menampilkan peserta terdaftar pada ${activeBranchName}, kelola biodata/NID cabang, absensi barcode, dan unduh rapot PDF resmi.`
         : 'Pemantauan peserta terdaftar sesuai cabang, kelola biodata/NID, absensi barcode, dan unduh rapot PDF resmi.',
     },

@@ -38,6 +38,7 @@ import { formatBirthPlaceDate } from '../src/lib/birthInfo.ts';
 import {
   PRIMARY_BRANCH_ID,
   PRIMARY_BRANCH_LABEL,
+  isCentralBranchId,
   resolveBranchSelection,
   resolveRegistrationBranch,
   resolveStudentBranch,
@@ -122,6 +123,9 @@ sqlite.exec(`
     branch_id TEXT,
     branch_name TEXT,
     can_edit_biodata INTEGER NOT NULL DEFAULT 0,
+    can_edit_grades INTEGER NOT NULL DEFAULT 0,
+    pin_hash TEXT,
+    encrypted_pin TEXT,
     status TEXT NOT NULL,
     expires_at TEXT,
     created_by TEXT NOT NULL,
@@ -267,6 +271,17 @@ function ensureWorkspaceTablesInitialized(): void {
     sqlite.exec(
       'ALTER TABLE temp_accounts ADD COLUMN can_edit_biodata INTEGER NOT NULL DEFAULT 0'
     );
+  }
+  if (!existingColNames.has('can_edit_grades')) {
+    sqlite.exec(
+      'ALTER TABLE temp_accounts ADD COLUMN can_edit_grades INTEGER NOT NULL DEFAULT 0'
+    );
+  }
+  if (!existingColNames.has('pin_hash')) {
+    sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN pin_hash TEXT');
+  }
+  if (!existingColNames.has('encrypted_pin')) {
+    sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN encrypted_pin TEXT');
   }
 
   const nov2026ImportedRow = sqlite
@@ -466,12 +481,136 @@ function getSiteConfigFromDb(): SiteConfigData | null {
   }
 }
 
+function isCentralAdminActor(
+  actor: Pick<SessionActor, 'role' | 'branchId' | 'branchName'>,
+  siteConfig?: SiteConfigData | null
+): boolean {
+  if (actor.role !== 'admin') return false;
+  const resolved = resolveBranchSelection(siteConfig, actor.branchId, actor.branchName);
+  return isCentralBranchId(resolved.branchId);
+}
+
 function resolveActorAdminBranch(
   actor: Pick<SessionActor, 'role' | 'branchId' | 'branchName'>,
   siteConfig?: SiteConfigData | null
 ): { branchId: string; branchName: string } | null {
   if (actor.role !== 'admin') return null;
-  return resolveBranchSelection(siteConfig, actor.branchId, actor.branchName);
+  const resolved = resolveBranchSelection(siteConfig, actor.branchId, actor.branchName);
+  if (isCentralBranchId(resolved.branchId)) return null;
+  return resolved;
+}
+
+const PIN_REGEX = /^\d{6}$/;
+const PIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const PIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
+const PIN_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
+const pinAttemptTracker = new Map<string, { count: number; resetAt: number }>();
+
+function sanitizeSixDigitPin(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return PIN_REGEX.test(trimmed) ? trimmed : '';
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || 'local';
+}
+
+function checkPinRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+  const entry = pinAttemptTracker.get(key);
+  if (!entry) return { allowed: true, retryAfterSec: 0 };
+  if (Date.now() >= entry.resetAt) {
+    pinAttemptTracker.delete(key);
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (entry.count >= PIN_RATE_LIMIT_MAX_ATTEMPTS) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000)),
+    };
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function recordPinFailure(key: string): number {
+  const now = Date.now();
+  const existing = pinAttemptTracker.get(key);
+  if (!existing || now >= existing.resetAt) {
+    pinAttemptTracker.set(key, {
+      count: 1,
+      resetAt: now + PIN_RATE_LIMIT_WINDOW_MS,
+    });
+    return PIN_RATE_LIMIT_MAX_ATTEMPTS - 1;
+  }
+  existing.count += 1;
+  pinAttemptTracker.set(key, existing);
+  return Math.max(0, PIN_RATE_LIMIT_MAX_ATTEMPTS - existing.count);
+}
+
+function clearPinFailures(key: string): void {
+  pinAttemptTracker.delete(key);
+}
+
+function getEnvTeamItPinHash(): string | null {
+  const kvRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'env_teamit_pin_hash'")
+    .get() as { value_json: string } | undefined;
+  if (!kvRow?.value_json) return null;
+  try {
+    const parsed = JSON.parse(kvRow.value_json);
+    return typeof parsed === 'string' && parsed.startsWith('scrypt:') ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function setEnvTeamItPinHash(pinHash: string): void {
+  sqlite
+    .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('env_teamit_pin_hash', ?)")
+    .run(JSON.stringify(pinHash));
+}
+
+interface SignedPinChallengePayload {
+  kind: 'temp' | 'env_teamit';
+  uid: string;
+  username: string;
+  requiresPinSetup: boolean;
+  exp: number;
+}
+
+function signPinChallengeToken(payload: SignedPinChallengePayload): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', SESSION_SECRET).update(`pin:${body}`).digest('base64url');
+  return `bc1pin.${body}.${sig}`;
+}
+
+function verifyPinChallengeToken(token: string): SignedPinChallengePayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'bc1pin') return null;
+  const [, body, sig] = parts;
+  const expectedSig = createHmac('sha256', SESSION_SECRET)
+    .update(`pin:${body}`)
+    .digest('base64url');
+  const bufSig = Buffer.from(sig, 'utf8');
+  const bufExpected = Buffer.from(expectedSig, 'utf8');
+  if (bufSig.length !== bufExpected.length || !timingSafeEqual(bufSig, bufExpected)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as SignedPinChallengePayload;
+    if (!parsed.uid || !parsed.username || !parsed.exp || parsed.exp <= Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 interface SessionActor {
@@ -484,6 +623,8 @@ interface SessionActor {
   branchId?: string;
   branchName?: string;
   canEditBiodata?: boolean;
+  canEditGrades?: boolean;
+  hasPin?: boolean;
   authType: 'temp' | 'env_teamit' | 'firebase';
   expiresAt: string | null;
 }
@@ -498,6 +639,7 @@ interface SignedTempPayload {
   branchId?: string;
   branchName?: string;
   canEditBiodata?: boolean;
+  canEditGrades?: boolean;
   kind: 'temp' | 'env_teamit';
   exp: number;
 }
@@ -547,6 +689,9 @@ interface TempAccountRow {
   branch_id: string | null;
   branch_name: string | null;
   can_edit_biodata?: number | null;
+  can_edit_grades?: number | null;
+  pin_hash?: string | null;
+  encrypted_pin?: string | null;
   status: 'active' | 'disabled';
   expires_at: string | null;
   created_by: string;
@@ -568,21 +713,34 @@ function parseLinkedIds(raw: string): string[] {
 
 function toPublicTempAccount(row: TempAccountRow): TemporaryAccount {
   const linked = parseLinkedIds(row.linked_student_ids);
+  const isCentral = row.role === 'admin' && isCentralBranchId(row.branch_id);
   return {
     id: row.id,
     username: row.username,
     displayName: row.display_name,
     role: row.role,
-    financeAccess: row.role === 'admin' ? 'none' : row.finance_access,
+    financeAccess:
+      row.role === 'team_it' || isCentral
+        ? 'manage'
+        : row.role === 'admin'
+        ? 'none'
+        : row.finance_access,
     linkedStudentIds: linked,
     ...(row.branch_id ? { branchId: row.branch_id } : {}),
     ...(row.branch_name ? { branchName: row.branch_name } : {}),
     canEditBiodata:
-      row.role === 'team_it'
+      row.role === 'team_it' || isCentral
         ? true
         : row.role === 'admin'
         ? Boolean(row.can_edit_biodata)
         : false,
+    canEditGrades:
+      row.role === 'team_it' || isCentral
+        ? true
+        : row.role === 'admin'
+        ? Boolean(row.can_edit_grades)
+        : false,
+    hasPin: Boolean(row.pin_hash),
     status: row.status,
     expiresAt: row.expires_at,
     createdBy: row.created_by,
@@ -612,6 +770,118 @@ function hasActiveTeamItAccount(): boolean {
     )
     .all() as { id: string; expires_at: string | null }[];
   return rows.some((r) => !isRowExpired(r.expires_at));
+}
+
+function hasAnyTeamItAccount(): boolean {
+  if (getEnvTeamItCreds()) return true;
+  const row = sqlite
+    .prepare("SELECT id FROM temp_accounts WHERE role = 'team_it' LIMIT 1")
+    .get() as { id: string } | undefined;
+  return Boolean(row);
+}
+
+function issueTempAccountSession(row: TempAccountRow) {
+  const pub = toPublicTempAccount(row);
+  const siteCfg = getSiteConfigFromDb();
+  const resolvedBranch =
+    pub.role === 'admin'
+      ? resolveBranchSelection(siteCfg, pub.branchId, pub.branchName)
+      : sanitizeOptionalBranch(pub.branchId, pub.branchName);
+  const isCentral =
+    pub.role === 'admin' && isCentralBranchId(resolvedBranch.branchId);
+  const effectiveFinance: FinanceAccessLevel =
+    pub.role === 'team_it' || isCentral
+      ? 'manage'
+      : pub.role === 'admin'
+      ? 'none'
+      : pub.financeAccess;
+  const canEditBiodata =
+    pub.role === 'team_it' || isCentral
+      ? true
+      : pub.role === 'admin'
+      ? Boolean(pub.canEditBiodata)
+      : false;
+  const canEditGrades =
+    pub.role === 'team_it' || isCentral
+      ? true
+      : pub.role === 'admin'
+      ? Boolean(pub.canEditGrades)
+      : false;
+
+  const expMs = pub.expiresAt
+    ? Math.min(Date.parse(pub.expiresAt), Date.now() + TOKEN_TTL_MS)
+    : Date.now() + TOKEN_TTL_MS;
+
+  const token = signSessionToken({
+    uid: pub.id,
+    username: pub.username,
+    displayName: pub.displayName,
+    role: pub.role,
+    financeAccess: effectiveFinance,
+    linkedStudentIds: pub.linkedStudentIds,
+    ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
+    ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
+    canEditBiodata,
+    canEditGrades,
+    kind: 'temp',
+    exp: expMs,
+  });
+
+  return {
+    token,
+    user: {
+      uid: pub.id,
+      username: pub.username,
+      displayName: pub.displayName,
+      role: pub.role,
+      financeAccess: effectiveFinance,
+      linkedStudentIds: pub.linkedStudentIds,
+      ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
+      ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
+      canEditBiodata,
+      canEditGrades,
+      hasPin: Boolean(row.pin_hash),
+      status: 'active' as const,
+      expiresAt: pub.expiresAt,
+    },
+  };
+}
+
+function issueEnvTeamItSession(envCreds: { username: string; passcode: string }) {
+  const uid = `env-teamit-${envCreds.username}`;
+  const exp = Date.now() + TOKEN_TTL_MS;
+  const token = signSessionToken({
+    uid,
+    username: envCreds.username,
+    displayName: 'Team IT Utama',
+    role: 'team_it',
+    financeAccess: 'manage',
+    linkedStudentIds: [],
+    branchId: PRIMARY_BRANCH_ID,
+    branchName: PRIMARY_BRANCH_LABEL,
+    canEditBiodata: true,
+    canEditGrades: true,
+    kind: 'env_teamit',
+    exp,
+  });
+  return {
+    token,
+    user: {
+      uid,
+      username: envCreds.username,
+      displayName: 'Team IT Utama',
+      role: 'team_it' as const,
+      financeAccess: 'manage' as const,
+      linkedStudentIds: [] as string[],
+      branchId: PRIMARY_BRANCH_ID,
+      branchName: PRIMARY_BRANCH_LABEL,
+      canEditBiodata: true,
+      canEditGrades: true,
+      hasPin: Boolean(getEnvTeamItPinHash()),
+      status: 'active' as const,
+      expiresAt: null,
+    },
+  };
 }
 
 // --- Firebase ID Token Verification (Google Public Certs, No Admin SDK / No IAM) ---
@@ -717,6 +987,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
         branchId?: { stringValue?: string };
         branchName?: { stringValue?: string };
         canEditBiodata?: { booleanValue?: boolean };
+        canEditGrades?: { booleanValue?: boolean };
         linkedStudentIds?: {
           arrayValue?: { values?: Array<{ stringValue?: string }> };
         };
@@ -744,6 +1015,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
             fields.branchId?.stringValue,
             fields.branchName?.stringValue
           );
+    const isFbCentralAdmin =
+      roleVal === 'admin' && isCentralBranchId(fbBranch.branchId);
 
     return {
       uid: payload.sub,
@@ -751,7 +1024,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
       displayName: fields.displayName?.stringValue || payload.name || 'Pengguna',
       role: roleVal,
       financeAccess:
-        roleVal === 'team_it'
+        roleVal === 'team_it' || isFbCentralAdmin
           ? 'manage'
           : roleVal === 'admin'
           ? 'none'
@@ -760,10 +1033,16 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
       ...(fbBranch.branchId ? { branchId: fbBranch.branchId } : {}),
       ...(fbBranch.branchName ? { branchName: fbBranch.branchName } : {}),
       canEditBiodata:
-        roleVal === 'team_it'
+        roleVal === 'team_it' || isFbCentralAdmin
           ? true
           : roleVal === 'admin'
           ? Boolean(fields.canEditBiodata?.booleanValue)
+          : false,
+      canEditGrades:
+        roleVal === 'team_it' || isFbCentralAdmin
+          ? true
+          : roleVal === 'admin'
+          ? Boolean(fields.canEditGrades?.booleanValue)
           : false,
       authType: 'firebase',
       expiresAt: null,
@@ -799,6 +1078,8 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
         branchId: PRIMARY_BRANCH_ID,
         branchName: PRIMARY_BRANCH_LABEL,
         canEditBiodata: true,
+        canEditGrades: true,
+        hasPin: Boolean(getEnvTeamItPinHash()),
         authType: 'env_teamit',
         expiresAt: new Date(parsed.exp).toISOString(),
       };
@@ -815,6 +1096,8 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
       pub.role === 'admin'
         ? resolveBranchSelection(getSiteConfigFromDb(), pub.branchId, pub.branchName)
         : sanitizeOptionalBranch(pub.branchId, pub.branchName);
+    const isCentral =
+      pub.role === 'admin' && isCentralBranchId(resolvedBranch.branchId);
 
     return {
       uid: pub.id,
@@ -822,7 +1105,7 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
       displayName: pub.displayName,
       role: pub.role,
       financeAccess:
-        pub.role === 'team_it'
+        pub.role === 'team_it' || isCentral
           ? 'manage'
           : pub.role === 'admin'
           ? 'none'
@@ -831,11 +1114,18 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
       ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
       ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
       canEditBiodata:
-        pub.role === 'team_it'
+        pub.role === 'team_it' || isCentral
           ? true
           : pub.role === 'admin'
           ? Boolean(pub.canEditBiodata)
           : false,
+      canEditGrades:
+        pub.role === 'team_it' || isCentral
+          ? true
+          : pub.role === 'admin'
+          ? Boolean(pub.canEditGrades)
+          : false,
+      hasPin: Boolean(row.pin_hash),
       authType: 'temp',
       expiresAt: pub.expiresAt,
     };
@@ -908,15 +1198,16 @@ export function createApiApp(): Express {
   app.get('/api/temp-auth/status', (_req: Request, res: Response) => {
     const envConfigured = Boolean(getEnvTeamItCreds());
     const bootstrapRequired = !envConfigured && !hasActiveTeamItAccount();
-    res.json({ bootstrapRequired, envConfigured });
+    const hasTeamItAccount = hasAnyTeamItAccount();
+    res.json({ bootstrapRequired, envConfigured, hasTeamItAccount });
   });
 
   app.post('/api/temp-auth/bootstrap', (req: Request, res: Response) => {
     const envCreds = getEnvTeamItCreds();
-    if (envCreds || hasActiveTeamItAccount()) {
+    if (envCreds || hasAnyTeamItAccount()) {
       res.status(409).json({
         error:
-          'Akun Team IT pertama sudah dibuat. Gunakan form masuk atau hubungi Team IT.',
+          'Akun Team IT pertama sudah dibuat (maksimal 1x). Gunakan form masuk atau fitur lupa/reset pada akun yang ada.',
       });
       return;
     }
@@ -924,6 +1215,7 @@ export function createApiApp(): Express {
     const body = req.body as Record<string, unknown>;
     const username = sanitizeUsername(body.username);
     const password = typeof body.password === 'string' ? body.password.trim() : '';
+    const pin = sanitizeSixDigitPin(body.pin);
     const displayName =
       (typeof body.displayName === 'string' ? body.displayName.trim() : '').slice(
         0,
@@ -945,6 +1237,12 @@ export function createApiApp(): Express {
       });
       return;
     }
+    if (!pin) {
+      res.status(400).json({
+        error: 'PIN keamanan wajib terdiri dari tepat 6 angka (contoh: 123456).',
+      });
+      return;
+    }
 
     const duplicate = sqlite
       .prepare('SELECT id FROM temp_accounts WHERE username = ?')
@@ -959,13 +1257,16 @@ export function createApiApp(): Express {
     const expiresAt = computeExpiryIso(durationHours);
     const passwordHash = hashPassword(password);
     const encryptedPassword = encryptTempPassword(password);
+    const pinHash = hashPassword(pin);
+    const encryptedPin = encryptTempPassword(pin);
 
     sqlite
       .prepare(
         `INSERT INTO temp_accounts (
           id, username, password_hash, encrypted_password, display_name, role, finance_access,
-          linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          linked_student_ids, branch_id, branch_name, can_edit_biodata, can_edit_grades,
+          pin_hash, encrypted_pin, status, expires_at, created_by, created_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -978,6 +1279,8 @@ export function createApiApp(): Express {
         '[]',
         'pusat',
         'Sekretariat Pusat',
+        pinHash,
+        encryptedPin,
         'active',
         expiresAt,
         'self-bootstrap',
@@ -985,38 +1288,10 @@ export function createApiApp(): Express {
         nowIso
       );
 
-    const expMs = expiresAt
-      ? Math.min(Date.parse(expiresAt), Date.now() + TOKEN_TTL_MS)
-      : Date.now() + TOKEN_TTL_MS;
-
-    const token = signSessionToken({
-      uid: id,
-      username,
-      displayName,
-      role: 'team_it',
-      financeAccess: 'manage',
-      linkedStudentIds: [],
-      branchId: PRIMARY_BRANCH_ID,
-      branchName: PRIMARY_BRANCH_LABEL,
-      kind: 'temp',
-      exp: expMs,
-    });
-
-    res.status(201).json({
-      token,
-      user: {
-        uid: id,
-        username,
-        displayName,
-        role: 'team_it',
-        financeAccess: 'manage',
-        linkedStudentIds: [],
-        branchId: PRIMARY_BRANCH_ID,
-        branchName: PRIMARY_BRANCH_LABEL,
-        status: 'active',
-        expiresAt,
-      },
-    });
+    const created = sqlite
+      .prepare('SELECT * FROM temp_accounts WHERE id = ?')
+      .get(id) as unknown as TempAccountRow;
+    res.status(201).json(issueTempAccountSession(created));
   });
 
   app.post('/api/temp-auth/login', (req: Request, res: Response) => {
@@ -1041,33 +1316,34 @@ export function createApiApp(): Express {
       safeEqualStrings(username, envCreds.username) &&
       safeEqualStrings(password, envCreds.passcode)
     ) {
+      const limitStatus = checkPinRateLimit(`${getClientIp(req)}:${envCreds.username}`);
+      if (!limitStatus.allowed) {
+        res.status(429).json({
+          error: `Terlalu banyak percobaan PIN salah. Silakan coba lagi dalam ${Math.ceil(
+            limitStatus.retryAfterSec / 60
+          )} menit.`,
+        });
+        return;
+      }
       const uid = `env-teamit-${envCreds.username}`;
-      const exp = Date.now() + TOKEN_TTL_MS;
-      const token = signSessionToken({
+      const existingPinHash = getEnvTeamItPinHash();
+      const requiresPinSetup = !existingPinHash;
+      const challengeToken = signPinChallengeToken({
+        kind: 'env_teamit',
         uid,
         username: envCreds.username,
-        displayName: 'Team IT Utama',
-        role: 'team_it',
-        financeAccess: 'manage',
-        linkedStudentIds: [],
-        branchId: PRIMARY_BRANCH_ID,
-        branchName: PRIMARY_BRANCH_LABEL,
-        kind: 'env_teamit',
-        exp,
+        requiresPinSetup,
+        exp: Date.now() + PIN_CHALLENGE_TTL_MS,
       });
       res.json({
-        token,
-        user: {
+        requiresPin: true,
+        requiresPinSetup,
+        challengeToken,
+        userPreview: {
           uid,
           username: envCreds.username,
           displayName: 'Team IT Utama',
           role: 'team_it',
-          financeAccess: 'manage',
-          linkedStudentIds: [],
-          branchId: PRIMARY_BRANCH_ID,
-          branchName: PRIMARY_BRANCH_LABEL,
-          status: 'active',
-          expiresAt: null,
         },
       });
       return;
@@ -1120,68 +1396,215 @@ export function createApiApp(): Express {
       return;
     }
 
+    const limitStatus = checkPinRateLimit(`${getClientIp(req)}:${row.username}`);
+    if (!limitStatus.allowed) {
+      res.status(429).json({
+        error: `Terlalu banyak percobaan PIN salah. Silakan coba lagi dalam ${Math.ceil(
+          limitStatus.retryAfterSec / 60
+        )} menit.`,
+      });
+      return;
+    }
+
+    const requiresPinSetup = !row.pin_hash;
+    const challengeToken = signPinChallengeToken({
+      kind: 'temp',
+      uid: row.id,
+      username: row.username,
+      requiresPinSetup,
+      exp: Date.now() + PIN_CHALLENGE_TTL_MS,
+    });
+
+    res.json({
+      requiresPin: true,
+      requiresPinSetup,
+      challengeToken,
+      userPreview: {
+        uid: row.id,
+        username: row.username,
+        displayName: row.display_name,
+        role: row.role,
+      },
+    });
+  });
+
+  app.post('/api/temp-auth/verify-pin', (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const challengeToken =
+      typeof body.challengeToken === 'string' ? body.challengeToken.trim() : '';
+    const pin = sanitizeSixDigitPin(body.pin);
+
+    if (!challengeToken) {
+      res.status(400).json({ error: 'Sesi verifikasi PIN tidak ditemukan.' });
+      return;
+    }
+    const challenge = verifyPinChallengeToken(challengeToken);
+    if (!challenge) {
+      res.status(401).json({
+        error: 'Sesi verifikasi PIN sudah kedaluwarsa. Silakan masukkan ulang username & password.',
+      });
+      return;
+    }
+    if (!pin) {
+      res.status(400).json({
+        error: 'PIN keamanan wajib terdiri dari tepat 6 angka.',
+      });
+      return;
+    }
+
+    const limitKey = `${getClientIp(req)}:${challenge.username}`;
+    const limitStatus = checkPinRateLimit(limitKey);
+    if (!limitStatus.allowed) {
+      res.status(429).json({
+        error: `Terlalu banyak percobaan PIN salah. Silakan coba lagi dalam ${Math.ceil(
+          limitStatus.retryAfterSec / 60
+        )} menit.`,
+      });
+      return;
+    }
+
+    if (challenge.kind === 'env_teamit') {
+      const envCreds = getEnvTeamItCreds();
+      if (!envCreds || envCreds.username !== challenge.username) {
+        res.status(401).json({ error: 'Konfigurasi akun Team IT tidak cocok.' });
+        return;
+      }
+      const existingPinHash = getEnvTeamItPinHash();
+      if (challenge.requiresPinSetup) {
+        if (!existingPinHash) {
+          setEnvTeamItPinHash(hashPassword(pin));
+        } else if (!verifyPasswordHash(pin, existingPinHash)) {
+          res.status(401).json({ error: 'PIN sudah pernah diatur dan tidak cocok.' });
+          return;
+        }
+      } else {
+        if (!existingPinHash || !verifyPasswordHash(pin, existingPinHash)) {
+          const remaining = recordPinFailure(limitKey);
+          res.status(remaining === 0 ? 429 : 401).json({
+            error:
+              remaining === 0
+                ? 'PIN salah terlalu sering. Verifikasi dikunci sementara selama 5 menit.'
+                : `PIN 6 angka salah. Sisa percobaan: ${remaining} kali.`,
+          });
+          return;
+        }
+      }
+      clearPinFailures(limitKey);
+      res.json(issueEnvTeamItSession(envCreds));
+      return;
+    }
+
+    const row = sqlite
+      .prepare('SELECT * FROM temp_accounts WHERE id = ?')
+      .get(challenge.uid) as TempAccountRow | undefined;
+    if (!row || row.status !== 'active' || isRowExpired(row.expires_at)) {
+      res.status(403).json({ error: 'Akun sudah tidak aktif atau tidak ditemukan.' });
+      return;
+    }
+
+    if (challenge.requiresPinSetup) {
+      if (!row.pin_hash) {
+        const pinHash = hashPassword(pin);
+        const encPin = encryptTempPassword(pin);
+        sqlite
+          .prepare('UPDATE temp_accounts SET pin_hash = ?, encrypted_pin = ? WHERE id = ?')
+          .run(pinHash, encPin, row.id);
+      } else if (!verifyPasswordHash(pin, row.pin_hash)) {
+        res.status(401).json({ error: 'PIN sudah diatur sebelumnya dan tidak cocok.' });
+        return;
+      }
+    } else {
+      if (!row.pin_hash || !verifyPasswordHash(pin, row.pin_hash)) {
+        const remaining = recordPinFailure(limitKey);
+        res.status(remaining === 0 ? 429 : 401).json({
+          error:
+            remaining === 0
+              ? 'PIN salah terlalu sering. Verifikasi dikunci sementara selama 5 menit.'
+              : `PIN 6 angka salah. Sisa percobaan: ${remaining} kali.`,
+        });
+        return;
+      }
+    }
+
+    clearPinFailures(limitKey);
     const nowIso = new Date().toISOString();
     sqlite
       .prepare('UPDATE temp_accounts SET last_login_at = ? WHERE id = ?')
       .run(nowIso, row.id);
+    const updatedRow = sqlite
+      .prepare('SELECT * FROM temp_accounts WHERE id = ?')
+      .get(row.id) as unknown as TempAccountRow;
+    res.json(issueTempAccountSession(updatedRow));
+  });
 
-    const pub = toPublicTempAccount(row);
-    const effectiveFinance: FinanceAccessLevel =
-      pub.role === 'team_it'
-        ? 'manage'
-        : pub.role === 'admin'
-        ? 'none'
-        : pub.financeAccess;
+  app.post('/api/temp-auth/pin', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.actor!;
+    if (actor.authType === 'firebase') {
+      res.status(400).json({
+        error: 'Akun Google Workspace tidak menggunakan PIN 6 angka lokal.',
+      });
+      return;
+    }
 
-    const expMs = pub.expiresAt
-      ? Math.min(Date.parse(pub.expiresAt), Date.now() + TOKEN_TTL_MS)
-      : Date.now() + TOKEN_TTL_MS;
+    const body = req.body as Record<string, unknown>;
+    const newPin = sanitizeSixDigitPin(body.newPin);
+    const currentPin = typeof body.currentPin === 'string' ? body.currentPin.trim() : '';
+    const currentPassword =
+      typeof body.currentPassword === 'string' ? body.currentPassword.trim() : '';
 
-    const resolvedBranch =
-      pub.role === 'admin'
-        ? resolveBranchSelection(getSiteConfigFromDb(), pub.branchId, pub.branchName)
-        : sanitizeOptionalBranch(pub.branchId, pub.branchName);
+    if (!newPin) {
+      res.status(400).json({ error: 'PIN baru wajib terdiri dari tepat 6 angka.' });
+      return;
+    }
 
-    const token = signSessionToken({
-      uid: pub.id,
-      username: pub.username,
-      displayName: pub.displayName,
-      role: pub.role,
-      financeAccess: effectiveFinance,
-      linkedStudentIds: pub.linkedStudentIds,
-      ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
-      ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
-      canEditBiodata:
-        pub.role === 'team_it'
-          ? true
-          : pub.role === 'admin'
-          ? Boolean(pub.canEditBiodata)
-          : false,
-      kind: 'temp',
-      exp: expMs,
-    });
+    if (actor.authType === 'env_teamit') {
+      const envCreds = getEnvTeamItCreds();
+      const existingPinHash = getEnvTeamItPinHash();
+      if (existingPinHash) {
+        const pinOk = currentPin ? verifyPasswordHash(currentPin, existingPinHash) : false;
+        const passOk =
+          envCreds && currentPassword
+            ? safeEqualStrings(currentPassword, envCreds.passcode)
+            : false;
+        if (!pinOk && !passOk) {
+          res.status(401).json({
+            error: 'Masukkan PIN lama atau password akun dengan benar untuk mengubah PIN.',
+          });
+          return;
+        }
+      }
+      setEnvTeamItPinHash(hashPassword(newPin));
+      res.json({ ok: true });
+      return;
+    }
 
-    res.json({
-      token,
-      user: {
-        uid: pub.id,
-        username: pub.username,
-        displayName: pub.displayName,
-        role: pub.role,
-        financeAccess: effectiveFinance,
-        linkedStudentIds: pub.linkedStudentIds,
-        ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
-        ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
-        canEditBiodata:
-          pub.role === 'team_it'
-            ? true
-            : pub.role === 'admin'
-            ? Boolean(pub.canEditBiodata)
-            : false,
-        status: 'active',
-        expiresAt: pub.expiresAt,
-      },
-    });
+    const row = sqlite
+      .prepare('SELECT * FROM temp_accounts WHERE id = ?')
+      .get(actor.uid) as TempAccountRow | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Akun tidak ditemukan.' });
+      return;
+    }
+
+    if (row.pin_hash) {
+      const pinOk = currentPin ? verifyPasswordHash(currentPin, row.pin_hash) : false;
+      const passOk = currentPassword
+        ? verifyPasswordHash(currentPassword, row.password_hash)
+        : false;
+      if (!pinOk && !passOk) {
+        res.status(401).json({
+          error: 'Masukkan PIN lama atau password saat ini dengan benar.',
+        });
+        return;
+      }
+    }
+
+    const pinHash = hashPassword(newPin);
+    const encPin = encryptTempPassword(newPin);
+    sqlite
+      .prepare('UPDATE temp_accounts SET pin_hash = ?, encrypted_pin = ? WHERE id = ?')
+      .run(pinHash, encPin, row.id);
+    res.json({ ok: true });
   });
 
   app.get('/api/temp-auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -1189,45 +1612,23 @@ export function createApiApp(): Express {
   });
 
   // =========================================================================
-  // 2. Temporary Accounts Management (Team IT creates/edits; Admin views)
+  // 2. Temporary Accounts Management (Team IT only)
   // =========================================================================
   app.get(
     '/api/temp-accounts',
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'admin') {
-        res.status(403).json({ error: 'Akses ditolak.' });
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error: 'Hanya Team IT yang dapat mengakses daftar akun sistem.',
+        });
         return;
       }
       const rows = sqlite
         .prepare('SELECT * FROM temp_accounts ORDER BY created_at DESC')
         .all() as unknown as TempAccountRow[];
-      const accounts = rows.map(toPublicTempAccount);
-      const siteCfg = getSiteConfigFromDb();
-      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
-      if (adminBranch) {
-        const studentsList = getAllFromJsonTable<Student>('students');
-        const stuMap = new Map(studentsList.map((s) => [s.id, s]));
-        const scoped = accounts.filter((acc) => {
-          for (const sid of acc.linkedStudentIds) {
-            const stu = stuMap.get(sid);
-            if (stu) {
-              return resolveStudentBranch(stu, siteCfg).branchId === adminBranch.branchId;
-            }
-          }
-          if (acc.branchId || acc.branchName) {
-            return (
-              resolveBranchSelection(siteCfg, acc.branchId, acc.branchName).branchId ===
-              adminBranch.branchId
-            );
-          }
-          return false;
-        });
-        res.json({ accounts: scoped });
-        return;
-      }
-      res.json({ accounts });
+      res.json({ accounts: rows.map(toPublicTempAccount) });
     }
   );
 
@@ -1276,15 +1677,28 @@ export function createApiApp(): Express {
         res.status(400).json({ error: 'Peran pengguna tidak valid.' });
         return;
       }
+      if (role === 'team_it' && hasAnyTeamItAccount()) {
+        res.status(409).json({
+          error:
+            'Akun username & password Team IT hanya dapat dibuat 1x saja. Gunakan Reset Password / PIN pada akun Team IT yang sudah ada.',
+        });
+        return;
+      }
 
-      const financeAccess: FinanceAccessLevel =
-        role === 'team_it'
-          ? 'manage'
-          : role === 'admin'
-          ? 'none'
-          : rawFinance && VALID_FINANCE.has(rawFinance)
-          ? rawFinance
-          : defaultFinanceForRole(role);
+      const rawPin = typeof body.pin === 'string' ? body.pin.trim() : '';
+      let pinHash: string | null = null;
+      let encryptedPin: string | null = null;
+      if (rawPin) {
+        const cleanPin = sanitizeSixDigitPin(rawPin);
+        if (!cleanPin) {
+          res.status(400).json({
+            error: 'PIN keamanan harus tepat 6 angka (0-9).',
+          });
+          return;
+        }
+        pinHash = hashPassword(cleanPin);
+        encryptedPin = encryptTempPassword(cleanPin);
+      }
 
       const exists = sqlite
         .prepare('SELECT id FROM temp_accounts WHERE username = ?')
@@ -1330,10 +1744,26 @@ export function createApiApp(): Express {
         }
       }
 
+      const isCentral = role === 'admin' && isCentralBranchId(branchId);
+      const financeAccess: FinanceAccessLevel =
+        role === 'team_it' || isCentral
+          ? 'manage'
+          : role === 'admin'
+          ? 'none'
+          : rawFinance && VALID_FINANCE.has(rawFinance)
+          ? rawFinance
+          : defaultFinanceForRole(role);
+
       const canEditBiodataFlag =
-        role === 'team_it'
+        role === 'team_it' || isCentral
           ? 1
           : role === 'admin' && body.canEditBiodata === true
+          ? 1
+          : 0;
+      const canEditGradesFlag =
+        role === 'team_it' || isCentral
+          ? 1
+          : role === 'admin' && body.canEditGrades === true
           ? 1
           : 0;
 
@@ -1341,8 +1771,9 @@ export function createApiApp(): Express {
         .prepare(
           `INSERT INTO temp_accounts (
             id, username, password_hash, encrypted_password, display_name, role, finance_access,
-            linked_student_ids, branch_id, branch_name, can_edit_biodata, status, expires_at, created_by, created_at, last_login_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+            linked_student_ids, branch_id, branch_name, can_edit_biodata, can_edit_grades,
+            pin_hash, encrypted_pin, status, expires_at, created_by, created_at, last_login_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
         )
         .run(
           id,
@@ -1356,6 +1787,9 @@ export function createApiApp(): Express {
           branchId || null,
           branchName || null,
           canEditBiodataFlag,
+          canEditGradesFlag,
+          pinHash,
+          encryptedPin,
           'active',
           expiresAt,
           actor.uid,
@@ -1684,19 +2118,21 @@ export function createApiApp(): Express {
         typeof body.role === 'string' && VALID_ROLES.has(body.role as UserRole)
           ? (body.role as UserRole)
           : row.role;
+      if (
+        nextRole === 'team_it' &&
+        row.role !== 'team_it' &&
+        hasAnyTeamItAccount()
+      ) {
+        res.status(409).json({
+          error:
+            'Akun Team IT hanya diperbolehkan 1x saja. Tidak dapat mengubah akun lain menjadi Team IT.',
+        });
+        return;
+      }
       const nextStatus: 'active' | 'disabled' =
         body.status === 'active' || body.status === 'disabled'
           ? body.status
           : row.status;
-      const nextFinance: FinanceAccessLevel =
-        nextRole === 'team_it'
-          ? 'manage'
-          : nextRole === 'admin'
-          ? 'none'
-          : typeof body.financeAccess === 'string' &&
-            VALID_FINANCE.has(body.financeAccess as FinanceAccessLevel)
-          ? (body.financeAccess as FinanceAccessLevel)
-          : row.finance_access;
       const nextLinked = Array.isArray(body.linkedStudentIds)
         ? JSON.stringify(
             body.linkedStudentIds
@@ -1722,6 +2158,21 @@ export function createApiApp(): Express {
         nextEncryptedPassword = encryptTempPassword(rawPass);
       }
 
+      let nextPinHash = row.pin_hash ?? null;
+      let nextEncryptedPin = row.encrypted_pin ?? null;
+      if (body.clearPin === true) {
+        nextPinHash = null;
+        nextEncryptedPin = null;
+      } else if (typeof body.pin === 'string' && body.pin.trim()) {
+        const cleanPin = sanitizeSixDigitPin(body.pin);
+        if (!cleanPin) {
+          res.status(400).json({ error: 'PIN keamanan harus tepat 6 angka (0-9).' });
+          return;
+        }
+        nextPinHash = hashPassword(cleanPin);
+        nextEncryptedPin = encryptTempPassword(cleanPin);
+      }
+
       const siteCfg = getSiteConfigFromDb();
       const branchPatch = sanitizeOptionalBranch(body.branchId, body.branchName);
       let nextBranchId =
@@ -1745,8 +2196,19 @@ export function createApiApp(): Express {
         }
       }
 
+      const isNextCentral = nextRole === 'admin' && isCentralBranchId(nextBranchId);
+      const nextFinance: FinanceAccessLevel =
+        nextRole === 'team_it' || isNextCentral
+          ? 'manage'
+          : nextRole === 'admin'
+          ? 'none'
+          : typeof body.financeAccess === 'string' &&
+            VALID_FINANCE.has(body.financeAccess as FinanceAccessLevel)
+          ? (body.financeAccess as FinanceAccessLevel)
+          : row.finance_access;
+
       const nextCanEditBiodata =
-        nextRole === 'team_it'
+        nextRole === 'team_it' || isNextCentral
           ? 1
           : nextRole === 'admin'
           ? typeof body.canEditBiodata === 'boolean'
@@ -1758,11 +2220,25 @@ export function createApiApp(): Express {
             : 0
           : 0;
 
+      const nextCanEditGrades =
+        nextRole === 'team_it' || isNextCentral
+          ? 1
+          : nextRole === 'admin'
+          ? typeof body.canEditGrades === 'boolean'
+            ? body.canEditGrades
+              ? 1
+              : 0
+            : row.can_edit_grades
+            ? 1
+            : 0
+          : 0;
+
       sqlite
         .prepare(
           `UPDATE temp_accounts
            SET display_name = ?, role = ?, finance_access = ?, linked_student_ids = ?,
-               branch_id = ?, branch_name = ?, can_edit_biodata = ?, status = ?, expires_at = ?,
+               branch_id = ?, branch_name = ?, can_edit_biodata = ?, can_edit_grades = ?,
+               pin_hash = ?, encrypted_pin = ?, status = ?, expires_at = ?,
                password_hash = ?, encrypted_password = ?
            WHERE id = ?`
         )
@@ -1774,6 +2250,9 @@ export function createApiApp(): Express {
           nextBranchId,
           nextBranchName,
           nextCanEditBiodata,
+          nextCanEditGrades,
+          nextPinHash,
+          nextEncryptedPin,
           nextStatus,
           nextExpiresAt,
           nextPasswordHash,
@@ -1943,21 +2422,22 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
+      const kvRow = sqlite
+        .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
+        .get() as { value_json: string } | undefined;
+      const siteConfig = kvRow ? (JSON.parse(kvRow.value_json) as SiteConfigData) : null;
+      const isCentral = isCentralAdminActor(actor, siteConfig);
+
       const isOperational =
         actor.role === 'team_it' ||
         actor.role === 'admin' ||
         actor.role === 'pengajar';
       const canReadPayments =
-        actor.role !== 'admin' &&
-        (actor.role === 'team_it' ||
-          actor.role === 'bendahara' ||
-          actor.financeAccess === 'view' ||
-          actor.financeAccess === 'manage');
-
-      const kvRow = sqlite
-        .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
-        .get() as { value_json: string } | undefined;
-      const siteConfig = kvRow ? (JSON.parse(kvRow.value_json) as SiteConfigData) : null;
+        actor.role === 'team_it' ||
+        actor.role === 'bendahara' ||
+        isCentral ||
+        (actor.role !== 'admin' &&
+          (actor.financeAccess === 'view' || actor.financeAccess === 'manage'));
 
       const adminBranch = resolveActorAdminBranch(actor, siteConfig);
       const stuRows = sqlite
@@ -2058,7 +2538,9 @@ export function createApiApp(): Express {
             .sort((a, b) => b.checkedInAtIso.localeCompare(a.checkedInAtIso))
         : [];
 
-      const syncKvRow = isOperational
+      const canReadSyncConfig =
+        actor.role === 'team_it' || actor.role === 'pengajar';
+      const syncKvRow = canReadSyncConfig
         ? (sqlite
             .prepare("SELECT value_json FROM app_kv WHERE key = 'sync_config'")
             .get() as { value_json: string } | undefined)
@@ -2084,9 +2566,16 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it') {
+      const siteCfg = getSiteConfigFromDb();
+      const isCentral = isCentralAdminActor(actor, siteCfg);
+      const canBranchEditGrades =
+        actor.role === 'admin' && !isCentral && Boolean(actor.canEditGrades);
+      if (actor.role !== 'team_it' && !isCentral && !canBranchEditGrades) {
         res.status(403).json({
-          error: 'Hanya Team IT yang dapat menyimpan atau mengedit nilai rapot.',
+          error:
+            actor.role === 'admin'
+              ? 'Izin edit nilai belum diaktifkan oleh Team IT untuk Admin Cabang ini.'
+              : 'Hanya Team IT, Admin Pusat, atau Admin Cabang berizin yang dapat menyimpan/mengedit nilai rapot.',
         });
         return;
       }
@@ -2094,21 +2583,38 @@ export function createApiApp(): Express {
       const body = req.body as Assessment;
       let resolvedBranchId = String(body.branchId || '').trim().slice(0, 80);
       let resolvedBranchName = String(body.branchName || '').trim().slice(0, 120);
-      if (!resolvedBranchId && body.studentId) {
+      if (body.studentId) {
         const stuRow = sqlite
           .prepare('SELECT data_json FROM students WHERE id = ?')
           .get(body.studentId) as { data_json: string } | undefined;
         if (stuRow) {
           const stu = JSON.parse(stuRow.data_json) as Student;
-          resolvedBranchId = stu.branchId || 'pusat';
-          resolvedBranchName = stu.branchName || 'Sekretariat Pusat';
+          const stuBranch = resolveStudentBranch(stu, siteCfg);
+          resolvedBranchId = stuBranch.branchId;
+          resolvedBranchName = stuBranch.branchName;
         }
+      }
+      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
+      if (adminBranch) {
+        const checkBranch = resolveBranchSelection(
+          siteCfg,
+          resolvedBranchId,
+          resolvedBranchName
+        );
+        if (checkBranch.branchId !== adminBranch.branchId) {
+          res.status(403).json({
+            error: `Akses ditolak: Anda hanya dapat mengubah nilai peserta cabang ${adminBranch.branchName}.`,
+          });
+          return;
+        }
+        resolvedBranchId = adminBranch.branchId;
+        resolvedBranchName = adminBranch.branchName;
       }
       const item: Assessment = {
         ...body,
         id,
-        branchId: resolvedBranchId || 'pusat',
-        branchName: resolvedBranchName || 'Sekretariat Pusat',
+        branchId: resolvedBranchId || PRIMARY_BRANCH_ID,
+        branchName: resolvedBranchName || PRIMARY_BRANCH_LABEL,
         authorizedUids: [actor.uid],
         createdBy: body.createdBy || actor.uid,
         updatedBy: actor.uid,
@@ -2125,12 +2631,20 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it') {
+      const siteCfg = getSiteConfigFromDb();
+      const isCentral = isCentralAdminActor(actor, siteCfg);
+      const canBranchEditGrades =
+        actor.role === 'admin' && !isCentral && Boolean(actor.canEditGrades);
+      if (actor.role !== 'team_it' && !isCentral && !canBranchEditGrades) {
         res.status(403).json({
-          error: 'Hanya Team IT yang dapat mengimpor atau memperbarui nilai rapot secara massal.',
+          error:
+            actor.role === 'admin'
+              ? 'Izin edit nilai belum diaktifkan oleh Team IT untuk Admin Cabang ini.'
+              : 'Hanya Team IT, Admin Pusat, atau Admin Cabang berizin yang dapat memperbarui nilai rapot secara massal.',
         });
         return;
       }
+      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
       const items = (req.body as { items?: Assessment[] }).items || [];
       const stuMap = new Map<string, Student>();
       const stuRows = sqlite
@@ -2139,6 +2653,20 @@ export function createApiApp(): Express {
       for (const r of stuRows) {
         stuMap.set(r.id, JSON.parse(r.data_json) as Student);
       }
+      if (adminBranch) {
+        for (const item of items) {
+          const stu = stuMap.get(item.studentId);
+          const itemBranch = stu
+            ? resolveStudentBranch(stu, siteCfg)
+            : resolveBranchSelection(siteCfg, item.branchId, item.branchName);
+          if (itemBranch.branchId !== adminBranch.branchId) {
+            res.status(403).json({
+              error: `Akses ditolak: salah satu peserta berada di cabang lain (bukan ${adminBranch.branchName}).`,
+            });
+            return;
+          }
+        }
+      }
       const stmt = sqlite.prepare(
         'INSERT OR REPLACE INTO assessments (id, data_json) VALUES (?, ?)'
       );
@@ -2146,9 +2674,14 @@ export function createApiApp(): Express {
         const stu = stuMap.get(item.studentId);
         const clean: Assessment = {
           ...item,
-          branchId: String(item.branchId || stu?.branchId || 'pusat').slice(0, 80),
+          branchId: String(
+            adminBranch?.branchId || item.branchId || stu?.branchId || PRIMARY_BRANCH_ID
+          ).slice(0, 80),
           branchName: String(
-            item.branchName || stu?.branchName || 'Sekretariat Pusat'
+            adminBranch?.branchName ||
+              item.branchName ||
+              stu?.branchName ||
+              PRIMARY_BRANCH_LABEL
           ).slice(0, 120),
           authorizedUids: [actor.uid],
           createdBy: item.createdBy || actor.uid,
@@ -2165,8 +2698,19 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mengubah catatan.' });
+      const siteCfg = getSiteConfigFromDb();
+      const isCentral = isCentralAdminActor(actor, siteCfg);
+      const canBranchEditGrades =
+        actor.role === 'admin' && !isCentral && Boolean(actor.canEditGrades);
+      if (
+        actor.role !== 'team_it' &&
+        actor.role !== 'pengajar' &&
+        !isCentral &&
+        !canBranchEditGrades
+      ) {
+        res.status(403).json({
+          error: 'Hanya Team IT, Admin berizin, atau Pengajar yang dapat mengubah catatan.',
+        });
         return;
       }
       const id = String(req.params.id || '').slice(0, 128);
@@ -2178,6 +2722,20 @@ export function createApiApp(): Express {
         return;
       }
       const current = JSON.parse(row.data_json) as Assessment;
+      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
+      if (adminBranch) {
+        const currentBranch = resolveBranchSelection(
+          siteCfg,
+          current.branchId,
+          current.branchName
+        );
+        if (currentBranch.branchId !== adminBranch.branchId) {
+          res.status(403).json({
+            error: `Akses ditolak: hanya dapat mengubah catatan peserta cabang ${adminBranch.branchName}.`,
+          });
+          return;
+        }
+      }
       const notes = String((req.body as { teacherNotes?: string }).teacherNotes || '').slice(0, 1500);
       const next: Assessment = {
         ...current,
@@ -2196,9 +2754,10 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it') {
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
+      if (actor.role !== 'team_it' && !isCentral) {
         res.status(403).json({
-          error: 'Hanya Team IT yang dapat menghapus data rapot peserta.',
+          error: 'Hanya Team IT atau Admin Pusat yang dapat menghapus data rapot peserta.',
         });
         return;
       }
@@ -2255,13 +2814,15 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
+      const siteCfg = getSiteConfigFromDb();
+      const isCentral = isCentralAdminActor(actor, siteCfg);
       if (actor.role !== 'team_it' && actor.role !== 'admin') {
         res.status(403).json({
           error: 'Hanya Team IT atau Admin yang dapat mengubah NID siswa.',
         });
         return;
       }
-      if (actor.role === 'admin' && !actor.canEditBiodata) {
+      if (actor.role === 'admin' && !isCentral && !actor.canEditBiodata) {
         res.status(403).json({
           error:
             'Izin edit biodata & NID belum diaktifkan oleh Team IT untuk Admin Cabang ini.',
@@ -2280,7 +2841,6 @@ export function createApiApp(): Express {
         return;
       }
       const stu = JSON.parse(row.data_json) as Student;
-      const siteCfg = getSiteConfigFromDb();
       const adminBranch = resolveActorAdminBranch(actor, siteCfg);
       if (
         adminBranch &&
@@ -2304,6 +2864,8 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
+      const siteCfg = getSiteConfigFromDb();
+      const isCentral = isCentralAdminActor(actor, siteCfg);
       const isLearnerActor =
         actor.role === 'murid' || actor.role === 'orang_tua';
       if (
@@ -2316,7 +2878,7 @@ export function createApiApp(): Express {
         });
         return;
       }
-      if (actor.role === 'admin' && !actor.canEditBiodata) {
+      if (actor.role === 'admin' && !isCentral && !actor.canEditBiodata) {
         res.status(403).json({
           error:
             'Izin edit biodata belum diaktifkan oleh Team IT untuk akun Admin Cabang ini.',
@@ -2345,7 +2907,6 @@ export function createApiApp(): Express {
         });
         return;
       }
-      const siteCfg = getSiteConfigFromDb();
       const adminBranch = resolveActorAdminBranch(actor, siteCfg);
       if (
         adminBranch &&
@@ -2569,9 +3130,11 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
+      if (actor.role !== 'team_it' && actor.role !== 'pengajar' && !isCentral) {
         res.status(403).json({
-          error: 'Hanya Team IT atau Pengajar yang dapat mengimpor daftar peserta November 2026.',
+          error:
+            'Hanya Team IT, Admin Pusat, atau Pengajar yang dapat mengimpor daftar peserta November 2026.',
         });
         return;
       }
@@ -2624,9 +3187,11 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
       const canManageFinance =
         actor.role === 'team_it' ||
         actor.role === 'bendahara' ||
+        isCentral ||
         (actor.role !== 'admin' && actor.financeAccess === 'manage');
       if (!canManageFinance) {
         res.status(403).json({ error: 'Anda hanya memiliki akses lihat saja pada modul pembayaran.' });
@@ -2653,9 +3218,11 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
       const canManageFinance =
         actor.role === 'team_it' ||
         actor.role === 'bendahara' ||
+        isCentral ||
         (actor.role !== 'admin' && actor.financeAccess === 'manage');
       if (!canManageFinance) {
         res.status(403).json({ error: 'Tidak memiliki izin mencatat cicilan pembayaran.' });
@@ -2710,9 +3277,11 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
       const canManageFinance =
         actor.role === 'team_it' ||
         actor.role === 'bendahara' ||
+        isCentral ||
         (actor.role !== 'admin' && actor.financeAccess === 'manage');
       if (!canManageFinance) {
         res.status(403).json({ error: 'Tidak memiliki izin menghapus tagihan.' });
@@ -2812,11 +3381,12 @@ export function createApiApp(): Express {
         return;
       }
       const updates = req.body as Partial<StudentRegistration>;
+      const isCentralReg = isCentralAdminActor(actor, siteCfgReg);
       const isStatusOnlyPatch = Object.keys(updates).every(
         (key) =>
           key === 'status' || key === 'adminNotes' || key === 'linkedStudentId'
       );
-      if (actor.role === 'admin' && !actor.canEditBiodata) {
+      if (actor.role === 'admin' && !isCentralReg && !actor.canEditBiodata) {
         res.status(403).json({
           error:
             'Izin edit biodata & pendaftaran belum diaktifkan oleh Team IT untuk Admin Cabang ini.',
@@ -3128,8 +3698,11 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat menghapus pendaftar.' });
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
+      if (actor.role !== 'team_it' && actor.role !== 'pengajar' && !isCentral) {
+        res.status(403).json({
+          error: 'Hanya Team IT, Admin Pusat, atau Pengajar yang dapat menghapus pendaftar.',
+        });
         return;
       }
       sqlite
@@ -3144,8 +3717,11 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mempromosikan siswa.' });
+      const isCentral = isCentralAdminActor(actor, getSiteConfigFromDb());
+      if (actor.role !== 'team_it' && actor.role !== 'pengajar' && !isCentral) {
+        res.status(403).json({
+          error: 'Hanya Team IT, Admin Pusat, atau Pengajar yang dapat mempromosikan siswa.',
+        });
         return;
       }
       const regId = String(req.params.id || '').slice(0, 128);
@@ -3398,11 +3974,16 @@ export function createApiApp(): Express {
         }
       }
 
+      const cleanDeviceInfo =
+        typeof record.deviceInfo === 'string' && record.deviceInfo.trim()
+          ? record.deviceInfo.trim().slice(0, 160)
+          : undefined;
       const cleanRecord: AttendanceRecord = {
         ...record,
         studentUid: actor.uid,
         status: 'HADIR',
         method: 'QR_SCAN',
+        ...(cleanDeviceInfo ? { deviceInfo: cleanDeviceInfo } : {}),
         ...(computedIsLate !== undefined
           ? {
               isLate: computedIsLate,
@@ -3465,10 +4046,18 @@ export function createApiApp(): Express {
           return;
         }
       }
+      const cleanManualDevice =
+        typeof record.deviceInfo === 'string' && record.deviceInfo.trim()
+          ? record.deviceInfo.trim().slice(0, 160)
+          : undefined;
+      const sanitizedManualRecord: AttendanceRecord = {
+        ...record,
+        ...(cleanManualDevice ? { deviceInfo: cleanManualDevice } : {}),
+      };
       sqlite
         .prepare('INSERT OR REPLACE INTO attendance_records (id, data_json) VALUES (?, ?)')
-        .run(record.id, JSON.stringify(record));
-      res.json({ record });
+        .run(sanitizedManualRecord.id, JSON.stringify(sanitizedManualRecord));
+      res.json({ record: sanitizedManualRecord });
     }
   );
 

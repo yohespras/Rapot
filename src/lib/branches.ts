@@ -8,6 +8,11 @@ import {
 export const PRIMARY_BRANCH_ID = 'pusat';
 export const PRIMARY_BRANCH_LABEL = 'Sekretariat Pusat';
 
+export function isCentralBranchId(branchId?: string | null): boolean {
+  const clean = (branchId || '').trim();
+  return !clean || clean === PRIMARY_BRANCH_ID;
+}
+
 export interface BranchOption {
   id: string;
   name: string;

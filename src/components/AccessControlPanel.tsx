@@ -24,7 +24,10 @@ import {
   Eye,
   EyeOff,
   Table2,
+  Globe,
+  ExternalLink,
 } from 'lucide-react';
+import { FIREBASE_CONNECTION_INFO } from '../lib/firebase';
 import {
   FinanceAccessLevel,
   RoleInvite,
@@ -50,6 +53,7 @@ import {
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   buildBranchFilterOptions,
+  isCentralBranchId,
   PRIMARY_BRANCH_ID,
   resolveBranchSelection,
   resolveStudentBranch,
@@ -62,6 +66,7 @@ import {
 
 interface AccessControlPanelProps {
   currentUserUid?: string;
+  hasEnvTeamIt?: boolean;
   users: UserAccount[];
   invites: RoleInvite[];
   tempAccounts: TemporaryAccount[];
@@ -75,6 +80,7 @@ interface AccessControlPanelProps {
   onCreateTempAccount: (payload: {
     username: string;
     password: string;
+    pin?: string;
     displayName: string;
     role: UserRole;
     financeAccess: FinanceAccessLevel;
@@ -82,6 +88,7 @@ interface AccessControlPanelProps {
     branchId?: string;
     branchName?: string;
     canEditBiodata?: boolean;
+    canEditGrades?: boolean;
     durationHours: number | null;
   }) => Promise<TemporaryAccount>;
   onCreateTempStudentPair: (payload: {
@@ -109,9 +116,11 @@ interface AccessControlPanelProps {
       branchId?: string;
       branchName?: string;
       canEditBiodata?: boolean;
+      canEditGrades?: boolean;
       status?: 'active' | 'disabled';
       durationHours?: number | null;
       password?: string;
+      pin?: string;
     }
   ) => Promise<TemporaryAccount>;
   onDeleteTempAccount: (id: string) => Promise<void>;
@@ -192,6 +201,7 @@ function formatExpiryBadge(expiresAt: string | null): {
 
 export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   currentUserUid,
+  hasEnvTeamIt = false,
   users,
   invites,
   tempAccounts,
@@ -226,6 +236,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const [tempPassword, setTempPassword] = useState(() =>
     generateCryptoTempPassword(8)
   );
+  const [tempPin, setTempPin] = useState('');
   const [tempStudentUser, setTempStudentUser] = useState(
     initialPair.studentUsername
   );
@@ -241,6 +252,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const [tempFinanceAccess, setTempFinanceAccess] =
     useState<FinanceAccessLevel>('view');
   const [tempCanEditBiodata, setTempCanEditBiodata] = useState(false);
+  const [tempCanEditGrades, setTempCanEditGrades] = useState(false);
   const [tempDurationHours, setTempDurationHours] = useState<number>(0);
   const [tempManualWhatsapp, setTempManualWhatsapp] = useState('');
   const [creatingTemp, setCreatingTemp] = useState(false);
@@ -265,8 +277,28 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     null
   );
   const [resetPassValue, setResetPassValue] = useState('');
+  const [resetPinValue, setResetPinValue] = useState('');
   const [editingTempId, setEditingTempId] = useState<string | null>(null);
   const [editTempDisplayName, setEditTempDisplayName] = useState('');
+
+  const hasTempTeamIt = useMemo(
+    () =>
+      tempAccounts.some((acc) => acc.role === 'team_it') ||
+      Boolean(hasEnvTeamIt),
+    [tempAccounts, hasEnvTeamIt]
+  );
+
+  const hasFirebaseTeamIt = useMemo(
+    () => users.some((u) => u.role === 'team_it'),
+    [users]
+  );
+
+  useEffect(() => {
+    if (hasTempTeamIt && tempRole === 'team_it') {
+      setTempRole('admin');
+      setTempFinanceAccess('none');
+    }
+  }, [hasTempTeamIt, tempRole]);
 
   // --- 3. Google Invites & Users State ---
   const [inviteRole, setInviteRole] = useState<InviteTargetRole>('murid_ortu');
@@ -438,9 +470,17 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   };
 
   const handleTempRoleChange = (nextRole: TempTargetRole) => {
+    if (nextRole === 'team_it' && hasTempTeamIt) {
+      onStatusToast(
+        'Akun Team IT hanya dapat dibuat 1 kali. Gunakan Reset Password / PIN pada akun Team IT yang sudah ada.',
+        'error'
+      );
+      return;
+    }
     setTempRole(nextRole);
     if (nextRole !== 'admin') {
       setTempCanEditBiodata(false);
+      setTempCanEditGrades(false);
     }
     if (nextRole === 'team_it' || nextRole === 'bendahara') {
       setTempFinanceAccess('manage');
@@ -470,6 +510,23 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const handleCreateTempSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (readOnly) return;
+
+    if (tempRole === 'team_it' && hasTempTeamIt) {
+      onStatusToast(
+        'Akun Team IT hanya dapat dibuat 1 kali. Silakan ubah password atau PIN akun Team IT yang sudah ada.',
+        'error'
+      );
+      return;
+    }
+
+    const cleanPin = tempPin.trim();
+    if (tempRole !== 'murid_ortu' && cleanPin && !/^\d{6}$/.test(cleanPin)) {
+      onStatusToast(
+        'PIN keamanan harus berupa tepat 6 angka (0–9) atau kosongkan jika diatur saat login pertama.',
+        'error'
+      );
+      return;
+    }
 
     const duration = tempDurationHours === 0 ? null : tempDurationHours;
     setCreatingTemp(true);
@@ -549,18 +606,26 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         const created = await onCreateTempAccount({
           username: cleanUser,
           password: cleanPass,
+          ...(cleanPin ? { pin: cleanPin } : {}),
           displayName: resolvedName,
           role: tempRole,
           financeAccess:
             tempRole === 'team_it'
               ? 'manage'
               : tempRole === 'admin'
-              ? 'none'
+              ? isCentralBranchId(resolvedBranch.branchId)
+                ? 'manage'
+                : 'none'
               : tempFinanceAccess,
           linkedStudentIds: linked,
           branchId: resolvedBranch.branchId,
           branchName: resolvedBranch.branchName,
-          ...(tempRole === 'admin' ? { canEditBiodata: tempCanEditBiodata } : {}),
+          ...(tempRole === 'admin'
+            ? {
+                canEditBiodata: tempCanEditBiodata,
+                canEditGrades: tempCanEditGrades,
+              }
+            : {}),
           durationHours: duration,
         });
 
@@ -592,6 +657,9 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         setTempUsername('');
         setTempDisplayName('');
         setTempManualWhatsapp('');
+        setTempPin('');
+        setTempCanEditBiodata(false);
+        setTempCanEditGrades(false);
         setTempPassword(generateCryptoTempPassword(8));
       }
     } catch (err) {
@@ -608,52 +676,78 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
   const openResetPasswordModal = (acc: TemporaryAccount) => {
     setResetPassTarget(acc);
-    setResetPassValue(generateCryptoTempPassword(8));
+    setResetPassValue('');
+    setResetPinValue('');
   };
 
   const handleConfirmResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetPassTarget) return;
     const cleanPass = resetPassValue.trim();
-    if (cleanPass.length < 6) {
+    const cleanPin = resetPinValue.trim();
+    if (!cleanPass && !cleanPin) {
+      onStatusToast(
+        'Isi password baru (min. 6 karakter) dan/atau PIN baru 6 angka.',
+        'error'
+      );
+      return;
+    }
+    if (cleanPass && cleanPass.length < 6) {
       onStatusToast('Password minimal 6 karakter.', 'error');
+      return;
+    }
+    if (cleanPin && !/^\d{6}$/.test(cleanPin)) {
+      onStatusToast('PIN keamanan harus berupa tepat 6 angka (0–9).', 'error');
       return;
     }
     setBusyTempId(resetPassTarget.id);
     try {
       const updated = await onUpdateTempAccount(resetPassTarget.id, {
-        password: cleanPass,
+        ...(cleanPass ? { password: cleanPass } : {}),
+        ...(cleanPin ? { pin: cleanPin } : {}),
         status: 'active',
       });
-      const linkedStuId = updated.linkedStudentIds[0];
-      const contact = linkedStuId ? studentContactMap.get(linkedStuId) : undefined;
-      const resolvedWa =
-        updated.role === 'orang_tua'
-          ? contact?.parentPhone || contact?.studentPhone || ''
-          : updated.role === 'murid'
-          ? contact?.studentPhone || contact?.parentPhone || ''
-          : '';
-      const targetUrl =
-        updated.role === 'team_it' ? teamItLoginUrl : participantLoginUrl;
-      setIssuedBanner({
-        title: `Password Baru Diterbitkan (${updated.displayName})`,
-        expiresLabel: formatExpiryBadge(updated.expiresAt).label,
-        entries: [
-          {
-            roleLabel: ROLE_LABELS[updated.role],
-            displayName: updated.displayName,
-            username: updated.username,
-            password: cleanPass,
-            whatsappPhone: resolvedWa,
-            loginUrl: targetUrl,
-          },
-        ],
-      });
+      if (cleanPass) {
+        const linkedStuId = updated.linkedStudentIds[0];
+        const contact = linkedStuId ? studentContactMap.get(linkedStuId) : undefined;
+        const resolvedWa =
+          updated.role === 'orang_tua'
+            ? contact?.parentPhone || contact?.studentPhone || ''
+            : updated.role === 'murid'
+            ? contact?.studentPhone || contact?.parentPhone || ''
+            : '';
+        const targetUrl =
+          updated.role === 'team_it' ? teamItLoginUrl : participantLoginUrl;
+        setIssuedBanner({
+          title: cleanPin
+            ? `Password & PIN Baru Diterbitkan (${updated.displayName})`
+            : `Password Baru Diterbitkan (${updated.displayName})`,
+          expiresLabel: formatExpiryBadge(updated.expiresAt).label,
+          entries: [
+            {
+              roleLabel: ROLE_LABELS[updated.role],
+              displayName: updated.displayName,
+              username: updated.username,
+              password: cleanPass,
+              whatsappPhone: resolvedWa,
+              loginUrl: targetUrl,
+            },
+          ],
+        });
+      } else {
+        onStatusToast(
+          `PIN 6 angka untuk @${updated.username} berhasil diperbarui.`,
+          'success'
+        );
+      }
       setResetPassTarget(null);
       setResetPassValue('');
+      setResetPinValue('');
     } catch (err) {
       onStatusToast(
-        err instanceof Error ? err.message : 'Gagal memperbarui password.',
+        err instanceof Error
+          ? err.message
+          : 'Gagal memperbarui password / PIN.',
         'error'
       );
     } finally {
@@ -1030,6 +1124,203 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         </div>
       </div>
 
+      {/* Firebase Connected Domains & Copy Helper Card */}
+      {(() => {
+        const currentHostname =
+          typeof window !== 'undefined' ? window.location.hostname : '';
+        const currentOrigin =
+          typeof window !== 'undefined' ? window.location.origin : '';
+        const derivedDevHost = currentHostname.startsWith('ais-pre-')
+          ? currentHostname.replace(/^ais-pre-/, 'ais-dev-')
+          : currentHostname.startsWith('ais-dev-')
+          ? currentHostname
+          : 'ais-dev-bhyl7ckj3v4rm4j4s3jhu5-1016724764385.asia-southeast1.run.app';
+        const derivedPreHost = currentHostname.startsWith('ais-dev-')
+          ? currentHostname.replace(/^ais-dev-/, 'ais-pre-')
+          : currentHostname.startsWith('ais-pre-')
+          ? currentHostname
+          : 'ais-pre-bhyl7ckj3v4rm4j4s3jhu5-1016724764385.asia-southeast1.run.app';
+
+        const domainRows: Array<{
+          key: string;
+          label: string;
+          value: string;
+          badge?: string;
+        }> = [];
+        const seenValues = new Set<string>();
+        const pushRow = (
+          key: string,
+          label: string,
+          value: string,
+          badge?: string
+        ) => {
+          const trimmed = value.trim();
+          if (!trimmed || seenValues.has(trimmed)) return;
+          seenValues.add(trimmed);
+          domainRows.push({ key, label, value: trimmed, badge });
+        };
+
+        if (currentHostname) {
+          pushRow(
+            'dom-current',
+            'Domain Aktif Browser Saat Ini',
+            currentHostname,
+            'Aktif'
+          );
+        }
+        pushRow(
+          'dom-dev',
+          'Domain Dev AI Studio',
+          derivedDevHost,
+          currentHostname === derivedDevHost ? 'Aktif' : undefined
+        );
+        pushRow(
+          'dom-pre',
+          'Domain Shared Preview',
+          derivedPreHost,
+          currentHostname === derivedPreHost ? 'Aktif' : undefined
+        );
+        pushRow(
+          'dom-auth',
+          'Firebase Auth Domain (authDomain)',
+          FIREBASE_CONNECTION_INFO.authDomain
+        );
+
+        const allDomainsText = domainRows
+          .filter((d) => d.key !== 'dom-auth')
+          .map((d) => d.value)
+          .join('\n');
+        const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${FIREBASE_CONNECTION_INFO.projectId}/authentication/settings`;
+
+        return (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold text-base">
+                  <Globe className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                  <h2>Domain Terhubung ke Firebase &amp; Google Sign-In</h2>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Salin domain di bawah ini dan pastikan sudah terdaftar di{' '}
+                  <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>{' '}
+                  agar login Google &amp; sinkronisasi Google Sheets berjalan tanpa error{' '}
+                  <span className="font-mono">auth/unauthorized-domain</span>.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void copyText(allDomainsText, 'dom-copy-all')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded-lg hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors whitespace-nowrap"
+                >
+                  {copiedRowKey === 'dom-copy-all' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      <span>Semua Disalin</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin Semua Domain</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={firebaseAuthSettingsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka Firebase Console</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {domainRows.map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        {item.label}
+                      </p>
+                      {item.badge && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs font-mono text-[#0F4C81] dark:text-sky-300 truncate mt-0.5 select-all">
+                      {item.value}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(item.value, item.key)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {copiedRowKey === item.key ? (
+                      <>
+                        <Check className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                        <span>Disalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Salin Domain</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-3">
+                <span>
+                  Project ID:{' '}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyText(
+                        FIREBASE_CONNECTION_INFO.projectId,
+                        'dom-project-id'
+                      )
+                    }
+                    className="font-mono font-semibold text-slate-700 dark:text-slate-200 hover:text-[#0F4C81] dark:hover:text-sky-400 underline-offset-2 hover:underline"
+                    title="Klik untuk menyalin Project ID"
+                  >
+                    {FIREBASE_CONNECTION_INFO.projectId}
+                    {copiedRowKey === 'dom-project-id' ? ' (Disalin)' : ''}
+                  </button>
+                </span>
+                {currentOrigin && (
+                  <span>
+                    URL Lengkap:{' '}
+                    <button
+                      type="button"
+                      onClick={() => void copyText(currentOrigin, 'dom-origin')}
+                      className="font-mono text-slate-700 dark:text-slate-200 hover:text-[#0F4C81] dark:hover:text-sky-400 underline-offset-2 hover:underline"
+                      title="Klik untuk menyalin URL lengkap"
+                    >
+                      {currentOrigin}
+                      {copiedRowKey === 'dom-origin' ? ' (Disalin)' : ''}
+                    </button>
+                  </span>
+                )}
+              </div>
+              <span className="font-mono">
+                DB: {FIREBASE_CONNECTION_INFO.firestoreDatabaseId}
+              </span>
+            </div>
+          </div>
+        );
+      })()}
+
       {readOnly && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
           Mode Lihat Saja (Admin): Anda dapat melihat daftar akun,
@@ -1177,9 +1468,12 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                 <option value="murid">Murid Saja</option>
                 <option value="orang_tua">Orang Tua Saja</option>
                 <option value="pengajar">Pengajar / Pembina</option>
-                <option value="admin">Admin (Lihat + Absen)</option>
+                <option value="admin">Admin (Pusat / Cabang)</option>
                 <option value="bendahara">Bendahara (Biaya)</option>
-                <option value="team_it">Team IT (Kontrol Penuh)</option>
+                <option value="team_it" disabled={hasTempTeamIt}>
+                  Team IT (Kontrol Penuh)
+                  {hasTempTeamIt ? ' — Maks. 1x (Sudah Ada)' : ''}
+                </option>
               </select>
             </div>
 
@@ -1197,6 +1491,12 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               </select>
             </div>
           </div>
+
+          {hasTempTeamIt && (
+            <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+              Akun <strong>Team IT</strong> dibatasi hanya dibuat <strong>1 kali</strong>. Untuk mengganti sandi atau PIN 6 angka, gunakan tombol <strong>Reset Password / PIN</strong> pada akun Team IT yang sudah ada.
+            </p>
+          )}
 
           {(tempRole === 'murid_ortu' ||
             tempRole === 'murid' ||
@@ -1386,6 +1686,24 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  PIN Pengaman Ke-2 (6 Angka, Opsional)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={tempPin}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    setTempPin(e.target.value.replace(/\D/g, '').slice(0, 6))
+                  }
+                  placeholder="6 digit angka (atau kosongkan agar diisi saat login)"
+                  className="w-full px-3 py-2 text-xs sm:text-sm font-mono tracking-[0.2em] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                />
+              </div>
+
               {tempRole !== 'murid' && tempRole !== 'orang_tua' && (
                 <div className="space-y-3">
                   <div>
@@ -1418,23 +1736,48 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                       className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
                     />
                   </div>
-                  {tempRole === 'admin' && (
-                    <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={tempCanEditBiodata}
-                        disabled={readOnly}
-                        onChange={(e) => setTempCanEditBiodata(e.target.checked)}
-                        className="mt-0.5 rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
-                      />
-                      <span className="text-xs text-slate-700 dark:text-slate-200 leading-snug">
-                        <strong className="block font-semibold text-[#0F4C81] dark:text-sky-300">
-                          Izinkan Edit Biodata Cabang
+                  {tempRole === 'admin' &&
+                    (isCentralBranchId(tempStaffBranchId) ? (
+                      <div className="p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-200 leading-snug">
+                        <strong className="block font-semibold">
+                          Admin Pusat (Akses Penuh Non-Sistem)
                         </strong>
-                        Bila dicentang, Admin Cabang ini dapat mengedit biodata dan NID peserta di cabangnya.
-                      </span>
-                    </label>
-                  )}
+                        Admin pada Sekretariat Pusat otomatis memiliki akses input &amp; edit nilai, biodata, pendaftaran, dan pembayaran seluruh cabang (tanpa menu Integrasi &amp; Sistem).
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={tempCanEditBiodata}
+                            disabled={readOnly}
+                            onChange={(e) => setTempCanEditBiodata(e.target.checked)}
+                            className="mt-0.5 rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
+                          />
+                          <span className="text-xs text-slate-700 dark:text-slate-200 leading-snug">
+                            <strong className="block font-semibold text-[#0F4C81] dark:text-sky-300">
+                              Izinkan Edit Biodata Cabang
+                            </strong>
+                            Bila dicentang, Admin Cabang ini dapat mengedit biodata dan NID peserta di cabangnya.
+                          </span>
+                        </label>
+                        <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={tempCanEditGrades}
+                            disabled={readOnly}
+                            onChange={(e) => setTempCanEditGrades(e.target.checked)}
+                            className="mt-0.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                          />
+                          <span className="text-xs text-slate-700 dark:text-slate-200 leading-snug">
+                            <strong className="block font-semibold text-teal-800 dark:text-teal-300">
+                              Izinkan Edit Nilai Rapot (Cabang)
+                            </strong>
+                            Bila dicentang, Admin Cabang ini dapat memperbaiki nilai &amp; catatan rapot yang keliru di cabangnya.
+                          </span>
+                        </label>
+                      </div>
+                    ))}
                 </div>
               )}
             </div>
@@ -1629,43 +1972,65 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300">
-                  Reset Password untuk @{resetPassTarget.username} (
+                  Reset Password / PIN 6 Angka untuk @{resetPassTarget.username} (
                   {resetPassTarget.displayName})
                 </p>
                 <button
                   type="button"
-                  onClick={() => setResetPassTarget(null)}
+                  onClick={() => {
+                    setResetPassTarget(null);
+                    setResetPassValue('');
+                    setResetPinValue('');
+                  }}
                   className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={resetPassValue}
+                    onChange={(e) => setResetPassValue(e.target.value)}
+                    placeholder="Password baru (opsional, min. 6 kar.)"
+                    className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setResetPassValue(generateCryptoTempPassword(8))
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 shrink-0"
+                    title="Acak password baru"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
+                    <span>Acak</span>
+                  </button>
+                </div>
                 <input
                   type="text"
-                  value={resetPassValue}
-                  onChange={(e) => setResetPassValue(e.target.value)}
-                  placeholder="Password baru (min. 6 karakter)"
-                  className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    setResetPassValue(generateCryptoTempPassword(8))
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={resetPinValue}
+                  onChange={(e) =>
+                    setResetPinValue(e.target.value.replace(/\D/g, '').slice(0, 6))
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#0F4C81] dark:text-sky-400" />
-                  <span>Acak</span>
-                </button>
+                  placeholder="PIN 6 angka baru (opsional)"
+                  className="w-full px-3 py-1.5 text-xs font-mono tracking-[0.2em] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Isi salah satu atau keduanya untuk memperbarui kredensial akun.
+                </p>
                 <button
                   type="submit"
                   disabled={busyTempId === resetPassTarget.id}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] disabled:opacity-60"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-md hover:bg-[#0c3d68] disabled:opacity-60 shrink-0"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>Simpan Password Baru</span>
+                  <span>Simpan Perubahan</span>
                 </button>
               </div>
             </form>
@@ -1771,6 +2136,15 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold shrink-0">
                       <span
                         className={`px-2 py-0.5 rounded-md border ${
+                          acc.hasPin
+                            ? 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300'
+                            : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {acc.hasPin ? 'PIN 6-Angka Aktif' : 'Belum Atur PIN'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md border ${
                           isDisabled
                             ? 'bg-rose-100 dark:bg-rose-950 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
                             : expiry.expired
@@ -1862,46 +2236,91 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                           </select>
                         </div>
                       )}
-                      {acc.role === 'admin' && (
-                        <div className="flex items-center gap-1.5">
-                          <span>Edit Biodata:</span>
-                          <button
-                            type="button"
-                            disabled={readOnly || isBusy}
-                            onClick={() => {
-                              const next = !acc.canEditBiodata;
-                              setBusyTempId(acc.id);
-                              void onUpdateTempAccount(acc.id, {
-                                canEditBiodata: next,
-                              })
-                                .then(() =>
-                                  onStatusToast(
-                                    next
-                                      ? `Izin edit biodata @${acc.username} diaktifkan.`
-                                      : `Izin edit biodata @${acc.username} dicabut.`,
-                                    'success'
-                                  )
-                                )
-                                .catch((err) =>
-                                  onStatusToast(
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Gagal mengubah izin edit biodata.',
-                                    'error'
-                                  )
-                                )
-                                .finally(() => setBusyTempId(null));
-                            }}
-                            className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors disabled:opacity-60 ${
-                              acc.canEditBiodata
-                                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {acc.canEditBiodata ? 'Diizinkan' : 'Lihat Saja'}
-                          </button>
-                        </div>
-                      )}
+                      {acc.role === 'admin' &&
+                        (isCentralBranchId(resolvedBranch.branchId) ? (
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300">
+                            Admin Pusat · Akses Penuh Non-Sistem
+                          </span>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-1.5">
+                              <span>Edit Biodata:</span>
+                              <button
+                                type="button"
+                                disabled={readOnly || isBusy}
+                                onClick={() => {
+                                  const next = !acc.canEditBiodata;
+                                  setBusyTempId(acc.id);
+                                  void onUpdateTempAccount(acc.id, {
+                                    canEditBiodata: next,
+                                  })
+                                    .then(() =>
+                                      onStatusToast(
+                                        next
+                                          ? `Izin edit biodata @${acc.username} diaktifkan.`
+                                          : `Izin edit biodata @${acc.username} dicabut.`,
+                                        'success'
+                                      )
+                                    )
+                                    .catch((err) =>
+                                      onStatusToast(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Gagal mengubah izin edit biodata.',
+                                        'error'
+                                      )
+                                    )
+                                    .finally(() => setBusyTempId(null));
+                                }}
+                                className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors disabled:opacity-60 ${
+                                  acc.canEditBiodata
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {acc.canEditBiodata ? 'Diizinkan' : 'Lihat Saja'}
+                              </button>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span>Edit Nilai:</span>
+                              <button
+                                type="button"
+                                disabled={readOnly || isBusy}
+                                onClick={() => {
+                                  const next = !acc.canEditGrades;
+                                  setBusyTempId(acc.id);
+                                  void onUpdateTempAccount(acc.id, {
+                                    canEditGrades: next,
+                                  })
+                                    .then(() =>
+                                      onStatusToast(
+                                        next
+                                          ? `Izin edit nilai rapot @${acc.username} diaktifkan.`
+                                          : `Izin edit nilai rapot @${acc.username} dicabut.`,
+                                        'success'
+                                      )
+                                    )
+                                    .catch((err) =>
+                                      onStatusToast(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Gagal mengubah izin edit nilai rapot.',
+                                        'error'
+                                      )
+                                    )
+                                    .finally(() => setBusyTempId(null));
+                                }}
+                                className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors disabled:opacity-60 ${
+                                  acc.canEditGrades
+                                    ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {acc.canEditGrades ? 'Diizinkan' : 'Terkunci'}
+                              </button>
+                            </div>
+                          </>
+                        ))}
                     </div>
 
                     {!readOnly && (
@@ -1913,7 +2332,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                         >
                           <KeyRound className="w-3 h-3 text-[#0F4C81] dark:text-sky-400" />
-                          <span>Reset Password</span>
+                          <span>Reset Password / PIN</span>
                         </button>
 
                         {acc.expiresAt && (
@@ -2515,8 +2934,16 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                             }
                             className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-md disabled:opacity-60"
                           >
-                            <option value="team_it">Team IT (Kontrol Penuh)</option>
-                            <option value="admin">Admin (Lihat + Absen)</option>
+                            <option
+                              value="team_it"
+                              disabled={hasFirebaseTeamIt && u.role !== 'team_it'}
+                            >
+                              Team IT (Kontrol Penuh)
+                              {hasFirebaseTeamIt && u.role !== 'team_it'
+                                ? ' (Maks. 1x)'
+                                : ''}
+                            </option>
+                            <option value="admin">Admin (Pusat / Cabang)</option>
                             <option value="bendahara">Bendahara (Biaya)</option>
                             <option value="pengajar">Pengajar</option>
                             <option value="murid">Murid</option>

@@ -19,7 +19,8 @@ import { DEFAULT_LOGO_SVG_SOURCE, getActiveBrandLogoUrl } from './brandLogo';
 import { splitBirthPlaceDate } from './birthInfo';
 import type { GuideSection } from '../data/teamItGuideData';
 
-export type ReportExportScope = 'monthly' | 'all';
+export type ReportExportScope = 'monthly' | 'all' | 'all_months';
+export type MultiMonthDownloadMode = 'merged' | 'separate';
 
 function stripOuterWhiteBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -111,7 +112,7 @@ async function loadImageForCanvas(srcUrl: string): Promise<HTMLImageElement | nu
   return null;
 }
 
-async function renderLogoPng(
+export async function renderLogoPng(
   alpha: number,
   sizePx = 360,
   options?: {
@@ -529,16 +530,22 @@ async function appendStudentReportToDoc(
   const kesamaptaanRows =
     scope === 'monthly' && focusAssessment
       ? kesUpToFocus.filter((a) => a.period === focusAssessment.period)
+      : scope === 'all_months'
+      ? kesUpToFocus
       : kesUpToFocus.slice(-3);
 
   const psikotesRows =
     scope === 'monthly' && focusAssessment
       ? psiUpToFocus.filter((a) => a.period === focusAssessment.period)
+      : scope === 'all_months'
+      ? psiUpToFocus
       : psiUpToFocus.slice(-3);
 
   const competencyRows =
     scope === 'monthly' && focusAssessment
       ? compUpToFocus.filter((a) => a.period === focusAssessment.period)
+      : scope === 'all_months'
+      ? compUpToFocus
       : compUpToFocus.slice(-3);
 
   const prevKes =
@@ -583,6 +590,8 @@ async function appendStudentReportToDoc(
   doc.text(
     scope === 'monthly'
       ? `LAPORAN HASIL EVALUASI BULANAN (${(focusAssessment?.periodLabel || '-').toUpperCase()})`
+      : scope === 'all_months'
+      ? 'LAPORAN HASIL EVALUASI & REKAP RAPOT (SEMUA BULAN TERINPUT)'
       : 'LAPORAN HASIL EVALUASI & REKAP RAPOT (3 BULAN TERAKHIR)',
     38.5,
     26.5
@@ -633,6 +642,8 @@ async function appendStudentReportToDoc(
   const periodSummaryText =
     scope === 'monthly'
       ? `: ${focusAssessment?.periodLabel || '-'}`
+      : scope === 'all_months'
+      ? `: Semua Bulan (${displayedAssessments.length > 0 ? allSorted[0]?.periodLabel : '-'} – ${focusAssessment?.periodLabel || '-'})`
       : `: s.d. ${focusAssessment?.periodLabel || '3 Bulan Terakhir'}`;
   doc.text(doc.splitTextToSize(periodSummaryText, 41)[0] || periodSummaryText, 151, 47);
   const rankValueText = focusAssessment
@@ -663,6 +674,8 @@ async function appendStudentReportToDoc(
     doc.text(
       scope === 'monthly'
         ? `${kesLetter}. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala`
+        : scope === 'all_months'
+        ? `${kesLetter}. Rekapitulasi Nilai Tes Kesamaptaan Jasmani (Semua Bulan)`
         : `${kesLetter}. Rekapitulasi Nilai Tes Kesamaptaan Jasmani Berkala (3 Bulan Terakhir)`,
       14,
       currentY
@@ -866,6 +879,8 @@ async function appendStudentReportToDoc(
     doc.text(
       scope === 'monthly'
         ? `${psiLetter}. Rekapitulasi Nilai Tes Psikotes (TNI & POLRI)`
+        : scope === 'all_months'
+        ? `${psiLetter}. Rekapitulasi Nilai Tes Psikotes TNI & POLRI (Semua Bulan)`
         : `${psiLetter}. Rekapitulasi Nilai Tes Psikotes TNI & POLRI (3 Bulan Terakhir)`,
       14,
       currentY
@@ -1398,10 +1413,149 @@ export async function generateStudentReportPdf(
   const periodSlug =
     scope === 'monthly'
       ? focusAssessment?.period || 'Bulan'
+      : scope === 'all_months'
+      ? 'Semua_Bulan'
       : '3_Bulan_Terakhir';
   const fileName = `Rapot_Bintang_Cendekia_${safeName}_${periodSlug}.pdf`;
 
   return { doc, fileName, digest };
+}
+
+export async function generateStudentMultiMonthPdfs(
+  student: Student,
+  assessments: Assessment[],
+  selectedPeriods: string[],
+  mode: MultiMonthDownloadMode = 'merged',
+  roleView: UserRole = 'admin'
+): Promise<Array<{ doc: jsPDF; fileName: string; period: string; periodLabel: string }>> {
+  const sortedAssessments = [...assessments].sort((a, b) =>
+    a.period.localeCompare(b.period)
+  );
+  const availablePeriods = Array.from(
+    new Set(sortedAssessments.map((a) => a.period))
+  );
+  const chosenSet = new Set(selectedPeriods);
+  const targetPeriods = (
+    chosenSet.size > 0
+      ? availablePeriods.filter((p) => chosenSet.has(p))
+      : availablePeriods
+  ).sort((a, b) => a.localeCompare(b));
+
+  if (targetPeriods.length === 0) {
+    const single = await generateStudentReportPdf(
+      student,
+      sortedAssessments,
+      undefined,
+      'monthly',
+      roleView
+    );
+    return [
+      {
+        doc: single.doc,
+        fileName: single.fileName,
+        period: 'all',
+        periodLabel: 'Semua Bulan',
+      },
+    ];
+  }
+
+  if (mode === 'separate') {
+    const outputs: Array<{
+      doc: jsPDF;
+      fileName: string;
+      period: string;
+      periodLabel: string;
+    }> = [];
+    for (const period of targetPeriods) {
+      const match = sortedAssessments.find((a) => a.period === period);
+      const { doc, fileName } = await generateStudentReportPdf(
+        student,
+        sortedAssessments,
+        period,
+        'monthly',
+        roleView
+      );
+      outputs.push({
+        doc,
+        fileName,
+        period,
+        periodLabel: match?.periodLabel || period,
+      });
+    }
+    return outputs;
+  }
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const { headerLogoPng, watermarkPng } = await renderBrandAssetsForPdf();
+
+  const ctx: StudentPdfBuildContext = {
+    doc,
+    pageWidth,
+    pageHeight,
+    headerLogoPng,
+    watermarkPng,
+    watermarkedPages: new Set<number>(),
+  };
+
+  const pageDigestMap = new Map<number, string>();
+
+  for (let i = 0; i < targetPeriods.length; i++) {
+    if (i > 0) {
+      doc.addPage();
+    }
+    const period = targetPeriods[i];
+    const { digest, startPage, endPage } = await appendStudentReportToDoc(
+      ctx,
+      student,
+      sortedAssessments,
+      period,
+      'monthly',
+      roleView
+    );
+    for (let p = startPage; p <= endPage; p++) {
+      pageDigestMap.set(p, digest);
+    }
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  const monthCountLabel =
+    targetPeriods.length === availablePeriods.length
+      ? `Semua Bulan (${targetPeriods.length} Periode)`
+      : `${targetPeriods.length} Bulan Terpilih`;
+
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    const pageDigest = pageDigestMap.get(p) || 'VERIFIED';
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Dokumen Resmi Rapot Bintang Cendikia (A4) · ${monthCountLabel} · SHA-256 (${pageDigest})`,
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} / ${totalPages}`, pageWidth - 14, pageHeight - 10, {
+      align: 'right',
+    });
+  }
+
+  const safeName = student.name.replace(/[^a-zA-Z0-9]+/g, '_');
+  const slug =
+    targetPeriods.length === availablePeriods.length
+      ? 'Semua_Bulan'
+      : `${targetPeriods.length}_Bulan_Terpilih`;
+  const fileName = `Rapot_Bintang_Cendekia_${safeName}_${slug}.pdf`;
+
+  return [
+    {
+      doc,
+      fileName,
+      period: targetPeriods.join(','),
+      periodLabel: monthCountLabel,
+    },
+  ];
 }
 
 export async function generateBulkStudentReportsPdf(

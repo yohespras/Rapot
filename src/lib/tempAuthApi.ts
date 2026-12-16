@@ -26,9 +26,27 @@ export interface TempSessionUser {
   branchId?: string;
   branchName?: string;
   canEditBiodata?: boolean;
+  canEditGrades?: boolean;
+  hasPin?: boolean;
   status: 'active';
   expiresAt: string | null;
 }
+
+export interface TempPinChallengeResponse {
+  requiresPin: true;
+  requiresPinSetup: boolean;
+  challengeToken: string;
+  userPreview: {
+    uid: string;
+    username: string;
+    displayName: string;
+    role: UserRole;
+  };
+}
+
+export type TempLoginResponse =
+  | { token: string; user: TempSessionUser; requiresPin?: false }
+  | TempPinChallengeResponse;
 
 export interface WorkspaceBootstrapData {
   students: Student[];
@@ -81,6 +99,7 @@ export async function fetchTempAuthStatus(): Promise<TempAuthStatus> {
 export async function bootstrapTempTeamIt(params: {
   username: string;
   password: string;
+  pin: string;
   displayName: string;
   durationHours: number | null;
 }): Promise<{ token: string; user: TempSessionUser }> {
@@ -97,13 +116,41 @@ export async function loginWithTempAccount(
   username: string,
   password: string,
   portal?: 'teamit' | 'peserta'
+): Promise<TempLoginResponse> {
+  return apiJson<TempLoginResponse>('/api/temp-auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password, ...(portal ? { portal } : {}) }),
+  });
+}
+
+export async function verifyTempPin(
+  challengeToken: string,
+  pin: string
 ): Promise<{ token: string; user: TempSessionUser }> {
   return apiJson<{ token: string; user: TempSessionUser }>(
-    '/api/temp-auth/login',
+    '/api/temp-auth/verify-pin',
     {
       method: 'POST',
-      body: JSON.stringify({ username, password, ...(portal ? { portal } : {}) }),
+      body: JSON.stringify({ challengeToken, pin }),
     }
+  );
+}
+
+export async function updateOwnTempPin(
+  bearerToken: string,
+  payload: {
+    currentPassword?: string;
+    currentPin?: string;
+    newPin: string;
+  }
+): Promise<{ ok: boolean }> {
+  return apiJson<{ ok: boolean }>(
+    '/api/temp-auth/pin',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    bearerToken
   );
 }
 
@@ -156,6 +203,8 @@ export async function createTempAccount(
     branchId?: string;
     branchName?: string;
     canEditBiodata?: boolean;
+    canEditGrades?: boolean;
+    pin?: string;
     durationHours?: number | null;
   }
 ): Promise<TemporaryAccount> {
@@ -212,9 +261,11 @@ export async function updateTempAccount(
     branchId?: string;
     branchName?: string;
     canEditBiodata?: boolean;
+    canEditGrades?: boolean;
     status?: 'active' | 'disabled';
     durationHours?: number | null;
     password?: string;
+    pin?: string;
   }
 ): Promise<TemporaryAccount> {
   const data = await apiJson<{ account: TemporaryAccount }>(
