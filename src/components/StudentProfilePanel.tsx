@@ -40,7 +40,9 @@ interface StudentProfilePanelProps {
   registrations: StudentRegistration[];
   siteConfig: SiteConfigData;
   linkedStudentIds: string[];
+  lockedBranchId?: string;
   canViewFinance?: boolean;
+  canAdminEditBiodata?: boolean;
   initialStudentId?: string;
   onUpdateStudentBiodata?: (
     studentId: string,
@@ -71,16 +73,18 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
   registrations,
   siteConfig,
   linkedStudentIds,
+  lockedBranchId,
   canViewFinance = false,
+  canAdminEditBiodata = false,
   initialStudentId,
   onUpdateStudentBiodata,
   onNavigate,
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
-  const canEditProfile =
-    roleView === 'team_it' || (roleView === 'admin' && authMode !== 'firebase');
-  const isFirebaseReadOnlyAdmin =
-    roleView === 'admin' && authMode === 'firebase';
+  const canStaffEditProfile =
+    roleView === 'team_it' || (roleView === 'admin' && Boolean(canAdminEditBiodata));
+  const isAdminWithoutEditPermission =
+    roleView === 'admin' && !canAdminEditBiodata;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
@@ -219,6 +223,10 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
 
   const edu = linkedRegistration?.educationHistory;
 
+  const canLearnerSelfEdit =
+    isLearnerSide && Boolean(selectedStudent.canSelfEditBiodata);
+  const canEditProfile = canStaffEditProfile || canLearnerSelfEdit;
+
   return (
     <div className="space-y-6">
       {canEditProfile && onUpdateStudentBiodata && (
@@ -227,6 +235,8 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
           student={selectedStudent}
           pii={pii}
           siteConfig={siteConfig}
+          lockedBranchId={lockedBranchId}
+          lockAdminFields={canLearnerSelfEdit && !canStaffEditProfile}
           onClose={() => setEditingModalOpen(false)}
           onSave={onUpdateStudentBiodata}
         />
@@ -320,11 +330,13 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
         <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs text-slate-600 dark:text-slate-300">
           <Lock className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
-            {isFirebaseReadOnlyAdmin
-              ? 'Mode Admin Cloud (Lihat Saja): Perubahan profil dan biodata pada mode cloud hanya dapat dilakukan oleh Team IT.'
+            {isAdminWithoutEditPermission
+              ? authMode === 'firebase'
+                ? 'Mode Admin Cloud (Lihat Saja): Izin edit biodata belum diaktifkan oleh Team IT.'
+                : 'Mode Lihat Saja (Admin Cabang): Izin edit biodata untuk akun Admin Cabang ini belum diaktifkan oleh Team IT.'
               : roleView === 'pengajar'
-              ? 'Akses Pembina / Pengajar bersifat lihat-saja pada profil siswa. Perubahan biodata atau NID hanya dapat dilakukan oleh Team IT atau Admin.'
-              : 'Data profil dan biodata bersifat baca-saja untuk menjaga keaslian arsip lembaga. Apabila terdapat koreksi nama, NID, nomor telepon wali, atau alamat, silakan hubungi Team IT / Admin Bintang Cendikia.'}
+              ? 'Akses Pembina / Pengajar bersifat lihat-saja pada profil siswa. Perubahan biodata atau NID hanya dapat dilakukan oleh Team IT atau Admin Cabang berizin.'
+              : 'Data profil dan biodata bersifat baca-saja. Perubahan biodata oleh peserta hanya dapat dilakukan apabila Team IT mengaktifkan izin ubah biodata untuk peserta ini.'}
           </p>
         </div>
       )}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
@@ -9,10 +9,18 @@ import {
   Wand2,
   BarChart2,
   Building2,
+  Calendar,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  Trash2,
+  X,
 } from 'lucide-react';
 import {
   Assessment,
   AssessmentCategory,
+  ConfirmDialogState,
   GenderType,
   GraduationStatus,
   SiteConfigData,
@@ -28,7 +36,42 @@ import {
   resolveAssessmentBranch,
   resolveStudentBranch,
 } from '../lib/branches';
+import { getStudentNid } from '../lib/nid';
 import { GradeImportPanel } from './GradeImportPanel';
+
+const INDONESIAN_MONTHS = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+function formatPeriodLabelFromCode(periodCode: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(periodCode.trim());
+  if (!match) return periodCode;
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  const monthName = INDONESIAN_MONTHS[monthIndex];
+  if (!monthName || !Number.isFinite(year)) return periodCode;
+  return `${monthName} ${year}`;
+}
+
+function computeAutoBateraiB(
+  pullUp: number,
+  pushUp: number,
+  sitUp: number,
+  shuttle: number
+): number {
+  return Number(((pullUp + pushUp + sitUp + shuttle) / 4).toFixed(2));
+}
 
 interface GradesManagerPanelProps {
   mode: AssessmentCategory;
@@ -50,6 +93,8 @@ interface GradesManagerPanelProps {
       'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
     >[]
   ) => Promise<void>;
+  onDeleteAssessment?: (assessmentId: string) => Promise<void>;
+  onRequestConfirm?: (dialog: ConfirmDialogState) => void;
   readOnly?: boolean;
 }
 
@@ -63,6 +108,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   onOpenKebugaranInput,
   onSaveAssessment,
   onImportAssessmentsBatch,
+  onDeleteAssessment,
+  onRequestConfirm,
   readOnly = false,
 }) => {
   const isTniPolriUnified =
@@ -180,14 +227,29 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
   // Form state
   const [formStudentId, setFormStudentId] = useState(defaultStudentId);
+  const [studentQuery, setStudentQuery] = useState('');
+  const [studentQueryDirty, setStudentQueryDirty] = useState(false);
+  const [studentDropdownOpen, setStudentDropdownOpen] = useState(false);
+  const studentComboRef = useRef<HTMLDivElement | null>(null);
+
   const [formPeriod, setFormPeriod] = useState('2026-12');
+  const [formPeriodDate, setFormPeriodDate] = useState('2026-12-01');
   const [formPeriodLabel, setFormPeriodLabel] = useState('Desember 2026');
+  const [periodCalendarOpen, setPeriodCalendarOpen] = useState(false);
+  const [calendarYear, setCalendarYear] = useState(2026);
+  const periodCalendarRef = useRef<HTMLDivElement | null>(null);
+
   // Kesamaptaan fields
   const [formLari, setFormLari] = useState(75);
   const [formPullUp, setFormPullUp] = useState(92);
   const [formPushUp, setFormPushUp] = useState(100);
   const [formSitUp, setFormSitUp] = useState(96);
   const [formShuttle, setFormShuttle] = useState(64);
+  const [formBateraiB, setFormBateraiB] = useState(() =>
+    computeAutoBateraiB(92, 100, 96, 64)
+  );
+  const [bateraiBManual, setBateraiBManual] = useState(false);
+
   // Psikotes TNI & POLRI fields
   const [formPsiTotal, setFormPsiTotal] = useState(78);
   const [showPsiComponents, setShowPsiComponents] = useState(false);
@@ -206,6 +268,57 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [formWawancara, setFormWawancara] = useState(81);
   const [formStatus, setFormStatus] = useState<GraduationStatus>('P/L');
   const [formNotes, setFormNotes] = useState('');
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        studentComboRef.current &&
+        !studentComboRef.current.contains(target)
+      ) {
+        setStudentDropdownOpen(false);
+      }
+      if (
+        periodCalendarRef.current &&
+        !periodCalendarRef.current.contains(target)
+      ) {
+        setPeriodCalendarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const selectedFormStudent = useMemo(
+    () => (formStudentId ? studentById.get(formStudentId) || null : null),
+    [formStudentId, studentById]
+  );
+
+  const { filteredPrimaryStudents, filteredSecondaryStudents } = useMemo(() => {
+    const rawQ = studentQueryDirty ? studentQuery.trim().toLowerCase() : '';
+    const matchesQuery = (s: Student) => {
+      if (!rawQ) return true;
+      const nid = getStudentNid(s).toLowerCase();
+      const br = resolveStudentBranch(s, siteConfig).branchName.toLowerCase();
+      return (
+        s.name.toLowerCase().includes(rawQ) ||
+        s.program.toLowerCase().includes(rawQ) ||
+        s.gender.toLowerCase().includes(rawQ) ||
+        nid.includes(rawQ) ||
+        br.includes(rawQ)
+      );
+    };
+    return {
+      filteredPrimaryStudents: primaryStudents.filter(matchesQuery),
+      filteredSecondaryStudents: secondaryStudents.filter(matchesQuery),
+    };
+  }, [
+    primaryStudents,
+    secondaryStudents,
+    studentQuery,
+    studentQueryDirty,
+    siteConfig,
+  ]);
 
   const modeAssessments = useMemo(() => {
     return assessments.filter((a) => {
@@ -315,6 +428,46 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     search,
   ]);
 
+  const applySelectedStudent = (stu: Student) => {
+    setFormStudentId(stu.id);
+    setStudentQuery(stu.name);
+    setStudentQueryDirty(false);
+    setStudentDropdownOpen(false);
+    const kesList = getKesamaptaanForStudent(stu.id);
+    const matchingKes =
+      kesList.find((k) => k.period === formPeriod) || kesList[0];
+    if (!isKesamaptaanMode && !isPsikotesMode && matchingKes) {
+      setFormKesamaptaanSourceId(matchingKes.id);
+      setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
+    } else {
+      setFormKesamaptaanSourceId('MANUAL');
+    }
+  };
+
+  const applyPeriodSelection = (nextPeriod: string, fullDate?: string) => {
+    const cleanPeriod = nextPeriod.trim();
+    setFormPeriod(cleanPeriod);
+    if (fullDate && /^\d{4}-\d{2}-\d{2}$/.test(fullDate)) {
+      setFormPeriodDate(fullDate);
+    } else if (/^\d{4}-\d{2}$/.test(cleanPeriod)) {
+      setFormPeriodDate(`${cleanPeriod}-01`);
+    }
+    const yearMatch = /^(\d{4})-(\d{2})$/.exec(cleanPeriod);
+    if (yearMatch) {
+      setCalendarYear(Number(yearMatch[1]));
+      setFormPeriodLabel(formatPeriodLabelFromCode(cleanPeriod));
+    }
+    if (!editing && !isKesamaptaanMode && !isPsikotesMode) {
+      const matched =
+        studentKesamaptaanList.find((k) => k.period === cleanPeriod) ||
+        studentKesamaptaanList[0];
+      if (matched) {
+        setFormKesamaptaanSourceId(matched.id);
+        setFormKebugaran(Number(matched.totalNilai.toFixed(2)));
+      }
+    }
+  };
+
   const openEditModal = (row: Assessment) => {
     const kesList = getKesamaptaanForStudent(row.studentId);
     const matchingKes =
@@ -322,13 +475,34 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
     setEditing(row);
     setFormStudentId(row.studentId);
+    setStudentQuery(row.studentName);
+    setStudentQueryDirty(false);
+    setStudentDropdownOpen(false);
+    setPeriodCalendarOpen(false);
     setFormPeriod(row.period);
+    setFormPeriodDate(
+      /^\d{4}-\d{2}$/.test(row.period) ? `${row.period}-01` : '2026-12-01'
+    );
+    const editYear = /^(\d{4})/.exec(row.period);
+    if (editYear) setCalendarYear(Number(editYear[1]));
     setFormPeriodLabel(row.periodLabel);
+
+    const pull = row.pullUpOrChinning ?? 85;
+    const push = row.pushUp ?? 95;
+    const sit = row.sitUp ?? 90;
+    const shuttle = row.shuttleRun ?? 60;
+    const autoBatB = computeAutoBateraiB(pull, push, sit, shuttle);
+    const savedBatB = row.bateraiB ?? autoBatB;
     setFormLari(row.lari ?? 70);
-    setFormPullUp(row.pullUpOrChinning ?? 85);
-    setFormPushUp(row.pushUp ?? 95);
-    setFormSitUp(row.sitUp ?? 90);
-    setFormShuttle(row.shuttleRun ?? 60);
+    setFormPullUp(pull);
+    setFormPushUp(push);
+    setFormSitUp(sit);
+    setFormShuttle(shuttle);
+    setFormBateraiB(savedBatB);
+    setBateraiBManual(
+      row.bateraiB !== undefined && Math.abs(row.bateraiB - autoBatB) > 0.01
+    );
+
     const hasPsiComps =
       row.psikotesKecerdasan !== undefined ||
       row.psikotesKepribadian !== undefined ||
@@ -368,18 +542,27 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const openCreateModal = () => {
     setEditing(null);
     const stuId = defaultStudentId;
+    const stuObj = studentById.get(stuId);
     const kesList = getKesamaptaanForStudent(stuId);
     const matchingPeriodKes =
       kesList.find((k) => k.period === '2026-12') || kesList[0];
 
     setFormStudentId(stuId);
+    setStudentQuery(stuObj?.name || '');
+    setStudentQueryDirty(false);
+    setStudentDropdownOpen(false);
+    setPeriodCalendarOpen(false);
     setFormPeriod('2026-12');
+    setFormPeriodDate('2026-12-01');
+    setCalendarYear(2026);
     setFormPeriodLabel('Desember 2026');
     setFormLari(76);
     setFormPullUp(90);
     setFormPushUp(100);
     setFormSitUp(96);
     setFormShuttle(68);
+    setFormBateraiB(computeAutoBateraiB(90, 100, 96, 68));
+    setBateraiBManual(false);
     setShowPsiComponents(false);
     setFormPsiTotal(78);
     setFormPsiKecerdasan(0);
@@ -422,13 +605,16 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       const push = randInt(78, 100);
       const sit = randInt(80, 100);
       const shuttle = randInt(48, 88);
+      const batB = computeAutoBateraiB(pull, push, sit, shuttle);
       setFormLari(lari);
       setFormPullUp(pull);
       setFormPushUp(push);
       setFormSitUp(sit);
       setFormShuttle(shuttle);
+      setFormBateraiB(batB);
+      setBateraiBManual(false);
       setFormNotes(
-        `Nilai demo otomatis Kesamaptaan: Lari ${lari}, Push Up ${push}, Shuttle Run ${shuttle}. Pertahankan ritme latihan!`
+        `Nilai demo otomatis Kesamaptaan: Lari ${lari}, Baterai B ${batB}, Shuttle Run ${shuttle}. Pertahankan ritme latihan!`
       );
     } else if (isPsikotesMode) {
       if (showPsiComponents) {
@@ -491,10 +677,8 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       const stuBranch = resolveStudentBranch(stu, siteConfig);
 
       if (isKesamaptaanMode) {
-        const batA = formLari;
-        const batB = Number(
-          ((formPullUp + formPushUp + formSitUp + formShuttle) / 4).toFixed(2)
-        );
+        const batA = Number(formLari) || 0;
+        const batB = Number((Number(formBateraiB) || 0).toFixed(2));
         const total = Number(((batA + batB) / 2).toFixed(3));
 
         await onSaveAssessment({
@@ -947,79 +1131,231 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="sm:col-span-2 lg:col-span-2">
+            <div className="sm:col-span-2 lg:col-span-2" ref={studentComboRef}>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Peserta Didik
+                Peserta Didik (Ketik Nama / NID untuk mencari)
               </label>
-              <select
-                value={formStudentId}
-                onChange={(e) => {
-                  const sid = e.target.value;
-                  setFormStudentId(sid);
-                  const kesList = getKesamaptaanForStudent(sid);
-                  const matchingKes =
-                    kesList.find((k) => k.period === formPeriod) || kesList[0];
-                  if (!isKesamaptaanMode && matchingKes) {
-                    setFormKesamaptaanSourceId(matchingKes.id);
-                    setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
-                  } else {
-                    setFormKesamaptaanSourceId('MANUAL');
-                  }
-                }}
-                disabled={Boolean(editing)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-              >
-                {primaryStudents.length > 0 && (
-                  <optgroup
-                    label={
-                      isKedinasanSamaptaan
-                        ? 'Peserta Kedinasan, CPNS, PPPK & BUMN'
-                        : `Peserta ${modeLabel}`
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={studentQuery}
+                  disabled={Boolean(editing)}
+                  onFocus={() => {
+                    if (!editing) {
+                      setStudentDropdownOpen(true);
                     }
-                  >
-                    {primaryStudents.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.program} · {s.gender})
-                      </option>
-                    ))}
-                  </optgroup>
+                  }}
+                  onChange={(e) => {
+                    setStudentQuery(e.target.value);
+                    setStudentQueryDirty(true);
+                    setStudentDropdownOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setStudentDropdownOpen(false);
+                    } else if (e.key === 'Enter' && studentDropdownOpen) {
+                      const firstMatch =
+                        filteredPrimaryStudents[0] ||
+                        filteredSecondaryStudents[0];
+                      if (firstMatch) {
+                        e.preventDefault();
+                        applySelectedStudent(firstMatch);
+                      }
+                    }
+                  }}
+                  placeholder="Ketik nama peserta didik atau NID..."
+                  className="w-full pl-9 pr-14 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-70"
+                />
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  {!editing && studentQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentQuery('');
+                        setStudentQueryDirty(true);
+                        setStudentDropdownOpen(true);
+                      }}
+                      className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded"
+                      title="Hapus teks pencarian"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {!editing && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStudentDropdownOpen((prev) => !prev)
+                      }
+                      className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded"
+                      title="Buka daftar peserta"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {studentDropdownOpen && !editing && (
+                  <div className="absolute z-30 left-0 right-0 mt-1 max-h-64 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredPrimaryStudents.length > 0 && (
+                      <div>
+                        <p className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/70 sticky top-0">
+                          {isKedinasanSamaptaan
+                            ? 'Peserta Kedinasan, CPNS, PPPK & BUMN'
+                            : `Peserta ${modeLabel}`}{' '}
+                          ({filteredPrimaryStudents.length})
+                        </p>
+                        {filteredPrimaryStudents.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applySelectedStudent(s);
+                            }}
+                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 hover:bg-sky-50 dark:hover:bg-sky-950/50 transition-colors ${
+                              s.id === formStudentId
+                                ? 'bg-sky-50/80 dark:bg-sky-950/40 font-semibold text-[#0F4C81] dark:text-sky-300'
+                                : 'text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            <span className="truncate">{s.name}</span>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                              {s.program} · {s.gender} · {getStudentNid(s)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {filteredSecondaryStudents.length > 0 && (
+                      <div>
+                        <p className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/70 sticky top-0">
+                          Peserta Program Lainnya ({filteredSecondaryStudents.length})
+                        </p>
+                        {filteredSecondaryStudents.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applySelectedStudent(s);
+                            }}
+                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 hover:bg-sky-50 dark:hover:bg-sky-950/50 transition-colors ${
+                              s.id === formStudentId
+                                ? 'bg-sky-50/80 dark:bg-sky-950/40 font-semibold text-[#0F4C81] dark:text-sky-300'
+                                : 'text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            <span className="truncate">{s.name}</span>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                              {s.program} · {s.gender} · {getStudentNid(s)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {filteredPrimaryStudents.length === 0 &&
+                      filteredSecondaryStudents.length === 0 && (
+                        <p className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                          Tidak ada peserta yang cocok dengan &ldquo;{studentQuery}&rdquo;.
+                        </p>
+                      )}
+                  </div>
                 )}
-                {secondaryStudents.length > 0 && (
-                  <optgroup label="Peserta Program Lainnya">
-                    {secondaryStudents.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.program} · {s.gender})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
+              </div>
+              {selectedFormStudent && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                  Terpilih: {selectedFormStudent.name} · {selectedFormStudent.program} ·{' '}
+                  {selectedFormStudent.gender} · NID {getStudentNid(selectedFormStudent)}
+                </p>
+              )}
             </div>
 
-            <div>
+            <div className="relative" ref={periodCalendarRef}>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Kode Periode (YYYY-MM)
+                Kode Periode (Pilih via Kalender)
               </label>
-              <input
-                type="text"
-                value={formPeriod}
-                onChange={(e) => {
-                  const nextP = e.target.value;
-                  setFormPeriod(nextP);
-                  if (!editing && !isKesamaptaanMode) {
-                    const matched =
-                      studentKesamaptaanList.find((k) => k.period === nextP) ||
-                      studentKesamaptaanList[0];
-                    if (matched) {
-                      setFormKesamaptaanSourceId(matched.id);
-                      setFormKebugaran(Number(matched.totalNilai.toFixed(2)));
-                    }
-                  }
-                }}
-                disabled={Boolean(editing)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg font-mono"
-                required
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={formPeriodDate}
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (!picked) return;
+                    setFormPeriodDate(picked);
+                    applyPeriodSelection(picked.slice(0, 7), picked);
+                  }}
+                  disabled={Boolean(editing)}
+                  className="flex-1 min-w-0 px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg font-mono disabled:opacity-70"
+                  required
+                />
+                {!editing && (
+                  <button
+                    type="button"
+                    onClick={() => setPeriodCalendarOpen((prev) => !prev)}
+                    className="p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#0F4C81] dark:text-sky-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 shrink-0"
+                    title="Pilih Bulan & Tahun di Kalender"
+                  >
+                    <Calendar className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                Kode tersimpan: {formPeriod}
+              </p>
+
+              {periodCalendarOpen && !editing && (
+                <div className="absolute z-30 left-0 right-0 sm:w-72 mt-1 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setCalendarYear((y) => y - 1)}
+                      className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {calendarYear}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCalendarYear((y) => y + 1)}
+                      className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {INDONESIAN_MONTHS.map((mName, idx) => {
+                      const code = `${calendarYear}-${String(idx + 1).padStart(
+                        2,
+                        '0'
+                      )}`;
+                      const isActive = formPeriod === code;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => {
+                            applyPeriodSelection(code, `${code}-01`);
+                            setPeriodCalendarOpen(false);
+                          }}
+                          className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                            isActive
+                              ? 'bg-[#0F4C81] text-white'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-sky-950/60'
+                          }`}
+                        >
+                          {mName.slice(0, 3)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
@@ -1037,71 +1373,179 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           </div>
 
           {isKesamaptaanMode ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Lari (Baterai A)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={formLari}
-                  onChange={(e) => setFormLari(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                />
+            <div className="space-y-4">
+              <div className="p-3.5 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/80 rounded-xl grid grid-cols-3 gap-3 text-xs">
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Baterai A (Lari)
+                  </span>
+                  <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5 text-sm">
+                    {Number(formLari) || 0}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Baterai B ({bateraiBManual ? 'Input Manual' : 'Otomatis'})
+                  </span>
+                  <p className="font-mono tabular-nums font-semibold text-[#0F4C81] dark:text-sky-300 mt-0.5 text-sm">
+                    {Number((Number(formBateraiB) || 0).toFixed(2))}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Total Nilai (A + B) / 2
+                  </span>
+                  <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5 text-sm">
+                    {Number(
+                      (((Number(formLari) || 0) + (Number(formBateraiB) || 0)) / 2).toFixed(3)
+                    )}
+                  </p>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Pull Up / Chinning
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={formPullUp}
-                  onChange={(e) => setFormPullUp(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Push Up
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={formPushUp}
-                  onChange={(e) => setFormPushUp(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Sit Up
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={formSitUp}
-                  onChange={(e) => setFormSitUp(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Shuttle Run
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={formShuttle}
-                  onChange={(e) => setFormShuttle(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                />
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Lari (Baterai A)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formLari}
+                    onChange={(e) => setFormLari(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Pull Up / Chinning
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formPullUp}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setFormPullUp(v);
+                      if (!bateraiBManual) {
+                        setFormBateraiB(
+                          computeAutoBateraiB(v, formPushUp, formSitUp, formShuttle)
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Push Up
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formPushUp}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setFormPushUp(v);
+                      if (!bateraiBManual) {
+                        setFormBateraiB(
+                          computeAutoBateraiB(formPullUp, v, formSitUp, formShuttle)
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Sit Up
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formSitUp}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setFormSitUp(v);
+                      if (!bateraiBManual) {
+                        setFormBateraiB(
+                          computeAutoBateraiB(formPullUp, formPushUp, v, formShuttle)
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Shuttle Run
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formShuttle}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setFormShuttle(v);
+                      if (!bateraiBManual) {
+                        setFormBateraiB(
+                          computeAutoBateraiB(formPullUp, formPushUp, formSitUp, v)
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-xs font-medium text-[#0F4C81] dark:text-sky-300">
+                      Baterai B
+                    </label>
+                    {bateraiBManual && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBateraiBManual(false);
+                          setFormBateraiB(
+                            computeAutoBateraiB(
+                              formPullUp,
+                              formPushUp,
+                              formSitUp,
+                              formShuttle
+                            )
+                          );
+                        }}
+                        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#0F4C81] dark:text-sky-400 hover:underline whitespace-nowrap"
+                        title="Hitung ulang otomatis dari rata-rata 4 item"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Otomatis</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={100}
+                    value={formBateraiB}
+                    onChange={(e) => {
+                      setBateraiBManual(true);
+                      setFormBateraiB(Number(e.target.value));
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono font-semibold bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-[#0F4C81] dark:text-sky-300 rounded-lg"
+                  />
+                </div>
               </div>
             </div>
           ) : isPsikotesMode ? (
@@ -1761,6 +2205,37 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
                                     <span>Edit</span>
+                                  </button>
+                                )}
+                                {!readOnly && onDeleteAssessment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (onRequestConfirm) {
+                                        onRequestConfirm({
+                                          open: true,
+                                          title: 'Hapus Data Rapot?',
+                                          description: `Data rapot ${item.studentName} untuk periode ${item.periodLabel} akan dihapus permanen dan peringkat otomatis dihitung ulang.`,
+                                          confirmLabel: 'Hapus Rapot',
+                                          tone: 'danger',
+                                          details: [
+                                            `Peserta: ${item.studentName}`,
+                                            `Periode: ${item.periodLabel} (${item.category})`,
+                                            `Total Nilai: ${item.totalNilai}`,
+                                          ],
+                                          onConfirm: async () => {
+                                            await onDeleteAssessment(item.id);
+                                          },
+                                        });
+                                      } else {
+                                        void onDeleteAssessment(item.id);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 rounded-md transition-colors whitespace-nowrap"
+                                    title="Hapus Data Rapot"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Hapus</span>
                                   </button>
                                 )}
                               </div>

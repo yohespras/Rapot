@@ -27,6 +27,8 @@ interface StudentBiodataModalProps {
   student: Student | null;
   pii?: StudentSensitivePii;
   siteConfig?: SiteConfigData;
+  lockedBranchId?: string;
+  lockAdminFields?: boolean;
   onClose: () => void;
   onSave: (studentId: string, payload: StudentBiodataUpdatePayload) => Promise<void>;
 }
@@ -46,6 +48,8 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
   student,
   pii,
   siteConfig,
+  lockedBranchId,
+  lockAdminFields = false,
   onClose,
   onSave,
 }) => {
@@ -80,13 +84,13 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
     setGender(student.gender || 'PUTRA');
     setProgram(student.program || 'TNI/POLRI');
     setBatch(student.batch || 'Gelombang I 2026');
-    setBranchId(resolvedBranch.branchId);
+    setBranchId(lockedBranchId || resolvedBranch.branchId);
     setTargetAcademy(pii?.targetAcademy || '');
     setParentName(pii?.parentName || '');
     setParentPhone(pii?.parentPhone || '');
     setAddress(pii?.address || '');
     setErrorMsg('');
-  }, [open, student, pii, siteConfig]);
+  }, [open, student, pii, siteConfig, lockedBranchId]);
 
   if (!open || !student) return null;
 
@@ -209,9 +213,10 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                   required
                   maxLength={40}
                   value={nid}
+                  disabled={lockAdminFields}
                   onChange={(e) => setNid(e.target.value)}
                   placeholder="001-11-2026"
-                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60"
                 />
               </div>
 
@@ -223,8 +228,9 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                   type="text"
                   maxLength={40}
                   value={nis}
+                  disabled={lockAdminFields}
                   onChange={(e) => setNis(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60"
                 />
               </div>
 
@@ -265,8 +271,9 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                 </label>
                 <select
                   value={branchId}
+                  disabled={Boolean(lockedBranchId) || lockAdminFields}
                   onChange={(e) => setBranchId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60"
                 >
                   {branchOptions.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -274,6 +281,13 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                     </option>
                   ))}
                 </select>
+                {(lockedBranchId || lockAdminFields) && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {lockAdminFields
+                      ? 'NID, NIS, cabang & gelombang dikelola oleh Team IT.'
+                      : 'Terkunci sesuai cabang Admin aktif.'}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -284,9 +298,10 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                   type="text"
                   maxLength={40}
                   value={batch}
+                  disabled={lockAdminFields}
                   onChange={(e) => setBatch(e.target.value)}
                   placeholder="Gelombang I 2026"
-                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60"
                 />
               </div>
 

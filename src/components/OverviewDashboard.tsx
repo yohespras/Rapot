@@ -18,12 +18,15 @@ import {
   FileCheck2,
   ArrowRight,
   Lock,
-  PlusCircle,
   BarChart2,
   UserPlus,
   Wallet,
   QrCode,
   User,
+  PlusCircle,
+  Copy,
+  Check,
+  Link2,
 } from 'lucide-react';
 import {
   Assessment,
@@ -50,8 +53,11 @@ interface OverviewDashboardProps {
   payments?: StudentPayment[];
   canViewFinance?: boolean;
   attendanceActive?: boolean;
+  lockedBranchId?: string;
+  activeBranchName?: string;
   linkedStudentIds: string[];
   onNavigate: (tab: NavTab, studentId?: string, section?: 'top' | 'grafik') => void;
+  onStatusToast?: (msg: string, type?: 'success' | 'error') => void;
   lastSyncedAt?: string;
   isDark: boolean;
 }
@@ -65,14 +71,53 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   payments = [],
   canViewFinance = false,
   attendanceActive = false,
+  lockedBranchId,
+  activeBranchName,
   linkedStudentIds,
   onNavigate,
+  onStatusToast,
   lastSyncedAt,
   isDark,
 }) => {
-  const [rankBranchFilter, setRankBranchFilter] = useState<string>('ALL');
+  const [copiedLink, setCopiedLink] = useState<string | null>(null);
+  const participantLoginUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?akses=peserta`
+      : '/?akses=peserta';
+  const participantRegisterUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?view=register`
+      : '/?view=register';
+
+  const handleCopyLink = async (url: string, label: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const el = document.createElement('textarea');
+        el.value = url;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      setCopiedLink(url);
+      setTimeout(() => {
+        setCopiedLink((prev) => (prev === url ? null : prev));
+      }, 2200);
+      onStatusToast?.(`${label} berhasil disalin.`, 'success');
+    } catch {
+      onStatusToast?.(`Gagal menyalin ${label.toLowerCase()}.`, 'error');
+    }
+  };
+  const [rankBranchFilter, setRankBranchFilter] = useState<string>(
+    lockedBranchId || 'ALL'
+  );
+  const effectiveRankBranch = lockedBranchId || rankBranchFilter;
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
-  const canInputGrades = roleView === 'team_it' || roleView === 'pengajar';
+  const canInputGrades = roleView === 'team_it';
   const canOpenAttendance =
     roleView === 'team_it' ||
     roleView === 'admin' ||
@@ -116,13 +161,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   }, [siteConfig, students, assessments]);
 
   const rankScopedAssessments = useMemo(() => {
-    if (isLearnerSide || rankBranchFilter === 'ALL') return scopedAssessments;
+    if (isLearnerSide || effectiveRankBranch === 'ALL') return scopedAssessments;
     return scopedAssessments.filter(
       (a) =>
         resolveAssessmentBranch(a, studentById.get(a.studentId), siteConfig)
-          .branchId === rankBranchFilter
+          .branchId === effectiveRankBranch
     );
-  }, [isLearnerSide, rankBranchFilter, scopedAssessments, studentById, siteConfig]);
+  }, [isLearnerSide, effectiveRankBranch, scopedAssessments, studentById, siteConfig]);
 
   const latestPeriodKey = useMemo(() => {
     const kesPeriods = Array.from(
@@ -142,11 +187,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           (a) => a.period === latestPeriodKey && a.category === 'KESAMAPTAAN'
         )
         .sort((a, b) =>
-          rankBranchFilter !== 'ALL'
+          effectiveRankBranch !== 'ALL'
             ? (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking)
             : a.ranking - b.ranking
         ),
-    [rankScopedAssessments, latestPeriodKey, rankBranchFilter]
+    [rankScopedAssessments, latestPeriodKey, effectiveRankBranch]
   );
 
   const competencyAssessments = useMemo(
@@ -154,11 +199,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       rankScopedAssessments
         .filter((a) => isCompetencyCategory(a.category))
         .sort((a, b) =>
-          rankBranchFilter !== 'ALL'
+          effectiveRankBranch !== 'ALL'
             ? (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking)
             : a.ranking - b.ranking
         ),
-    [rankScopedAssessments, rankBranchFilter]
+    [rankScopedAssessments, effectiveRankBranch]
   );
 
   const monthlyTrendData = useMemo(() => {
@@ -278,9 +323,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         'Kontrol penuh seluruh web: kelola hak akses & user, pengaturan profil bimbel, nilai & rapot PDF, pembayaran, pendaftaran, dan absensi barcode.',
     },
     admin: {
-      title: 'Dasbor Pemantauan Admin (Lihat Saja + Absensi)',
-      subtitle:
-        'Mode pemantauan hanya-lihat untuk seluruh data rapot, pendaftaran, dan pembayaran, serta akses penuh membuka & mengaktifkan absensi barcode.',
+      title: activeBranchName
+        ? `Dasbor Admin Cabang — ${activeBranchName}`
+        : 'Dasbor Pemantauan Admin (Cabang + Absensi)',
+      subtitle: activeBranchName
+        ? `Menampilkan peserta terdaftar pada ${activeBranchName}, kelola biodata/NID cabang, absensi barcode, dan unduh rapot PDF resmi.`
+        : 'Pemantauan peserta terdaftar sesuai cabang, kelola biodata/NID, absensi barcode, dan unduh rapot PDF resmi.',
     },
     bendahara: {
       title: 'Dasbor Bendahara & Administrasi Pembayaran',
@@ -290,7 +338,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     pengajar: {
       title: 'Dasbor Pembina & Pengajar Bintang Cendikia',
       subtitle:
-        'Evaluasi perkembangan Kesamaptaan Jasmani dan SKD Kedinasan serta perbarui nilai dan catatan pembinaan siswa.',
+        'Evaluasi perkembangan Kesamaptaan Jasmani dan SKD Kedinasan serta perbarui catatan pembinaan siswa.',
     },
     murid: {
       title: 'Dasbor Pencapaian Belajar & Jasmani Siswa',
@@ -321,6 +369,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
             <span>Bintang Cendekia</span>
+            {activeBranchName && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-[#0F4C81] dark:text-sky-400">
+                  {activeBranchName}
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>
               Periode Terkini: {latestAssessments[0]?.periodLabel || 'Belum ada periode'}
@@ -413,6 +469,78 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           )}
         </div>
       </div>
+
+      {roleView === 'admin' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className="bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#0F4C81] dark:text-sky-300 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Link Khusus Login Peserta (Murid &amp; Orang Tua)</span>
+              </p>
+              <p className="text-xs font-mono text-slate-700 dark:text-slate-200 truncate mt-1">
+                {participantLoginUrl}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleCopyLink(
+                  participantLoginUrl,
+                  'Link Khusus Login Peserta'
+                )
+              }
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors whitespace-nowrap shrink-0"
+            >
+              {copiedLink === participantLoginUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Link Disalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Link Peserta</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-teal-800 dark:text-teal-300 flex items-center gap-1.5">
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Link Formulir Pendaftaran Siswa Baru</span>
+              </p>
+              <p className="text-xs font-mono text-slate-700 dark:text-slate-200 truncate mt-1">
+                {participantRegisterUrl}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleCopyLink(
+                  participantRegisterUrl,
+                  'Link Formulir Pendaftaran'
+                )
+              }
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              {copiedLink === participantRegisterUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Link Disalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Link Daftar</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {canViewFinance && (
         <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -620,19 +748,25 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
           {!isLearnerSide && branchOptions.length > 0 && (
             <div className="mb-3">
-              <select
-                value={rankBranchFilter}
-                onChange={(e) => setRankBranchFilter(e.target.value)}
-                aria-label="Filter cabang peringkat terkini"
-                className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg"
-              >
-                <option value="ALL">Semua Cabang (Peringkat Keseluruhan)</option>
-                {branchOptions.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    Cabang: {b.name}
-                  </option>
-                ))}
-              </select>
+              {lockedBranchId ? (
+                <div className="px-2.5 py-1.5 text-xs font-semibold bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded-lg">
+                  Cabang Terkunci: {activeBranchName || lockedBranchId}
+                </div>
+              ) : (
+                <select
+                  value={rankBranchFilter}
+                  onChange={(e) => setRankBranchFilter(e.target.value)}
+                  aria-label="Filter cabang peringkat terkini"
+                  className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg"
+                >
+                  <option value="ALL">Semua Cabang (Peringkat Keseluruhan)</option>
+                  {branchOptions.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Cabang: {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
 

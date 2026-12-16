@@ -79,6 +79,20 @@ service cloud.firestore {
       return isTeamIt() || isReadOnlyAdmin() || isTeacher();
     }
 
+    function isAdminWithBiodataPermission() {
+      return isReadOnlyAdmin() &&
+        'canEditBiodata' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.canEditBiodata == true;
+    }
+
+    function canSelfEditStudent(studentId) {
+      return isActiveUser() &&
+        exists(/databases/$(database)/documents/students/$(studentId)) &&
+        'canSelfEditBiodata' in get(/databases/$(database)/documents/students/$(studentId)).data &&
+        get(/databases/$(database)/documents/students/$(studentId)).data.canSelfEditBiodata == true &&
+        request.auth.uid in get(/databases/$(database)/documents/students/$(studentId)).data.authorizedUids;
+    }
+
     function hasFinanceManage() {
       return isTeamIt() || (
         isVerifiedEmail() &&
@@ -119,12 +133,15 @@ service cloud.firestore {
 
     function isValidUserAccount(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'linkedStudentIds', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'role', 'financeAccess', 'linkedStudentIds', 'status', 'claimedInviteCode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'financeAccess', 'linkedStudentIds', 'branchId', 'branchName', 'canEditBiodata', 'status', 'claimedInviteCode', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.role in ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'] &&
         (!('financeAccess' in data) || data.financeAccess in ['none', 'view', 'manage']) &&
         isValidStringArray(data.linkedStudentIds, 10) &&
+        (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 80)) &&
+        (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
+        (!('canEditBiodata' in data) || data.canEditBiodata is bool) &&
         data.status in ['active', 'pending', 'disabled'] &&
         (!('claimedInviteCode' in data) || (isValidId(data.claimedInviteCode) && data.claimedInviteCode.size() <= 64)) &&
         data.createdAt is timestamp &&
@@ -143,7 +160,7 @@ service cloud.firestore {
 
     function isValidStudent(data) {
       return data.keys().hasAll(['id', 'name', 'nis', 'gender', 'program', 'batch', 'authorizedUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'nis', 'nid', 'registrationOrder', 'registeredAtIso', 'gender', 'program', 'batch', 'branchId', 'branchName', 'authorizedUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'nis', 'nid', 'registrationOrder', 'registeredAtIso', 'gender', 'program', 'batch', 'branchId', 'branchName', 'canSelfEditBiodata', 'authorizedUids', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 40 &&
@@ -155,6 +172,7 @@ service cloud.firestore {
         data.batch is string && data.batch.size() >= 1 && data.batch.size() <= 40 &&
         (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 80)) &&
         (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
+        (!('canSelfEditBiodata' in data) || data.canSelfEditBiodata is bool) &&
         isValidStringArray(data.authorizedUids, 50) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -597,7 +615,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(studentId) &&
-        canMutateOperational() &&
+        (canMutateOperational() || isAdminWithBiodataPermission() || canSelfEditStudent(studentId)) &&
         isValidStudent(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdBy == existing().createdBy &&
@@ -605,7 +623,14 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isTeamIt() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nis', 'nid', 'gender', 'program', 'batch', 'branchId', 'branchName', 'authorizedUids', 'updatedAt'])
+          (
+            (canMutateOperational() || isAdminWithBiodataPermission()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nis', 'nid', 'gender', 'program', 'batch', 'branchId', 'branchName', 'authorizedUids', 'updatedAt'])
+          ) ||
+          (
+            canSelfEditStudent(studentId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gender', 'program', 'updatedAt'])
+          )
         );
       allow delete: if isValidId(studentId) && isTeamIt();
 
@@ -620,7 +645,7 @@ service cloud.firestore {
         allow list: if isBootstrapAdmin();
         allow create, update: if isValidId(studentId) && isValidId(docId) &&
           existsAfter(/databases/$(database)/documents/students/$(studentId)) &&
-          canMutateOperational() &&
+          (canMutateOperational() || isAdminWithBiodataPermission() || canSelfEditStudent(studentId)) &&
           isValidStudentPrivatePii(incoming()) &&
           incoming().studentId == studentId &&
           incoming().updatedBy == request.auth.uid &&
@@ -755,7 +780,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(registrationId) &&
-        canMutateOperational() &&
+        (canMutateOperational() || isAdminWithBiodataPermission()) &&
         isValidRegistration(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&

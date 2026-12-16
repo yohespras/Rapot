@@ -470,17 +470,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     </label>
                     <select
                       id="boot-duration"
-                      value={bootDurationHours}
-                      onChange={(e) =>
-                        setBootDurationHours(Number(e.target.value))
-                      }
-                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      value={0}
+                      onChange={() => setBootDurationHours(0)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
                     >
-                      <option value={24}>24 Jam</option>
-                      <option value={72}>3 Hari</option>
-                      <option value={24 * 7}>7 Hari</option>
-                      <option value={24 * 30}>30 Hari</option>
-                      <option value={0}>Tanpa Batas</option>
+                      <option value={0}>Tanpa Batas (Aktif Selamanya)</option>
                     </select>
                   </div>
                 </div>

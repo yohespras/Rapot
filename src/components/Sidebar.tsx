@@ -20,6 +20,7 @@ import {
   QrCode,
   BookOpen,
   User,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
@@ -45,6 +46,7 @@ export type NavTab =
   | 'calendar'
   | 'settings-bimbel'
   | 'access'
+  | 'branch-permissions'
   | 'teamit-guide';
 
 export function isInputNavTab(tab: NavTab): boolean {
@@ -65,6 +67,10 @@ interface SidebarProps {
   actualRole: UserRole;
   activeRoleView: UserRole;
   canViewFinance?: boolean;
+  activeBranchName?: string;
+  simulatedBranchId?: string;
+  branchOptions?: Array<{ id: string; name: string }>;
+  onChangeSimulatedBranch?: (branchId: string) => void;
   onSwitchRoleView?: (role: UserRole) => void;
   displayName: string;
   email: string;
@@ -98,6 +104,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   actualRole,
   activeRoleView,
   canViewFinance = false,
+  activeBranchName,
+  simulatedBranchId = 'ALL',
+  branchOptions = [],
+  onChangeSimulatedBranch,
   onSwitchRoleView,
   displayName,
   email,
@@ -153,7 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'payments',
       label: 'Pembayaran & Biaya',
       icon: Wallet,
-      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
       group: 'main',
       requiresFinanceAccess: true,
     },
@@ -161,7 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'payment-table',
       label: 'Tabel Pembayaran',
       icon: Table2,
-      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
       group: 'main',
       requiresFinanceAccess: true,
     },
@@ -169,69 +179,76 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'input-kesamaptaan',
       label: 'TNI & POLRI (Kesamaptaan & Psikotes)',
       icon: Activity,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it'],
       group: 'input',
     },
     {
       id: 'input-kebugaran-kedinasan',
       label: 'Samaptaan Kebugaran Kedinasan',
       icon: HeartPulse,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it'],
       group: 'input',
     },
     {
       id: 'input-kedinasan',
       label: 'Input Kedinasan',
       icon: GraduationCap,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it'],
       group: 'input',
     },
     {
       id: 'input-cpns',
       label: 'Input CPNS',
       icon: Landmark,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it'],
       group: 'input',
     },
     {
       id: 'input-pppk',
       label: 'Input PPPK',
       icon: ClipboardCheck,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it'],
       group: 'input',
     },
     {
       id: 'input-bumn',
       label: 'Input BUMN',
       icon: Building2,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it'],
       group: 'input',
     },
     {
       id: 'sheets',
       label: 'Sinkronisasi Sheets & Drive',
       icon: FileSpreadsheet,
-      roles: ['team_it', 'admin', 'pengajar'],
+      roles: ['team_it', 'pengajar'],
       group: 'system',
     },
     {
       id: 'calendar',
       label: 'Jadwal & Kalender',
       icon: CalendarDays,
-      roles: ['team_it', 'admin', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
       group: 'system',
     },
     {
       id: 'settings-bimbel',
       label: 'Pengaturan Logo & Profil',
       icon: SlidersHorizontal,
-      roles: ['team_it', 'admin'],
+      roles: ['team_it'],
       group: 'system',
     },
     {
       id: 'access',
       label: 'Hak Akses & Enkripsi',
       icon: Shield,
+      roles: ['team_it'],
+      group: 'system',
+    },
+    {
+      id: 'branch-permissions',
+      label: 'Izin Admin & Peserta',
+      icon: UserCheck,
       roles: ['team_it'],
       group: 'system',
     },
@@ -246,7 +263,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isNavVisible = (item: NavItemConfig) => {
     if (item.requiresFinanceAccess) {
-      return canViewFinance;
+      return canViewFinance && item.roles.includes(activeRoleView);
     }
     return item.roles.includes(activeRoleView);
   };
@@ -373,6 +390,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               ))}
             </div>
+            {activeRoleView === 'admin' &&
+              onChangeSimulatedBranch &&
+              branchOptions.length > 0 && (
+                <div className="mt-2">
+                  <label
+                    htmlFor="sim-admin-branch"
+                    className="block px-1 pb-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                  >
+                    Simulasi Cabang Admin
+                  </label>
+                  <select
+                    id="sim-admin-branch"
+                    value={simulatedBranchId}
+                    onChange={(e) => onChangeSimulatedBranch(e.target.value)}
+                    className="w-full px-2 py-1 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200"
+                  >
+                    <option value="ALL">Semua Cabang</option>
+                    {branchOptions.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
           </div>
         )}
       </nav>
@@ -389,6 +431,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400 mt-0.5">
             {ROLE_LABEL[activeRoleView]}
           </p>
+          {activeRoleView === 'admin' && activeBranchName && (
+            <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 mt-0.5 truncate">
+              Cabang: {activeBranchName}
+            </p>
+          )}
         </div>
         <button
           type="button"

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
   FileText,
@@ -29,6 +29,8 @@ interface RecapDownloadPanelProps {
   students: Student[];
   assessments: Assessment[];
   siteConfig?: SiteConfigData;
+  lockedBranchId?: string;
+  activeBranchName?: string;
   onOpenRapot: (studentId: string) => void;
   onStatusToast: (msg: string, tone?: 'success' | 'error') => void;
 }
@@ -52,11 +54,23 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
   students,
   assessments,
   siteConfig,
+  lockedBranchId,
+  activeBranchName,
   onOpenRapot,
   onStatusToast,
 }) => {
   const [search, setSearch] = useState('');
-  const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const [branchFilter, setBranchFilter] = useState<string>(
+    lockedBranchId || 'ALL'
+  );
+
+  useEffect(() => {
+    if (lockedBranchId) {
+      setBranchFilter(lockedBranchId);
+    } else {
+      setBranchFilter('ALL');
+    }
+  }, [lockedBranchId]);
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] =
@@ -359,7 +373,7 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
 
   const resetFilters = () => {
     setSearch('');
-    setBranchFilter('ALL');
+    setBranchFilter(lockedBranchId || 'ALL');
     setMonthFilter('ALL');
     setYearFilter('ALL');
     setCategoryFilter('ALL');
@@ -662,48 +676,64 @@ export const RecapDownloadPanel: React.FC<RecapDownloadPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
             <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-            <span>Pemisahan Rekapan Nilai per Cabang Bimbel</span>
+            <span>
+              {lockedBranchId
+                ? 'Cakupan Cabang Admin Terkunci'
+                : 'Pemisahan Rekapan Nilai per Cabang Bimbel'}
+            </span>
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             Aktif:{' '}
             <strong className="text-[#0F4C81] dark:text-sky-300">
-              {activeBranchLabel}
+              {lockedBranchId ? activeBranchName || activeBranchLabel : activeBranchLabel}
             </strong>
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setBranchFilter('ALL')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-              branchFilter === 'ALL'
-                ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-          >
-            <span>Semua Cabang</span>
-            <span className="font-mono opacity-85">({assessments.length})</span>
-          </button>
-          {branchOptions.map((branch) => {
-            const count = branchCounts.get(branch.id) || 0;
-            const isSelected = branchFilter === branch.id;
-            return (
-              <button
-                key={branch.id}
-                type="button"
-                onClick={() => setBranchFilter(branch.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                  isSelected
-                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>{branch.name}</span>
-                <span className="font-mono opacity-85">({count})</span>
-              </button>
-            );
-          })}
-        </div>
+        {lockedBranchId ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#0F4C81] border border-[#0F4C81] text-white whitespace-nowrap">
+              <span>{activeBranchName || activeBranchLabel}</span>
+              <span className="font-mono opacity-85">({assessments.length})</span>
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Admin cabang hanya dapat melihat dan mengunduh rekapan peserta yang terdaftar di cabang ini.
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBranchFilter('ALL')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                branchFilter === 'ALL'
+                  ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <span>Semua Cabang</span>
+              <span className="font-mono opacity-85">({assessments.length})</span>
+            </button>
+            {branchOptions.map((branch) => {
+              const count = branchCounts.get(branch.id) || 0;
+              const isSelected = branchFilter === branch.id;
+              return (
+                <button
+                  key={branch.id}
+                  type="button"
+                  onClick={() => setBranchFilter(branch.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>{branch.name}</span>
+                  <span className="font-mono opacity-85">({count})</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Filter Bar */}

@@ -63,8 +63,11 @@ export type RegistrationUpdatePayload = Partial<
 interface RegistrationsDashboardPanelProps {
   roleView: UserRole;
   authMode?: 'firebase' | 'temp' | 'none' | null;
+  canAdminEditBiodata?: boolean;
   registrations: StudentRegistration[];
   siteConfig: SiteConfigData;
+  lockedBranchId?: string;
+  activeBranchName?: string;
   onUpdateRegistration: (
     id: string,
     updates: RegistrationUpdatePayload
@@ -111,9 +114,12 @@ export const RegistrationsDashboardPanel: React.FC<
   RegistrationsDashboardPanelProps
 > = ({
   roleView,
-  authMode = 'temp',
+  authMode: _authMode = 'temp',
+  canAdminEditBiodata = false,
   registrations,
   siteConfig,
+  lockedBranchId,
+  activeBranchName,
   onUpdateRegistration,
   onDeleteRegistration,
   onPromoteToStudent,
@@ -124,19 +130,30 @@ export const RegistrationsDashboardPanel: React.FC<
 }) => {
   const canManageForm = roleView === 'team_it';
   const canEditBiodata =
-    roleView === 'team_it' || (roleView === 'admin' && authMode === 'temp');
+    roleView === 'team_it' ||
+    (roleView === 'admin' && Boolean(canAdminEditBiodata));
   const canMutate =
     roleView === 'team_it' || roleView === 'pengajar' || canEditBiodata;
   const canEditFullBiodata = canEditBiodata;
-  const isReadOnlyAdmin = roleView === 'admin' && authMode !== 'temp';
+  const isReadOnlyAdmin = roleView === 'admin' && !canAdminEditBiodata;
   const [activeTab, setActiveTab] = useState<'list' | 'form-settings'>('list');
 
   // Filter states
-  const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const [branchFilter, setBranchFilter] = useState<string>(
+    lockedBranchId || 'ALL'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [programFilter, setProgramFilter] = useState('ALL');
   const [genderFilter, setGenderFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+
+  useEffect(() => {
+    if (lockedBranchId) {
+      setBranchFilter(lockedBranchId);
+    } else {
+      setBranchFilter('ALL');
+    }
+  }, [lockedBranchId]);
 
   // Detail & Biodata Edit modal states
   const [selectedReg, setSelectedReg] = useState<StudentRegistration | null>(null);
@@ -433,7 +450,9 @@ export const RegistrationsDashboardPanel: React.FC<
       reg.nid ||
         formatNid(reg.registrationOrder || 1, reg.registeredAtIso || reg.createdAt)
     );
-    setModalBranchId(resolveRegistrationBranch(reg, siteConfig).branchId);
+    setModalBranchId(
+      lockedBranchId || resolveRegistrationBranch(reg, siteConfig).branchId
+    );
     setModalNotes(reg.adminNotes || '');
     setEditFullName(reg.fullName || '');
     setEditProgram(reg.program || 'TNI');
@@ -984,48 +1003,70 @@ export const RegistrationsDashboardPanel: React.FC<
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
                 <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-                <span>Pemisahan Pendaftaran per Cabang Bimbel</span>
+                <span>
+                  {lockedBranchId
+                    ? 'Cakupan Cabang Admin Terkunci'
+                    : 'Pemisahan Pendaftaran per Cabang Bimbel'}
+                </span>
               </div>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 Aktif:{' '}
                 <strong className="text-[#0F4C81] dark:text-sky-300">
-                  {activeBranchLabel}
+                  {lockedBranchId
+                    ? activeBranchName || activeBranchLabel
+                    : activeBranchLabel}
                 </strong>
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setBranchFilter('ALL')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                  branchFilter === 'ALL'
-                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>Semua Cabang</span>
-                <span className="font-mono opacity-85">({registrations.length})</span>
-              </button>
-              {branchOptions.map((branch) => {
-                const count = branchCounts.get(branch.id) || 0;
-                const isSelected = branchFilter === branch.id;
-                return (
-                  <button
-                    key={branch.id}
-                    type="button"
-                    onClick={() => setBranchFilter(branch.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                      isSelected
-                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    <span>{branch.name}</span>
-                    <span className="font-mono opacity-85">({count})</span>
-                  </button>
-                );
-              })}
-            </div>
+            {lockedBranchId ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#0F4C81] border border-[#0F4C81] text-white whitespace-nowrap">
+                  <span>{activeBranchName || activeBranchLabel}</span>
+                  <span className="font-mono opacity-85">
+                    ({registrations.length})
+                  </span>
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Admin cabang hanya melihat pendaftar yang terdaftar di cabang ini.
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBranchFilter('ALL')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    branchFilter === 'ALL'
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>Semua Cabang</span>
+                  <span className="font-mono opacity-85">
+                    ({registrations.length})
+                  </span>
+                </button>
+                {branchOptions.map((branch) => {
+                  const count = branchCounts.get(branch.id) || 0;
+                  const isSelected = branchFilter === branch.id;
+                  return (
+                    <button
+                      key={branch.id}
+                      type="button"
+                      onClick={() => setBranchFilter(branch.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                        isSelected
+                          ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <span>{branch.name}</span>
+                      <span className="font-mono opacity-85">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Stats Strip */}
@@ -1860,8 +1901,9 @@ export const RegistrationsDashboardPanel: React.FC<
                       </label>
                       <select
                         value={modalBranchId}
+                        disabled={Boolean(lockedBranchId)}
                         onChange={(e) => setModalBranchId(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
                       >
                         {branchOptions.map((b) => (
                           <option key={b.id} value={b.id}>
@@ -2408,7 +2450,7 @@ export const RegistrationsDashboardPanel: React.FC<
                       </label>
                       <select
                         value={modalBranchId}
-                        disabled={!canEditBiodata}
+                        disabled={!canEditBiodata || Boolean(lockedBranchId)}
                         onChange={(e) => setModalBranchId(e.target.value)}
                         className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
                       >

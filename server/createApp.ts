@@ -36,6 +36,13 @@ import type {
 } from '../src/types.ts';
 import { formatBirthPlaceDate } from '../src/lib/birthInfo.ts';
 import {
+  PRIMARY_BRANCH_ID,
+  PRIMARY_BRANCH_LABEL,
+  resolveBranchSelection,
+  resolveRegistrationBranch,
+  resolveStudentBranch,
+} from '../src/lib/branches.ts';
+import {
   NOVEMBER_2026_PARTICIPANTS,
   buildNovember2026AssessmentRecord,
   buildNovember2026DefaultPii,
@@ -114,6 +121,7 @@ sqlite.exec(`
     linked_student_ids TEXT NOT NULL,
     branch_id TEXT,
     branch_name TEXT,
+    can_edit_biodata INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL,
     expires_at TEXT,
     created_by TEXT NOT NULL,
@@ -255,6 +263,11 @@ function ensureWorkspaceTablesInitialized(): void {
   if (!existingColNames.has('branch_name')) {
     sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN branch_name TEXT');
   }
+  if (!existingColNames.has('can_edit_biodata')) {
+    sqlite.exec(
+      'ALTER TABLE temp_accounts ADD COLUMN can_edit_biodata INTEGER NOT NULL DEFAULT 0'
+    );
+  }
 
   const nov2026ImportedRow = sqlite
     .prepare("SELECT value_json FROM app_kv WHERE key = 'november_2026_revisi_imported_v1'")
@@ -325,6 +338,19 @@ function ensureWorkspaceTablesInitialized(): void {
       )
       .run(JSON.stringify(true));
   }
+
+  const unlimitedAccountsRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'temp_accounts_unlimited_v1'")
+    .get() as { value_json: string } | undefined;
+
+  if (!unlimitedAccountsRow) {
+    sqlite.exec('UPDATE temp_accounts SET expires_at = NULL WHERE expires_at IS NOT NULL');
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('temp_accounts_unlimited_v1', ?)"
+      )
+      .run(JSON.stringify(true));
+  }
 }
 
 ensureWorkspaceTablesInitialized();
@@ -342,7 +368,7 @@ const VALID_FINANCE = new Set<FinanceAccessLevel>(['none', 'view', 'manage']);
 
 function defaultFinanceForRole(role: UserRole): FinanceAccessLevel {
   if (role === 'team_it' || role === 'bendahara') return 'manage';
-  if (role === 'admin' || role === 'murid' || role === 'orang_tua') {
+  if (role === 'murid' || role === 'orang_tua') {
     return 'view';
   }
   return 'none';
@@ -428,6 +454,26 @@ function safeEqualStrings(a: string, b: string): boolean {
   return timingSafeEqual(da, dbHash);
 }
 
+function getSiteConfigFromDb(): SiteConfigData | null {
+  const kvRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
+    .get() as { value_json: string } | undefined;
+  if (!kvRow?.value_json) return null;
+  try {
+    return JSON.parse(kvRow.value_json) as SiteConfigData;
+  } catch {
+    return null;
+  }
+}
+
+function resolveActorAdminBranch(
+  actor: Pick<SessionActor, 'role' | 'branchId' | 'branchName'>,
+  siteConfig?: SiteConfigData | null
+): { branchId: string; branchName: string } | null {
+  if (actor.role !== 'admin') return null;
+  return resolveBranchSelection(siteConfig, actor.branchId, actor.branchName);
+}
+
 interface SessionActor {
   uid: string;
   username: string;
@@ -435,6 +481,9 @@ interface SessionActor {
   role: UserRole;
   financeAccess: FinanceAccessLevel;
   linkedStudentIds: string[];
+  branchId?: string;
+  branchName?: string;
+  canEditBiodata?: boolean;
   authType: 'temp' | 'env_teamit' | 'firebase';
   expiresAt: string | null;
 }
@@ -446,6 +495,9 @@ interface SignedTempPayload {
   role: UserRole;
   financeAccess: FinanceAccessLevel;
   linkedStudentIds: string[];
+  branchId?: string;
+  branchName?: string;
+  canEditBiodata?: boolean;
   kind: 'temp' | 'env_teamit';
   exp: number;
 }
@@ -494,6 +546,7 @@ interface TempAccountRow {
   linked_student_ids: string;
   branch_id: string | null;
   branch_name: string | null;
+  can_edit_biodata?: number | null;
   status: 'active' | 'disabled';
   expires_at: string | null;
   created_by: string;
@@ -520,10 +573,16 @@ function toPublicTempAccount(row: TempAccountRow): TemporaryAccount {
     username: row.username,
     displayName: row.display_name,
     role: row.role,
-    financeAccess: row.finance_access,
+    financeAccess: row.role === 'admin' ? 'none' : row.finance_access,
     linkedStudentIds: linked,
     ...(row.branch_id ? { branchId: row.branch_id } : {}),
     ...(row.branch_name ? { branchName: row.branch_name } : {}),
+    canEditBiodata:
+      row.role === 'team_it'
+        ? true
+        : row.role === 'admin'
+        ? Boolean(row.can_edit_biodata)
+        : false,
     status: row.status,
     expiresAt: row.expires_at,
     createdBy: row.created_by,
@@ -655,6 +714,9 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
         status?: { stringValue?: string };
         displayName?: { stringValue?: string };
         financeAccess?: { stringValue?: string };
+        branchId?: { stringValue?: string };
+        branchName?: { stringValue?: string };
+        canEditBiodata?: { booleanValue?: boolean };
         linkedStudentIds?: {
           arrayValue?: { values?: Array<{ stringValue?: string }> };
         };
@@ -671,14 +733,38 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
       fields.linkedStudentIds?.arrayValue?.values
         ?.map((v) => v.stringValue || '')
         .filter(Boolean) || [];
+    const fbBranch =
+      roleVal === 'admin'
+        ? resolveBranchSelection(
+            getSiteConfigFromDb(),
+            fields.branchId?.stringValue,
+            fields.branchName?.stringValue
+          )
+        : sanitizeOptionalBranch(
+            fields.branchId?.stringValue,
+            fields.branchName?.stringValue
+          );
 
     return {
       uid: payload.sub,
       username: payload.email || payload.sub,
       displayName: fields.displayName?.stringValue || payload.name || 'Pengguna',
       role: roleVal,
-      financeAccess: roleVal === 'team_it' ? 'manage' : finVal,
+      financeAccess:
+        roleVal === 'team_it'
+          ? 'manage'
+          : roleVal === 'admin'
+          ? 'none'
+          : finVal,
       linkedStudentIds: linked,
+      ...(fbBranch.branchId ? { branchId: fbBranch.branchId } : {}),
+      ...(fbBranch.branchName ? { branchName: fbBranch.branchName } : {}),
+      canEditBiodata:
+        roleVal === 'team_it'
+          ? true
+          : roleVal === 'admin'
+          ? Boolean(fields.canEditBiodata?.booleanValue)
+          : false,
       authType: 'firebase',
       expiresAt: null,
     };
@@ -710,6 +796,9 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
         role: 'team_it',
         financeAccess: 'manage',
         linkedStudentIds: [],
+        branchId: PRIMARY_BRANCH_ID,
+        branchName: PRIMARY_BRANCH_LABEL,
+        canEditBiodata: true,
         authType: 'env_teamit',
         expiresAt: new Date(parsed.exp).toISOString(),
       };
@@ -722,6 +811,11 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
       return null;
     }
     const pub = toPublicTempAccount(row);
+    const resolvedBranch =
+      pub.role === 'admin'
+        ? resolveBranchSelection(getSiteConfigFromDb(), pub.branchId, pub.branchName)
+        : sanitizeOptionalBranch(pub.branchId, pub.branchName);
+
     return {
       uid: pub.id,
       username: pub.username,
@@ -731,9 +825,17 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
         pub.role === 'team_it'
           ? 'manage'
           : pub.role === 'admin'
-          ? 'view'
+          ? 'none'
           : pub.financeAccess,
       linkedStudentIds: pub.linkedStudentIds,
+      ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
+      ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
+      canEditBiodata:
+        pub.role === 'team_it'
+          ? true
+          : pub.role === 'admin'
+          ? Boolean(pub.canEditBiodata)
+          : false,
       authType: 'temp',
       expiresAt: pub.expiresAt,
     };
@@ -763,14 +865,8 @@ function requireAuth(
     });
 }
 
-function computeExpiryIso(durationHours?: unknown): string | null {
-  if (durationHours === null || durationHours === undefined || durationHours === 0) {
-    return null;
-  }
-  const hrs = Number(durationHours);
-  if (!Number.isFinite(hrs) || hrs <= 0) return null;
-  const clamped = Math.min(24 * 365, Math.max(1, hrs));
-  return new Date(Date.now() + clamped * 60 * 60 * 1000).toISOString();
+function computeExpiryIso(_durationHours?: unknown): string | null {
+  return null;
 }
 
 function getAllFromJsonTable<T>(table: string): T[] {
@@ -834,7 +930,7 @@ export function createApiApp(): Express {
         120
       ) || 'Team IT Utama';
     const durationHours =
-      body.durationHours === undefined ? 24 * 7 : body.durationHours;
+      body.durationHours === undefined ? null : body.durationHours;
 
     if (username.length < 3) {
       res.status(400).json({
@@ -900,6 +996,8 @@ export function createApiApp(): Express {
       role: 'team_it',
       financeAccess: 'manage',
       linkedStudentIds: [],
+      branchId: PRIMARY_BRANCH_ID,
+      branchName: PRIMARY_BRANCH_LABEL,
       kind: 'temp',
       exp: expMs,
     });
@@ -913,6 +1011,8 @@ export function createApiApp(): Express {
         role: 'team_it',
         financeAccess: 'manage',
         linkedStudentIds: [],
+        branchId: PRIMARY_BRANCH_ID,
+        branchName: PRIMARY_BRANCH_LABEL,
         status: 'active',
         expiresAt,
       },
@@ -950,6 +1050,8 @@ export function createApiApp(): Express {
         role: 'team_it',
         financeAccess: 'manage',
         linkedStudentIds: [],
+        branchId: PRIMARY_BRANCH_ID,
+        branchName: PRIMARY_BRANCH_LABEL,
         kind: 'env_teamit',
         exp,
       });
@@ -962,6 +1064,8 @@ export function createApiApp(): Express {
           role: 'team_it',
           financeAccess: 'manage',
           linkedStudentIds: [],
+          branchId: PRIMARY_BRANCH_ID,
+          branchName: PRIMARY_BRANCH_LABEL,
           status: 'active',
           expiresAt: null,
         },
@@ -1026,12 +1130,17 @@ export function createApiApp(): Express {
       pub.role === 'team_it'
         ? 'manage'
         : pub.role === 'admin'
-        ? 'view'
+        ? 'none'
         : pub.financeAccess;
 
     const expMs = pub.expiresAt
       ? Math.min(Date.parse(pub.expiresAt), Date.now() + TOKEN_TTL_MS)
       : Date.now() + TOKEN_TTL_MS;
+
+    const resolvedBranch =
+      pub.role === 'admin'
+        ? resolveBranchSelection(getSiteConfigFromDb(), pub.branchId, pub.branchName)
+        : sanitizeOptionalBranch(pub.branchId, pub.branchName);
 
     const token = signSessionToken({
       uid: pub.id,
@@ -1040,6 +1149,14 @@ export function createApiApp(): Express {
       role: pub.role,
       financeAccess: effectiveFinance,
       linkedStudentIds: pub.linkedStudentIds,
+      ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
+      ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
+      canEditBiodata:
+        pub.role === 'team_it'
+          ? true
+          : pub.role === 'admin'
+          ? Boolean(pub.canEditBiodata)
+          : false,
       kind: 'temp',
       exp: expMs,
     });
@@ -1053,6 +1170,14 @@ export function createApiApp(): Express {
         role: pub.role,
         financeAccess: effectiveFinance,
         linkedStudentIds: pub.linkedStudentIds,
+        ...(resolvedBranch.branchId ? { branchId: resolvedBranch.branchId } : {}),
+        ...(resolvedBranch.branchName ? { branchName: resolvedBranch.branchName } : {}),
+        canEditBiodata:
+          pub.role === 'team_it'
+            ? true
+            : pub.role === 'admin'
+            ? Boolean(pub.canEditBiodata)
+            : false,
         status: 'active',
         expiresAt: pub.expiresAt,
       },
@@ -1078,7 +1203,31 @@ export function createApiApp(): Express {
       const rows = sqlite
         .prepare('SELECT * FROM temp_accounts ORDER BY created_at DESC')
         .all() as unknown as TempAccountRow[];
-      res.json({ accounts: rows.map(toPublicTempAccount) });
+      const accounts = rows.map(toPublicTempAccount);
+      const siteCfg = getSiteConfigFromDb();
+      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
+      if (adminBranch) {
+        const studentsList = getAllFromJsonTable<Student>('students');
+        const stuMap = new Map(studentsList.map((s) => [s.id, s]));
+        const scoped = accounts.filter((acc) => {
+          for (const sid of acc.linkedStudentIds) {
+            const stu = stuMap.get(sid);
+            if (stu) {
+              return resolveStudentBranch(stu, siteCfg).branchId === adminBranch.branchId;
+            }
+          }
+          if (acc.branchId || acc.branchName) {
+            return (
+              resolveBranchSelection(siteCfg, acc.branchId, acc.branchName).branchId ===
+              adminBranch.branchId
+            );
+          }
+          return false;
+        });
+        res.json({ accounts: scoped });
+        return;
+      }
+      res.json({ accounts });
     }
   );
 
@@ -1132,7 +1281,7 @@ export function createApiApp(): Express {
         role === 'team_it'
           ? 'manage'
           : role === 'admin'
-          ? 'view'
+          ? 'none'
           : rawFinance && VALID_FINANCE.has(rawFinance)
           ? rawFinance
           : defaultFinanceForRole(role);
@@ -1155,6 +1304,16 @@ export function createApiApp(): Express {
         body.branchId,
         body.branchName
       );
+      const siteCfg = getSiteConfigFromDb();
+      if (role === 'admin') {
+        const resolved = resolveBranchSelection(siteCfg, branchId, branchName);
+        branchId = resolved.branchId;
+        branchName = resolved.branchName;
+      } else if (branchId || branchName) {
+        const resolved = resolveBranchSelection(siteCfg, branchId, branchName);
+        branchId = resolved.branchId;
+        branchName = resolved.branchName;
+      }
       if (!branchId && linkedStudentIds.length > 0) {
         const stuRow = sqlite
           .prepare('SELECT data_json FROM students WHERE id = ?')
@@ -1162,20 +1321,28 @@ export function createApiApp(): Express {
         if (stuRow?.data_json) {
           try {
             const stu = JSON.parse(stuRow.data_json) as Student;
-            branchId = stu.branchId || branchId;
-            branchName = stu.branchName || branchName;
+            const stuBranch = resolveStudentBranch(stu, siteCfg);
+            branchId = stuBranch.branchId;
+            branchName = stuBranch.branchName;
           } catch {
             // Ignore malformed student json
           }
         }
       }
 
+      const canEditBiodataFlag =
+        role === 'team_it'
+          ? 1
+          : role === 'admin' && body.canEditBiodata === true
+          ? 1
+          : 0;
+
       sqlite
         .prepare(
           `INSERT INTO temp_accounts (
             id, username, password_hash, encrypted_password, display_name, role, finance_access,
-            linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+            linked_student_ids, branch_id, branch_name, can_edit_biodata, status, expires_at, created_by, created_at, last_login_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
         )
         .run(
           id,
@@ -1188,6 +1355,7 @@ export function createApiApp(): Express {
           JSON.stringify(linkedStudentIds),
           branchId || null,
           branchName || null,
+          canEditBiodataFlag,
           'active',
           expiresAt,
           actor.uid,
@@ -1221,6 +1389,7 @@ export function createApiApp(): Express {
         .prepare('SELECT * FROM temp_accounts ORDER BY created_at DESC')
         .all() as unknown as TempAccountRow[];
 
+      const siteCfg = getSiteConfigFromDb();
       const studentsList = getAllFromJsonTable<Student>('students');
       const studentMap = new Map<string, Student>(
         studentsList.map((s) => [s.id, s])
@@ -1231,37 +1400,46 @@ export function createApiApp(): Express {
         const linkedStudents = pub.linkedStudentIds
           .map((sid) => studentMap.get(sid))
           .filter((s): s is Student => Boolean(s))
-          .map((s) => ({
-            id: s.id,
-            name: s.name,
-            nid: s.nid,
-            nis: s.nis,
-            program: s.program,
-            branchId: s.branchId,
-            branchName: s.branchName,
-          }));
+          .map((s) => {
+            const stuBranch = resolveStudentBranch(s, siteCfg);
+            return {
+              id: s.id,
+              name: s.name,
+              nid: s.nid,
+              nis: s.nis,
+              program: s.program,
+              branchId: stuBranch.branchId,
+              branchName: stuBranch.branchName,
+            };
+          });
 
         const primaryStu = linkedStudents[0];
-        const resolvedBranchId =
-          primaryStu?.branchId || pub.branchId || undefined;
-        const resolvedBranchName =
-          primaryStu?.branchName || pub.branchName || undefined;
+        const resolvedBranch = primaryStu
+          ? resolveBranchSelection(siteCfg, primaryStu.branchId, primaryStu.branchName)
+          : resolveBranchSelection(siteCfg, pub.branchId, pub.branchName);
 
         const decrypted = decryptTempPassword(row.encrypted_password);
         return {
           ...pub,
-          ...(resolvedBranchId ? { branchId: resolvedBranchId } : {}),
-          ...(resolvedBranchName ? { branchName: resolvedBranchName } : {}),
+          branchId: resolvedBranch.branchId,
+          branchName: resolvedBranch.branchName,
           password: decrypted,
           hasStoredPassword: Boolean(decrypted),
           linkedStudents,
         };
       });
 
-      const filtered =
+      const normalizedFilterId =
         branchFilterRaw && branchFilterRaw !== 'ALL'
+          ? resolveBranchSelection(siteCfg, branchFilterRaw, branchFilterRaw).branchId
+          : 'ALL';
+
+      const filtered =
+        normalizedFilterId !== 'ALL'
           ? accounts.filter(
-              (acc) => (acc.branchId || 'pusat') === branchFilterRaw
+              (acc) =>
+                resolveBranchSelection(siteCfg, acc.branchId, acc.branchName).branchId ===
+                normalizedFilterId
             )
           : accounts;
 
@@ -1514,7 +1692,7 @@ export function createApiApp(): Express {
         nextRole === 'team_it'
           ? 'manage'
           : nextRole === 'admin'
-          ? 'view'
+          ? 'none'
           : typeof body.financeAccess === 'string' &&
             VALID_FINANCE.has(body.financeAccess as FinanceAccessLevel)
           ? (body.financeAccess as FinanceAccessLevel)
@@ -1544,21 +1722,47 @@ export function createApiApp(): Express {
         nextEncryptedPassword = encryptTempPassword(rawPass);
       }
 
+      const siteCfg = getSiteConfigFromDb();
       const branchPatch = sanitizeOptionalBranch(body.branchId, body.branchName);
-      const nextBranchId =
+      let nextBranchId =
         body.branchId !== undefined
           ? branchPatch.branchId || null
           : row.branch_id;
-      const nextBranchName =
+      let nextBranchName =
         body.branchName !== undefined
           ? branchPatch.branchName || null
           : row.branch_name;
+
+      if (nextRole === 'admin' || body.branchId !== undefined || body.branchName !== undefined) {
+        if (nextRole === 'admin' || nextBranchId || nextBranchName) {
+          const resolved = resolveBranchSelection(
+            siteCfg,
+            nextBranchId,
+            nextBranchName
+          );
+          nextBranchId = resolved.branchId;
+          nextBranchName = resolved.branchName;
+        }
+      }
+
+      const nextCanEditBiodata =
+        nextRole === 'team_it'
+          ? 1
+          : nextRole === 'admin'
+          ? typeof body.canEditBiodata === 'boolean'
+            ? body.canEditBiodata
+              ? 1
+              : 0
+            : row.can_edit_biodata
+            ? 1
+            : 0
+          : 0;
 
       sqlite
         .prepare(
           `UPDATE temp_accounts
            SET display_name = ?, role = ?, finance_access = ?, linked_student_ids = ?,
-               branch_id = ?, branch_name = ?, status = ?, expires_at = ?,
+               branch_id = ?, branch_name = ?, can_edit_biodata = ?, status = ?, expires_at = ?,
                password_hash = ?, encrypted_password = ?
            WHERE id = ?`
         )
@@ -1569,6 +1773,7 @@ export function createApiApp(): Express {
           nextLinked,
           nextBranchId,
           nextBranchName,
+          nextCanEditBiodata,
           nextStatus,
           nextExpiresAt,
           nextPasswordHash,
@@ -1743,12 +1948,18 @@ export function createApiApp(): Express {
         actor.role === 'admin' ||
         actor.role === 'pengajar';
       const canReadPayments =
-        actor.role === 'team_it' ||
-        actor.role === 'admin' ||
-        actor.role === 'bendahara' ||
-        actor.financeAccess === 'view' ||
-        actor.financeAccess === 'manage';
+        actor.role !== 'admin' &&
+        (actor.role === 'team_it' ||
+          actor.role === 'bendahara' ||
+          actor.financeAccess === 'view' ||
+          actor.financeAccess === 'manage');
 
+      const kvRow = sqlite
+        .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
+        .get() as { value_json: string } | undefined;
+      const siteConfig = kvRow ? (JSON.parse(kvRow.value_json) as SiteConfigData) : null;
+
+      const adminBranch = resolveActorAdminBranch(actor, siteConfig);
       const stuRows = sqlite
         .prepare('SELECT id, data_json, pii_json FROM students')
         .all() as { id: string; data_json: string; pii_json: string }[];
@@ -1757,15 +1968,40 @@ export function createApiApp(): Express {
       const isScopedToLinked =
         actor.role === 'murid' || actor.role === 'orang_tua';
 
+      const allRegistrations = getAllFromJsonTable<StudentRegistration>('registrations');
+      const scopedRegistrations = adminBranch
+        ? allRegistrations.filter(
+            (r) =>
+              resolveRegistrationBranch(r, siteConfig).branchId ===
+              adminBranch.branchId
+          )
+        : allRegistrations;
+      const branchRegisteredStudentIds = new Set(
+        scopedRegistrations
+          .map((r) => r.linkedStudentId)
+          .filter((sid): sid is string => Boolean(sid))
+      );
+
       const students: Student[] = [];
       const piiMap: Record<string, StudentSensitivePii> = {};
       for (const r of stuRows) {
         const s = JSON.parse(r.data_json) as Student;
-        if (!isScopedToLinked || allowedStudentSet.has(s.id)) {
+        if (adminBranch) {
+          const stuBranch = resolveStudentBranch(s, siteConfig);
+          const inBranch =
+            stuBranch.branchId === adminBranch.branchId ||
+            branchRegisteredStudentIds.has(s.id);
+          if (inBranch) {
+            students.push(s);
+            piiMap[s.id] = JSON.parse(r.pii_json) as StudentSensitivePii;
+          }
+        } else if (!isScopedToLinked || allowedStudentSet.has(s.id)) {
           students.push(s);
           piiMap[s.id] = JSON.parse(r.pii_json) as StudentSensitivePii;
         }
       }
+
+      const branchStudentIdSet = new Set(students.map((s) => s.id));
 
       const allAssessments = getAllFromJsonTable<Assessment>('assessments');
       const assessments =
@@ -1775,6 +2011,8 @@ export function createApiApp(): Express {
           ? allAssessments.filter(
               (a) => a.published && allowedStudentSet.has(a.studentId)
             )
+          : adminBranch
+          ? allAssessments.filter((a) => branchStudentIdSet.has(a.studentId))
           : allAssessments;
 
       const allPayments = getAllFromJsonTable<StudentPayment>('payments');
@@ -1782,11 +2020,14 @@ export function createApiApp(): Express {
         ? []
         : isScopedToLinked
         ? allPayments.filter((p) => allowedStudentSet.has(p.studentId))
+        : adminBranch
+        ? allPayments
+            .filter((p) => branchStudentIdSet.has(p.studentId))
+            .sort((a, b) => b.invoiceNo.localeCompare(a.invoiceNo))
         : allPayments.sort((a, b) => b.invoiceNo.localeCompare(a.invoiceNo));
 
-      const allRegistrations = getAllFromJsonTable<StudentRegistration>('registrations');
       const registrations = isOperational
-        ? allRegistrations.sort((a, b) => b.id.localeCompare(a.id))
+        ? scopedRegistrations.sort((a, b) => b.id.localeCompare(a.id))
         : isScopedToLinked
         ? allRegistrations
             .filter(
@@ -1804,7 +2045,10 @@ export function createApiApp(): Express {
 
       const allAtt = getAllFromJsonTable<AttendanceRecord>('attendance_records');
       const attendanceRecords = isOperational
-        ? allAtt.sort((a, b) => b.checkedInAtIso.localeCompare(a.checkedInAtIso))
+        ? (adminBranch
+            ? allAtt.filter((r) => branchStudentIdSet.has(r.studentId))
+            : allAtt
+          ).sort((a, b) => b.checkedInAtIso.localeCompare(a.checkedInAtIso))
         : actor.role === 'murid'
         ? allAtt
             .filter(
@@ -1813,11 +2057,6 @@ export function createApiApp(): Express {
             )
             .sort((a, b) => b.checkedInAtIso.localeCompare(a.checkedInAtIso))
         : [];
-
-      const kvRow = sqlite
-        .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
-        .get() as { value_json: string } | undefined;
-      const siteConfig = kvRow ? (JSON.parse(kvRow.value_json) as SiteConfigData) : null;
 
       const syncKvRow = isOperational
         ? (sqlite
@@ -1845,8 +2084,10 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat menyimpan nilai.' });
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error: 'Hanya Team IT yang dapat menyimpan atau mengedit nilai rapot.',
+        });
         return;
       }
       const id = String(req.params.id || '').slice(0, 128);
@@ -1884,8 +2125,10 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'pengajar') {
-        res.status(403).json({ error: 'Hanya Team IT atau Pengajar yang dapat mengimpor nilai.' });
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error: 'Hanya Team IT yang dapat mengimpor atau memperbarui nilai rapot secara massal.',
+        });
         return;
       }
       const items = (req.body as { items?: Assessment[] }).items || [];
@@ -1948,6 +2191,65 @@ export function createApiApp(): Express {
     }
   );
 
+  app.delete(
+    '/api/workspace/assessments/:id',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error: 'Hanya Team IT yang dapat menghapus data rapot peserta.',
+        });
+        return;
+      }
+      const id = String(req.params.id || '').slice(0, 128);
+      const existing = sqlite
+        .prepare('SELECT id FROM assessments WHERE id = ?')
+        .get(id) as { id: string } | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Data rapot tidak ditemukan.' });
+        return;
+      }
+      sqlite.prepare('DELETE FROM assessments WHERE id = ?').run(id);
+      res.json({ ok: true });
+    }
+  );
+
+  app.patch(
+    '/api/workspace/students/:id/self-edit',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error:
+            'Hanya Team IT yang dapat mengatur izin ubah biodata peserta.',
+        });
+        return;
+      }
+      const id = String(req.params.id || '').slice(0, 128);
+      const row = sqlite
+        .prepare('SELECT data_json FROM students WHERE id = ?')
+        .get(id) as { data_json: string } | undefined;
+      if (!row) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+      const existingStu = JSON.parse(row.data_json) as Student;
+      const enabled = Boolean(
+        (req.body as { canSelfEditBiodata?: boolean }).canSelfEditBiodata
+      );
+      const nextStu: Student = {
+        ...existingStu,
+        canSelfEditBiodata: enabled,
+      };
+      sqlite
+        .prepare('UPDATE students SET data_json = ? WHERE id = ?')
+        .run(JSON.stringify(nextStu), id);
+      res.json({ student: nextStu });
+    }
+  );
+
   app.put(
     '/api/workspace/students/:id/nid',
     requireAuth,
@@ -1956,6 +2258,13 @@ export function createApiApp(): Express {
       if (actor.role !== 'team_it' && actor.role !== 'admin') {
         res.status(403).json({
           error: 'Hanya Team IT atau Admin yang dapat mengubah NID siswa.',
+        });
+        return;
+      }
+      if (actor.role === 'admin' && !actor.canEditBiodata) {
+        res.status(403).json({
+          error:
+            'Izin edit biodata & NID belum diaktifkan oleh Team IT untuk Admin Cabang ini.',
         });
         return;
       }
@@ -1971,6 +2280,17 @@ export function createApiApp(): Express {
         return;
       }
       const stu = JSON.parse(row.data_json) as Student;
+      const siteCfg = getSiteConfigFromDb();
+      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
+      if (
+        adminBranch &&
+        resolveStudentBranch(stu, siteCfg).branchId !== adminBranch.branchId
+      ) {
+        res.status(403).json({
+          error: `Akses ditolak: siswa ini terdaftar di cabang lain (bukan ${adminBranch.branchName}).`,
+        });
+        return;
+      }
       const next: Student = { ...stu, nid: cleanNid };
       sqlite
         .prepare('UPDATE students SET data_json = ? WHERE id = ?')
@@ -1984,13 +2304,32 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it' && actor.role !== 'admin') {
+      const isLearnerActor =
+        actor.role === 'murid' || actor.role === 'orang_tua';
+      if (
+        actor.role !== 'team_it' &&
+        actor.role !== 'admin' &&
+        !isLearnerActor
+      ) {
         res.status(403).json({
-          error: 'Hanya Team IT atau Admin yang dapat mengubah biodata siswa.',
+          error: 'Anda tidak memiliki izin untuk mengubah biodata siswa.',
+        });
+        return;
+      }
+      if (actor.role === 'admin' && !actor.canEditBiodata) {
+        res.status(403).json({
+          error:
+            'Izin edit biodata belum diaktifkan oleh Team IT untuk akun Admin Cabang ini.',
         });
         return;
       }
       const id = String(req.params.id || '').slice(0, 128);
+      if (isLearnerActor && !actor.linkedStudentIds.includes(id)) {
+        res.status(403).json({
+          error: 'Akses ditolak: akun ini tidak tertaut ke peserta tersebut.',
+        });
+        return;
+      }
       const row = sqlite
         .prepare('SELECT data_json, pii_json FROM students WHERE id = ?')
         .get(id) as { data_json: string; pii_json: string } | undefined;
@@ -1999,6 +2338,24 @@ export function createApiApp(): Express {
         return;
       }
       const existingStu = JSON.parse(row.data_json) as Student;
+      if (isLearnerActor && !existingStu.canSelfEditBiodata) {
+        res.status(403).json({
+          error:
+            'Izin ubah biodata belum diaktifkan oleh Team IT untuk peserta ini.',
+        });
+        return;
+      }
+      const siteCfg = getSiteConfigFromDb();
+      const adminBranch = resolveActorAdminBranch(actor, siteCfg);
+      if (
+        adminBranch &&
+        resolveStudentBranch(existingStu, siteCfg).branchId !== adminBranch.branchId
+      ) {
+        res.status(403).json({
+          error: `Akses ditolak: Anda hanya dapat mengelola peserta cabang ${adminBranch.branchName}.`,
+        });
+        return;
+      }
       const existingPii = JSON.parse(row.pii_json) as StudentSensitivePii;
       const body = req.body as Partial<{
         name: string;
@@ -2017,33 +2374,39 @@ export function createApiApp(): Express {
         res.status(400).json({ error: 'Nama siswa tidak boleh kosong.' });
         return;
       }
-      const rawNid = String(body.nid ?? existingStu.nid ?? existingStu.nis ?? '')
-        .trim()
-        .replace(/[^a-zA-Z0-9-]/g, '')
-        .slice(0, 40);
+      const rawNid = isLearnerActor
+        ? String(existingStu.nid ?? existingStu.nis ?? '').trim().slice(0, 40)
+        : String(body.nid ?? existingStu.nid ?? existingStu.nis ?? '')
+            .trim()
+            .replace(/[^a-zA-Z0-9-]/g, '')
+            .slice(0, 40);
       if (!rawNid) {
         res.status(400).json({ error: 'NID tidak valid.' });
         return;
       }
 
-      const allStuRows = sqlite
-        .prepare('SELECT id, data_json FROM students')
-        .all() as Array<{ id: string; data_json: string }>;
-      for (const r of allStuRows) {
-        if (r.id === id) continue;
-        const other = JSON.parse(r.data_json) as Student;
-        const otherNid = (other.nid || other.nis || '').toLowerCase();
-        if (otherNid && otherNid === rawNid.toLowerCase()) {
-          res.status(409).json({
-            error: `NID ${rawNid} sudah digunakan oleh ${other.name}.`,
-          });
-          return;
+      if (!isLearnerActor) {
+        const allStuRows = sqlite
+          .prepare('SELECT id, data_json FROM students')
+          .all() as Array<{ id: string; data_json: string }>;
+        for (const r of allStuRows) {
+          if (r.id === id) continue;
+          const other = JSON.parse(r.data_json) as Student;
+          const otherNid = (other.nid || other.nis || '').toLowerCase();
+          if (otherNid && otherNid === rawNid.toLowerCase()) {
+            res.status(409).json({
+              error: `NID ${rawNid} sudah digunakan oleh ${other.name}.`,
+            });
+            return;
+          }
         }
       }
 
-      const nextNis = String(body.nis ?? existingStu.nis ?? rawNid)
-        .trim()
-        .slice(0, 40) || rawNid;
+      const nextNis = isLearnerActor
+        ? existingStu.nis || rawNid
+        : String(body.nis ?? existingStu.nis ?? rawNid)
+            .trim()
+            .slice(0, 40) || rawNid;
       const nextGender: GenderType =
         body.gender === 'PUTRI' || body.gender === 'PUTRA'
           ? body.gender
@@ -2061,17 +2424,24 @@ export function createApiApp(): Express {
         body.program && validPrograms.has(body.program)
           ? body.program
           : existingStu.program;
-      const nextBatch =
-        String(body.batch ?? existingStu.batch).trim().slice(0, 40) ||
-        'Gelombang I 2026';
-      const nextBranchId =
-        String(body.branchId ?? existingStu.branchId ?? 'pusat')
-          .trim()
-          .slice(0, 80) || 'pusat';
-      const nextBranchName =
-        String(body.branchName ?? existingStu.branchName ?? 'Sekretariat Pusat')
-          .trim()
-          .slice(0, 120) || 'Sekretariat Pusat';
+      const nextBatch = isLearnerActor
+        ? existingStu.batch
+        : String(body.batch ?? existingStu.batch).trim().slice(0, 40) ||
+          'Gelombang I 2026';
+      const nextBranchId = isLearnerActor
+        ? existingStu.branchId || 'pusat'
+        : adminBranch
+        ? adminBranch.branchId
+        : String(body.branchId ?? existingStu.branchId ?? 'pusat')
+            .trim()
+            .slice(0, 80) || 'pusat';
+      const nextBranchName = isLearnerActor
+        ? existingStu.branchName || 'Sekretariat Pusat'
+        : adminBranch
+        ? adminBranch.branchName
+        : String(body.branchName ?? existingStu.branchName ?? 'Sekretariat Pusat')
+            .trim()
+            .slice(0, 120) || 'Sekretariat Pusat';
 
       const nextStudent: Student = {
         ...existingStu,
@@ -2429,11 +2799,30 @@ export function createApiApp(): Express {
         return;
       }
       const current = JSON.parse(row.data_json) as StudentRegistration;
+      const siteCfgReg = getSiteConfigFromDb();
+      const adminBranchReg = resolveActorAdminBranch(actor, siteCfgReg);
+      if (
+        adminBranchReg &&
+        resolveRegistrationBranch(current, siteCfgReg).branchId !==
+          adminBranchReg.branchId
+      ) {
+        res.status(403).json({
+          error: `Akses ditolak: pendaftar ini berada di cabang lain (bukan ${adminBranchReg.branchName}).`,
+        });
+        return;
+      }
       const updates = req.body as Partial<StudentRegistration>;
       const isStatusOnlyPatch = Object.keys(updates).every(
         (key) =>
           key === 'status' || key === 'adminNotes' || key === 'linkedStudentId'
       );
+      if (actor.role === 'admin' && !actor.canEditBiodata) {
+        res.status(403).json({
+          error:
+            'Izin edit biodata & pendaftaran belum diaktifkan oleh Team IT untuk Admin Cabang ini.',
+        });
+        return;
+      }
       if (
         !isStatusOnlyPatch &&
         actor.role !== 'team_it' &&
@@ -2441,7 +2830,7 @@ export function createApiApp(): Express {
       ) {
         res.status(403).json({
           error:
-            'Hanya Team IT atau Admin yang dapat mengubah profil, biodata, atau NID siswa.',
+            'Hanya Team IT atau Admin berizin yang dapat mengubah profil, biodata, atau NID siswa.',
         });
         return;
       }
@@ -2608,12 +2997,19 @@ export function createApiApp(): Express {
           ? { linkedStudentId: String(updates.linkedStudentId).slice(0, 128) }
           : {}),
         ...(updates.nid ? { nid: updates.nid } : {}),
-        ...(updates.branchId
-          ? { branchId: String(updates.branchId).trim().slice(0, 80) }
-          : {}),
-        ...(updates.branchName
-          ? { branchName: String(updates.branchName).trim().slice(0, 120) }
-          : {}),
+        ...(adminBranchReg
+          ? {
+              branchId: adminBranchReg.branchId,
+              branchName: adminBranchReg.branchName,
+            }
+          : {
+              ...(updates.branchId
+                ? { branchId: String(updates.branchId).trim().slice(0, 80) }
+                : {}),
+              ...(updates.branchName
+                ? { branchName: String(updates.branchName).trim().slice(0, 120) }
+                : {}),
+            }),
       };
 
       sqlite
@@ -3048,6 +3444,27 @@ export function createApiApp(): Express {
         return;
       }
       const record = req.body as AttendanceRecord & { status: AttendanceStatus };
+      const siteCfgAtt = getSiteConfigFromDb();
+      const adminBranchAtt = resolveActorAdminBranch(actor, siteCfgAtt);
+      if (adminBranchAtt && record.studentId) {
+        const stuRowAtt = sqlite
+          .prepare('SELECT data_json FROM students WHERE id = ?')
+          .get(record.studentId) as { data_json: string } | undefined;
+        if (!stuRowAtt) {
+          res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+          return;
+        }
+        const stuAtt = JSON.parse(stuRowAtt.data_json) as Student;
+        if (
+          resolveStudentBranch(stuAtt, siteCfgAtt).branchId !==
+          adminBranchAtt.branchId
+        ) {
+          res.status(403).json({
+            error: `Akses ditolak: hanya dapat mencatat absensi peserta cabang ${adminBranchAtt.branchName}.`,
+          });
+          return;
+        }
+      }
       sqlite
         .prepare('INSERT OR REPLACE INTO attendance_records (id, data_json) VALUES (?, ?)')
         .run(record.id, JSON.stringify(record));

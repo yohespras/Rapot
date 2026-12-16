@@ -14,7 +14,7 @@ export function getDefaultFinanceAccessForRole(
   role: UserRole
 ): FinanceAccessLevel {
   if (role === 'team_it' || role === 'bendahara') return 'manage';
-  if (role === 'admin' || role === 'murid' || role === 'orang_tua') {
+  if (role === 'murid' || role === 'orang_tua') {
     return 'view';
   }
   return 'none';
@@ -28,8 +28,7 @@ export function resolveEffectiveFinanceAccess(params: {
   const { roleView, actualUser, isSimulatingRole = false } = params;
 
   if (roleView === 'team_it') return 'manage';
-  // Admin is strictly view-only across the web (except toggling Attendance)
-  if (roleView === 'admin') return 'view';
+  if (roleView === 'admin') return 'none';
 
   // When an active user views their own assigned role (not Team IT role-preview), honor their server/Firestore financeAccess
   if (actualUser && actualUser.role === roleView && !isSimulatingRole) {

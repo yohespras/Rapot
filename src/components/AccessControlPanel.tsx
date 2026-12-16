@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   KeyRound,
   ShieldCheck,
@@ -21,6 +21,9 @@ import {
   FileSpreadsheet,
   FileText,
   Building2,
+  Eye,
+  EyeOff,
+  Table2,
 } from 'lucide-react';
 import {
   FinanceAccessLevel,
@@ -78,6 +81,7 @@ interface AccessControlPanelProps {
     linkedStudentIds: string[];
     branchId?: string;
     branchName?: string;
+    canEditBiodata?: boolean;
     durationHours: number | null;
   }) => Promise<TemporaryAccount>;
   onCreateTempStudentPair: (payload: {
@@ -104,6 +108,7 @@ interface AccessControlPanelProps {
       linkedStudentIds?: string[];
       branchId?: string;
       branchName?: string;
+      canEditBiodata?: boolean;
       status?: 'active' | 'disabled';
       durationHours?: number | null;
       password?: string;
@@ -235,15 +240,25 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   );
   const [tempFinanceAccess, setTempFinanceAccess] =
     useState<FinanceAccessLevel>('view');
-  const [tempDurationHours, setTempDurationHours] = useState<number>(24 * 7);
+  const [tempCanEditBiodata, setTempCanEditBiodata] = useState(false);
+  const [tempDurationHours, setTempDurationHours] = useState<number>(0);
   const [tempManualWhatsapp, setTempManualWhatsapp] = useState('');
   const [creatingTemp, setCreatingTemp] = useState(false);
   const [issuedBanner, setIssuedBanner] =
     useState<IssuedCredentialBanner | null>(null);
 
-  // --- 2. Temporary Accounts List Filter & Edit State ---
+  // --- 2. Temporary Accounts List Filter, Credential Table & Edit State ---
   const [tempSearch, setTempSearch] = useState('');
   const [tempBranchFilter, setTempBranchFilter] = useState<string>('ALL');
+  const [credRoleFilter, setCredRoleFilter] = useState<
+    'ALL' | 'murid' | 'orang_tua' | 'staff'
+  >('ALL');
+  const [credentialRows, setCredentialRows] = useState<
+    TemporaryAccountCredentialExport[]
+  >([]);
+  const [loadingCredTable, setLoadingCredTable] = useState(false);
+  const [showCredPasswords, setShowCredPasswords] = useState(true);
+  const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null);
   const [exportingCreds, setExportingCreds] = useState<string | null>(null);
   const [busyTempId, setBusyTempId] = useState<string | null>(null);
   const [resetPassTarget, setResetPassTarget] = useState<TemporaryAccount | null>(
@@ -284,6 +299,15 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     return buildBranchFilterOptions(siteConfig, discovered);
   }, [siteConfig, students, tempAccounts]);
 
+  const tempBranchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    tempAccounts.forEach((acc) => {
+      const resolved = resolveTempAccountBranch(acc, studentByIdMap, siteConfig);
+      counts.set(resolved.branchId, (counts.get(resolved.branchId) || 0) + 1);
+    });
+    return counts;
+  }, [tempAccounts, studentByIdMap, siteConfig]);
+
   const studentContactMap = useMemo(() => {
     const map = new Map<string, { studentPhone: string; parentPhone: string }>();
     const regByStudentId = new Map<string, StudentRegistration>();
@@ -301,6 +325,31 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     }
     return map;
   }, [students, piiMap, registrations]);
+
+  const loadCredentialTable = useCallback(async () => {
+    if (readOnly) {
+      setCredentialRows([]);
+      return;
+    }
+    setLoadingCredTable(true);
+    try {
+      const rows = await onFetchTempAccountCredentials();
+      setCredentialRows(rows);
+    } catch {
+      // Fallback gracefully to tempAccounts metadata
+    } finally {
+      setLoadingCredTable(false);
+    }
+  }, [onFetchTempAccountCredentials, readOnly]);
+
+  useEffect(() => {
+    void loadCredentialTable();
+  }, [loadCredentialTable, tempAccounts]);
+
+  const credentialByIdMap = useMemo(
+    () => new Map(credentialRows.map((c) => [c.id, c])),
+    [credentialRows]
+  );
 
   const filteredTempAccounts = useMemo(() => {
     const q = tempSearch.trim().toLowerCase();
@@ -329,6 +378,47 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     });
   }, [tempAccounts, tempSearch, tempBranchFilter, studentNameMap, studentByIdMap, siteConfig]);
 
+  const credentialTableEntries = useMemo(() => {
+    return filteredTempAccounts
+      .filter((acc) => {
+        if (credRoleFilter === 'murid') return acc.role === 'murid';
+        if (credRoleFilter === 'orang_tua') return acc.role === 'orang_tua';
+        if (credRoleFilter === 'staff') {
+          return acc.role !== 'murid' && acc.role !== 'orang_tua';
+        }
+        return true;
+      })
+      .map((acc) => {
+        const exp = credentialByIdMap.get(acc.id);
+        const branch = resolveTempAccountBranch(acc, studentByIdMap, siteConfig);
+        const linkedStuId = acc.linkedStudentIds[0] || '';
+        const linkedStu = linkedStuId ? studentByIdMap.get(linkedStuId) : undefined;
+        const contact = linkedStuId ? studentContactMap.get(linkedStuId) : undefined;
+        const whatsappPhone =
+          acc.role === 'orang_tua'
+            ? contact?.parentPhone || contact?.studentPhone || ''
+            : acc.role === 'murid'
+            ? contact?.studentPhone || contact?.parentPhone || ''
+            : '';
+        return {
+          account: acc,
+          branchName: branch.branchName,
+          linkedStudentName: linkedStu?.name || '',
+          linkedStudentNid: linkedStu ? getStudentNid(linkedStu) : '',
+          password: exp?.hasStoredPassword && exp.password ? exp.password : '',
+          hasStoredPassword: Boolean(exp?.hasStoredPassword && exp.password),
+          whatsappPhone,
+        };
+      });
+  }, [
+    filteredTempAccounts,
+    credRoleFilter,
+    credentialByIdMap,
+    studentByIdMap,
+    siteConfig,
+    studentContactMap,
+  ]);
+
   const handleSelectTempStudent = (studentId: string) => {
     setTempStudentId(studentId);
     const idx = students.findIndex((s) => s.id === studentId);
@@ -349,9 +439,12 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
   const handleTempRoleChange = (nextRole: TempTargetRole) => {
     setTempRole(nextRole);
+    if (nextRole !== 'admin') {
+      setTempCanEditBiodata(false);
+    }
     if (nextRole === 'team_it' || nextRole === 'bendahara') {
       setTempFinanceAccess('manage');
-    } else if (nextRole === 'pengajar') {
+    } else if (nextRole === 'pengajar' || nextRole === 'admin') {
       setTempFinanceAccess('none');
     } else {
       setTempFinanceAccess('view');
@@ -462,11 +555,12 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             tempRole === 'team_it'
               ? 'manage'
               : tempRole === 'admin'
-              ? 'view'
+              ? 'none'
               : tempFinanceAccess,
           linkedStudentIds: linked,
           branchId: resolvedBranch.branchId,
           branchName: resolvedBranch.branchName,
+          ...(tempRole === 'admin' ? { canEditBiodata: tempCanEditBiodata } : {}),
           durationHours: duration,
         });
 
@@ -744,10 +838,16 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     }
   };
 
-  const copyText = async (text: string) => {
+  const copyText = async (text: string, rowKey?: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedText(text);
+      if (rowKey) {
+        setCopiedRowKey(rowKey);
+        setTimeout(() => {
+          setCopiedRowKey((prev) => (prev === rowKey ? null : prev));
+        }, 1600);
+      }
       setTimeout(() => setCopiedText(null), 1600);
     } catch {
       // Clipboard fallback ignored
@@ -863,9 +963,9 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           Akun Login, Hak Akses Peran &amp; Biaya
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-          Terbitkan username &amp; password dengan masa berlaku terkontrol
+          Terbitkan username &amp; password dengan masa berlaku tanpa batas
           untuk Team IT, Admin (Lihat + Absen), Bendahara, Pengajar, Murid, dan
-          Orang Tua, serta kelola kode aktivasi akun Google.
+          Orang Tua, serta salin kredensial dari tabel siap salin.
         </p>
       </div>
 
@@ -1088,16 +1188,12 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                 Masa Berlaku
               </label>
               <select
-                value={tempDurationHours}
+                value={0}
                 disabled={readOnly}
-                onChange={(e) => setTempDurationHours(Number(e.target.value))}
+                onChange={() => setTempDurationHours(0)}
                 className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
               >
-                <option value={24}>24 Jam</option>
-                <option value={72}>3 Hari</option>
-                <option value={24 * 7}>7 Hari</option>
-                <option value={24 * 30}>30 Hari</option>
-                <option value={0}>Tanpa Batas</option>
+                <option value={0}>Tanpa Batas (Semua Akun)</option>
               </select>
             </div>
           </div>
@@ -1322,6 +1418,23 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                       className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
                     />
                   </div>
+                  {tempRole === 'admin' && (
+                    <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tempCanEditBiodata}
+                        disabled={readOnly}
+                        onChange={(e) => setTempCanEditBiodata(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
+                      />
+                      <span className="text-xs text-slate-700 dark:text-slate-200 leading-snug">
+                        <strong className="block font-semibold text-[#0F4C81] dark:text-sky-300">
+                          Izinkan Edit Biodata Cabang
+                        </strong>
+                        Bila dicentang, Admin Cabang ini dapat mengedit biodata dan NID peserta di cabangnya.
+                      </span>
+                    </label>
+                  )}
                 </div>
               )}
             </div>
@@ -1382,7 +1495,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   <span>Daftar Akun Username &amp; Password</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Reset password, perpanjang masa berlaku, nonaktifkan, atau unduh daftar akun keseluruhan maupun per cabang.
+                  Semua akun aktif tanpa batas waktu. Reset password, ubah status, atau unduh daftar akun per cabang.
                 </p>
               </div>
 
@@ -1414,73 +1527,96 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             </div>
 
             {!readOnly && tempAccounts.length > 0 && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Download className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Unduh Username &amp; Password (AES-256-GCM)
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      Cakupan aktif:{' '}
-                      <strong>
-                        {tempBranchFilter === 'ALL'
-                          ? 'Penuh Keseluruhan (Semua Cabang + Sheet Per Cabang)'
-                          : resolveBranchSelection(siteConfig, tempBranchFilter)
-                              .branchName}
-                      </strong>{' '}
-                      ({filteredTempAccounts.length} akun)
-                    </p>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Download className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Unduh Username &amp; Password (AES-256-GCM)
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Cakupan aktif:{' '}
+                        <strong>
+                          {tempBranchFilter === 'ALL'
+                            ? 'Penuh Keseluruhan (Semua Cabang + Sheet Per Cabang)'
+                            : resolveBranchSelection(siteConfig, tempBranchFilter)
+                                .branchName}
+                        </strong>{' '}
+                        ({filteredTempAccounts.length} akun)
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={exportingCreds !== null || filteredTempAccounts.length === 0}
+                      onClick={() =>
+                        void handleExportCredentials('excel', tempBranchFilter)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>
+                        {exportingCreds === `excel:${tempBranchFilter}`
+                          ? 'Menyiapkan...'
+                          : tempBranchFilter === 'ALL'
+                          ? 'Excel Semua Cabang (Multi-Sheet)'
+                          : 'Excel Cabang Ini'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingCreds !== null || filteredTempAccounts.length === 0}
+                      onClick={() =>
+                        void handleExportCredentials('pdf', tempBranchFilter)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>
+                        {exportingCreds === `pdf:${tempBranchFilter}`
+                          ? 'Menyiapkan...'
+                          : tempBranchFilter === 'ALL'
+                          ? 'PDF Semua Cabang'
+                          : 'PDF Cabang Ini'}
+                      </span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={exportingCreds !== null || filteredTempAccounts.length === 0}
-                    onClick={() =>
-                      void handleExportCredentials('excel', tempBranchFilter)
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>
-                      {exportingCreds === `excel:${tempBranchFilter}`
-                        ? 'Menyiapkan...'
-                        : tempBranchFilter === 'ALL'
-                        ? 'Excel Semua Cabang'
-                        : 'Excel Cabang Ini'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={exportingCreds !== null || filteredTempAccounts.length === 0}
-                    onClick={() =>
-                      void handleExportCredentials('pdf', tempBranchFilter)
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-50 transition-colors"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>
-                      {exportingCreds === `pdf:${tempBranchFilter}`
-                        ? 'Menyiapkan...'
-                        : tempBranchFilter === 'ALL'
-                        ? 'PDF Semua Cabang'
-                        : 'PDF Cabang Ini'}
-                    </span>
-                  </button>
-                  {tempBranchFilter !== 'ALL' && (
-                    <button
-                      type="button"
-                      disabled={exportingCreds !== null}
-                      onClick={() => void handleExportCredentials('excel', 'ALL')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-                      title="Unduh semua cabang lengkap (Excel)"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Unduh Penuh</span>
-                    </button>
-                  )}
+                {/* Dedicated 1-click Excel export per branch */}
+                <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-700/80 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Unduh Cepat Excel (.xlsx) Username &amp; Password Percabangan</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {branchOptions.map((branch) => {
+                      const count = tempBranchCounts.get(branch.id) || 0;
+                      const isBusyJob = exportingCreds === `excel:${branch.id}`;
+                      return (
+                        <button
+                          key={branch.id}
+                          type="button"
+                          disabled={exportingCreds !== null || count === 0}
+                          onClick={() =>
+                            void handleExportCredentials('excel', branch.id)
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-300 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/50 disabled:opacity-45 transition-colors whitespace-nowrap"
+                          title={`Unduh Excel akun ${branch.name}`}
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>
+                            {isBusyJob
+                              ? 'Menyiapkan...'
+                              : `${branch.name} (${count})`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
@@ -1544,6 +1680,11 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               const linkedStuName = acc.linkedStudentIds[0]
                 ? studentNameMap.get(acc.linkedStudentIds[0])
                 : null;
+              const resolvedBranch = resolveTempAccountBranch(
+                acc,
+                studentByIdMap,
+                siteConfig
+              );
 
               return (
                 <div
@@ -1614,15 +1755,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         <span className="text-slate-400">·</span>
                         <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400">
                           <Building2 className="w-3 h-3" />
-                          <span>
-                            {
-                              resolveTempAccountBranch(
-                                acc,
-                                studentByIdMap,
-                                siteConfig
-                              ).branchName
-                            }
-                          </span>
+                          <span>{resolvedBranch.branchName}</span>
                         </span>
                         {linkedStuName && (
                           <>
@@ -1655,34 +1788,120 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   </div>
 
                   <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>Biaya:</span>
-                      <select
-                        value={acc.financeAccess}
-                        disabled={
-                          readOnly ||
-                          isBusy ||
-                          acc.role === 'team_it' ||
-                          acc.role === 'admin'
-                        }
-                        onChange={(e) =>
-                          void onUpdateTempAccount(acc.id, {
-                            financeAccess: e.target.value as FinanceAccessLevel,
-                          }).then(() =>
-                            onStatusToast(
-                              `Akses biaya @${acc.username} diperbarui.`,
-                              'success'
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="flex items-center gap-1.5">
+                        <span>Biaya:</span>
+                        <select
+                          value={acc.financeAccess}
+                          disabled={
+                            readOnly ||
+                            isBusy ||
+                            acc.role === 'team_it' ||
+                            acc.role === 'admin'
+                          }
+                          onChange={(e) =>
+                            void onUpdateTempAccount(acc.id, {
+                              financeAccess: e.target.value as FinanceAccessLevel,
+                            }).then(() =>
+                              onStatusToast(
+                                `Akses biaya @${acc.username} diperbarui.`,
+                                'success'
+                              )
                             )
-                          )
-                        }
-                        className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 disabled:opacity-60"
-                      >
-                        <option value="none">Tidak Ada</option>
-                        <option value="view">Lihat Saja</option>
-                        {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
-                          <option value="manage">Kelola</option>
-                        )}
-                      </select>
+                          }
+                          className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 disabled:opacity-60"
+                        >
+                          <option value="none">Tidak Ada</option>
+                          <option value="view">Lihat Saja</option>
+                          {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
+                            <option value="manage">Kelola</option>
+                          )}
+                        </select>
+                      </div>
+
+                      {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
+                        <div className="flex items-center gap-1.5">
+                          <span>Cabang:</span>
+                          <select
+                            value={resolvedBranch.branchId}
+                            disabled={readOnly || isBusy}
+                            onChange={(e) => {
+                              const picked = resolveBranchSelection(
+                                siteConfig,
+                                e.target.value
+                              );
+                              setBusyTempId(acc.id);
+                              void onUpdateTempAccount(acc.id, {
+                                branchId: picked.branchId,
+                                branchName: picked.branchName,
+                              })
+                                .then(() =>
+                                  onStatusToast(
+                                    `Cabang akun @${acc.username} dipindahkan ke ${picked.branchName}.`,
+                                    'success'
+                                  )
+                                )
+                                .catch((err) =>
+                                  onStatusToast(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Gagal mengubah cabang akun.',
+                                    'error'
+                                  )
+                                )
+                                .finally(() => setBusyTempId(null));
+                            }}
+                            aria-label={`Cabang untuk ${acc.username}`}
+                            className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 disabled:opacity-60"
+                          >
+                            {branchOptions.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {acc.role === 'admin' && (
+                        <div className="flex items-center gap-1.5">
+                          <span>Edit Biodata:</span>
+                          <button
+                            type="button"
+                            disabled={readOnly || isBusy}
+                            onClick={() => {
+                              const next = !acc.canEditBiodata;
+                              setBusyTempId(acc.id);
+                              void onUpdateTempAccount(acc.id, {
+                                canEditBiodata: next,
+                              })
+                                .then(() =>
+                                  onStatusToast(
+                                    next
+                                      ? `Izin edit biodata @${acc.username} diaktifkan.`
+                                      : `Izin edit biodata @${acc.username} dicabut.`,
+                                    'success'
+                                  )
+                                )
+                                .catch((err) =>
+                                  onStatusToast(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Gagal mengubah izin edit biodata.',
+                                    'error'
+                                  )
+                                )
+                                .finally(() => setBusyTempId(null));
+                            }}
+                            className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors disabled:opacity-60 ${
+                              acc.canEditBiodata
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {acc.canEditBiodata ? 'Diizinkan' : 'Lihat Saja'}
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {!readOnly && (
@@ -1691,30 +1910,32 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => openResetPasswordModal(acc)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                         >
                           <KeyRound className="w-3 h-3 text-[#0F4C81] dark:text-sky-400" />
                           <span>Reset Password</span>
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleExtendTempAccount(acc, 24 * 7)
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          title="Perpanjang masa aktif +7 hari dari sekarang"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>+7 Hari</span>
-                        </button>
+                        {acc.expiresAt && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handleExtendTempAccount(acc, null)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                            title="Jadikan masa berlaku tanpa batas"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Tanpa Batas</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
                           disabled={isBusy || (isSelf && !isDisabled)}
                           onClick={() => void handleToggleTempStatus(acc)}
-                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border disabled:opacity-40 ${
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border disabled:opacity-40 whitespace-nowrap ${
                             isDisabled
                               ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
                               : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
@@ -1760,6 +1981,314 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               </p>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Tabel Salin Username & Password */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Table2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0" />
+              <span>Tabel Salin Username &amp; Password</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Salin langsung username, password, atau paket lengkap per peserta dan staf. Seluruh akun berlaku tanpa batas waktu.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'murid', label: 'Murid' },
+                  { id: 'orang_tua', label: 'Ortu' },
+                  { id: 'staff', label: 'Staf' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCredRoleFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    credRoleFilter === tab.id
+                      ? 'bg-white dark:bg-slate-700 text-[#0F4C81] dark:text-sky-300 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {!readOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowCredPasswords((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                >
+                  {showCredPasswords ? (
+                    <>
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>Sembunyikan Password</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Tampilkan Password</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={credentialTableEntries.length === 0}
+                  onClick={() => {
+                    const header =
+                      'No\tNama Akun\tPeran\tCabang\tUsername\tPassword\tMasa Berlaku';
+                    const lines = credentialTableEntries.map((item, idx) =>
+                      [
+                        idx + 1,
+                        item.account.displayName,
+                        ROLE_LABELS[item.account.role],
+                        item.branchName,
+                        item.account.username,
+                        item.password || '(Perlu reset password)',
+                        'Tanpa Batas',
+                      ].join('\t')
+                    );
+                    void copyText([header, ...lines].join('\n'), 'COPY_ALL_TABLE');
+                    onStatusToast(
+                      `${credentialTableEntries.length} baris username & password disalin.`,
+                      'success'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                >
+                  {copiedRowKey === 'COPY_ALL_TABLE' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Semua Disalin</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin Semua ({credentialTableEntries.length})</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loadingCredTable}
+                  onClick={() => void loadCredentialTable()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  title="Muat ulang password terbaru"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loadingCredTable ? 'animate-spin' : ''}`}
+                  />
+                  <span>Segarkan</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto custom-scrollbar">
+          <table className="w-full text-left border-collapse min-w-[920px]">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <th className="py-3 px-4 w-12">No</th>
+                <th className="py-3 px-3">Nama Akun &amp; Siswa</th>
+                <th className="py-3 px-3">Peran</th>
+                <th className="py-3 px-3">Cabang</th>
+                <th className="py-3 px-3">Username</th>
+                <th className="py-3 px-3">Password</th>
+                <th className="py-3 px-3">Masa Berlaku</th>
+                <th className="py-3 px-4 text-right">Salin Paket</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
+              {credentialTableEntries.map((item, idx) => {
+                const { account: acc } = item;
+                const loginUrl =
+                  acc.role === 'team_it' ? teamItLoginUrl : participantLoginUrl;
+                const pairText = [
+                  `Akun ${ROLE_LABELS[acc.role]} - ${acc.displayName}`,
+                  `Username: ${acc.username}`,
+                  `Password: ${item.password || '(Perlu reset password)'}`,
+                  `Masa Berlaku: Tanpa Batas`,
+                  `Link Login: ${loginUrl}`,
+                ].join('\n');
+                const waUrl = item.whatsappPhone
+                  ? buildWhatsAppUrl(
+                      item.whatsappPhone,
+                      [
+                        `Halo ${acc.displayName}, berikut akun Portal Rapot Bintang Cendikia (${ROLE_LABELS[acc.role]}):`,
+                        `Link Login: ${loginUrl}`,
+                        `Username: ${acc.username}`,
+                        `Password: ${item.password || '(Hubungi Team IT)'}`,
+                        `Masa Berlaku: Tanpa Batas`,
+                      ].join('\n')
+                    )
+                  : null;
+                const rowUserKey = `u:${acc.id}`;
+                const rowPassKey = `p:${acc.id}`;
+                const rowAllKey = `a:${acc.id}`;
+
+                return (
+                  <tr
+                    key={acc.id}
+                    className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/50 ${
+                      acc.status === 'disabled' ? 'opacity-65' : ''
+                    }`}
+                  >
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+                      {idx + 1}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <p className="font-medium text-slate-900 dark:text-slate-100">
+                        {acc.displayName}
+                      </p>
+                      {item.linkedStudentName && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Siswa: {item.linkedStudentName}
+                          {item.linkedStudentNid
+                            ? ` · NID ${item.linkedStudentNid}`
+                            : ''}
+                        </p>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      {ROLE_LABELS[acc.role]}
+                    </td>
+                    <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      {item.branchName}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="font-mono text-xs font-semibold text-[#0F4C81] dark:text-sky-300">
+                          {acc.username}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(acc.username, rowUserKey)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+                          title="Salin username"
+                        >
+                          {copiedRowKey === rowUserKey ? (
+                            <>
+                              <Check className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                              <span>Disalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Salin</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      {readOnly ? (
+                        <span className="text-xs text-slate-400 dark:text-slate-500">
+                          Khusus Team IT
+                        </span>
+                      ) : item.hasStoredPassword ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {showCredPasswords ? item.password : '••••••••'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copyText(item.password, rowPassKey)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+                            title="Salin password"
+                          >
+                            {copiedRowKey === rowPassKey ? (
+                              <>
+                                <Check className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                                <span>Disalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Salin</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openResetPasswordModal(acc)}
+                          className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
+                        >
+                          Reset untuk simpan password
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-xs font-medium text-teal-700 dark:text-teal-400 whitespace-nowrap">
+                      {acc.status === 'disabled'
+                        ? 'Dinonaktifkan'
+                        : 'Aktif · Tanpa Batas'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(pairText, rowAllKey)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded hover:bg-sky-100 dark:hover:bg-sky-900/60 whitespace-nowrap"
+                            title="Salin Username, Password & Link Login"
+                          >
+                            {copiedRowKey === rowAllKey ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Disalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Salin User &amp; Pass</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {waUrl && !readOnly && item.hasStoredPassword && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 whitespace-nowrap"
+                            title="Kirim lewat WhatsApp"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>WA</span>
+                          </a>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {credentialTableEntries.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={8}
+                    className="py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    Belum ada akun yang sesuai filter pencarian atau cabang.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -1907,6 +2436,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                     const effectiveFinance: FinanceAccessLevel =
                       u.role === 'team_it'
                         ? 'manage'
+                        : u.role === 'admin'
+                        ? 'none'
                         : u.financeAccess ??
                           getDefaultFinanceAccessForRole(u.role);
 

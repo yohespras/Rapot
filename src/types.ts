@@ -28,6 +28,9 @@ export interface UserAccount {
   role: UserRole;
   financeAccess?: FinanceAccessLevel;
   linkedStudentIds: string[];
+  branchId?: string;
+  branchName?: string;
+  canEditBiodata?: boolean;
   status: AccountStatus;
   claimedInviteCode?: string;
   createdAt?: unknown;
@@ -72,6 +75,7 @@ export interface Student {
   batch: string;
   branchId?: string;
   branchName?: string;
+  canSelfEditBiodata?: boolean;
   authorizedUids: string[];
   createdBy: string;
   createdAt?: unknown;
@@ -453,6 +457,7 @@ export interface TemporaryAccount {
   linkedStudentIds: string[];
   branchId?: string;
   branchName?: string;
+  canEditBiodata?: boolean;
   status: 'active' | 'disabled';
   expiresAt: string | null;
   createdBy: string;

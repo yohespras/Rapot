@@ -23,6 +23,9 @@ export interface TempSessionUser {
   role: UserRole;
   financeAccess: FinanceAccessLevel;
   linkedStudentIds: string[];
+  branchId?: string;
+  branchName?: string;
+  canEditBiodata?: boolean;
   status: 'active';
   expiresAt: string | null;
 }
@@ -152,6 +155,7 @@ export async function createTempAccount(
     linkedStudentIds?: string[];
     branchId?: string;
     branchName?: string;
+    canEditBiodata?: boolean;
     durationHours?: number | null;
   }
 ): Promise<TemporaryAccount> {
@@ -207,6 +211,7 @@ export async function updateTempAccount(
     linkedStudentIds?: string[];
     branchId?: string;
     branchName?: string;
+    canEditBiodata?: boolean;
     status?: 'active' | 'disabled';
     durationHours?: number | null;
     password?: string;
@@ -310,6 +315,17 @@ export async function saveWorkspaceTeacherNote(
   return data.assessment;
 }
 
+export async function deleteWorkspaceAssessment(
+  bearerToken: string,
+  assessmentId: string
+): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/workspace/assessments/${encodeURIComponent(assessmentId)}`,
+    { method: 'DELETE' },
+    bearerToken
+  );
+}
+
 export async function updateWorkspaceStudentNid(
   bearerToken: string,
   studentId: string,
@@ -361,6 +377,22 @@ export async function updateWorkspaceStudentBiodata(
     },
     bearerToken
   );
+}
+
+export async function toggleWorkspaceStudentSelfEdit(
+  bearerToken: string,
+  studentId: string,
+  canSelfEditBiodata: boolean
+): Promise<Student> {
+  const data = await apiJson<{ student: Student }>(
+    `/api/workspace/students/${encodeURIComponent(studentId)}/self-edit`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ canSelfEditBiodata }),
+    },
+    bearerToken
+  );
+  return data.student;
 }
 
 export async function importWorkspaceNovember2026(

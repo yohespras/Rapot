@@ -28,10 +28,12 @@ import {
   Building2,
   UserCog,
   Users,
+  Trash2,
 } from 'lucide-react';
 import {
   Assessment,
   ConfirmDialogState,
+  GraduationStatus,
   SiteConfigData,
   Student,
   StudentSensitivePii,
@@ -76,6 +78,9 @@ import {
 interface RapotViewProps {
   roleView: UserRole;
   authMode?: 'firebase' | 'temp' | 'none' | null;
+  canAdminEditBiodata?: boolean;
+  lockedBranchId?: string;
+  activeBranchName?: string;
   students: Student[];
   assessments: Assessment[];
   siteConfig?: SiteConfigData;
@@ -85,6 +90,13 @@ interface RapotViewProps {
   focusNonce?: number;
   piiMap: Record<string, StudentSensitivePii>;
   onSaveTeacherNote: (assessmentId: string, notes: string) => Promise<void>;
+  onSaveAssessment?: (
+    payload: Omit<
+      Assessment,
+      'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+    >
+  ) => Promise<void>;
+  onDeleteAssessment?: (assessmentId: string) => Promise<void>;
   onUpdateStudentNid?: (studentId: string, nextNid: string) => Promise<void>;
   onUpdateStudentBiodata?: (
     studentId: string,
@@ -130,9 +142,19 @@ function parseAssessmentDateMeta(period: string, periodLabel: string) {
   };
 }
 
+function formatPeriodLabelId(periodCode: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(periodCode.trim());
+  if (!match) return periodCode;
+  const label = MONTH_NAMES[match[2]];
+  return label ? `${label} ${match[1]}` : periodCode;
+}
+
 export const RapotView: React.FC<RapotViewProps> = ({
   roleView,
-  authMode = 'temp',
+  authMode: _authMode = 'temp',
+  canAdminEditBiodata = false,
+  lockedBranchId,
+  activeBranchName,
   students,
   assessments,
   siteConfig,
@@ -142,6 +164,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
   focusNonce = 0,
   piiMap,
   onSaveTeacherNote,
+  onSaveAssessment,
+  onDeleteAssessment,
   onUpdateStudentNid,
   onUpdateStudentBiodata,
   onImportNovember2026Roster,
@@ -151,8 +175,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
 }) => {
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
   const canEditNotes = roleView === 'team_it' || roleView === 'pengajar';
+  const canManageRapotScores = roleView === 'team_it';
   const canEditBiodata =
-    roleView === 'team_it' || (roleView === 'admin' && authMode !== 'firebase');
+    roleView === 'team_it' ||
+    (roleView === 'admin' && Boolean(canAdminEditBiodata));
 
   const accessibleStudents = useMemo(() => {
     if (!isLearnerSide) return students;
@@ -206,11 +232,20 @@ export const RapotView: React.FC<RapotViewProps> = ({
 
   // Directory filters (read-only table)
   const [dirSearch, setDirSearch] = useState('');
-  const [dirBranch, setDirBranch] = useState('ALL');
+  const [dirBranch, setDirBranch] = useState(lockedBranchId || 'ALL');
+  const effectiveDirBranch = lockedBranchId || dirBranch;
   const [dirMonth, setDirMonth] = useState('ALL');
   const [dirYear, setDirYear] = useState('ALL');
   const [dirCategory, setDirCategory] = useState('ALL');
   const [dirGender, setDirGender] = useState<'ALL' | 'PUTRA' | 'PUTRI'>('ALL');
+
+  useEffect(() => {
+    if (lockedBranchId) {
+      setDirBranch(lockedBranchId);
+    } else {
+      setDirBranch('ALL');
+    }
+  }, [lockedBranchId]);
 
   const branchOptions = useMemo(() => {
     const discovered = [
@@ -237,9 +272,13 @@ export const RapotView: React.FC<RapotViewProps> = ({
   }, [accessibleAssessments, studentById, siteConfig]);
 
   const activeBranchLabel = useMemo(() => {
-    if (dirBranch === 'ALL') return 'Semua Cabang';
-    return branchOptions.find((b) => b.id === dirBranch)?.name || dirBranch;
-  }, [dirBranch, branchOptions]);
+    if (effectiveDirBranch === 'ALL') return 'Semua Cabang';
+    return (
+      branchOptions.find((b) => b.id === effectiveDirBranch)?.name ||
+      activeBranchName ||
+      effectiveDirBranch
+    );
+  }, [effectiveDirBranch, branchOptions, activeBranchName]);
 
   // NID & Biodata editing states (Detail header & Directory NID/Biodata manager)
   const [editingNid, setEditingNid] = useState(false);
@@ -251,6 +290,30 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const [editingBiodataStudent, setEditingBiodataStudent] =
     useState<Student | null>(null);
   const [importingNov2026, setImportingNov2026] = useState(false);
+
+  // Rapot Assessment Edit & Delete state (Team IT)
+  const [editingAssessment, setEditingAssessment] = useState<Assessment | null>(null);
+  const [savingEditAssessment, setSavingEditAssessment] = useState(false);
+  const [editPeriod, setEditPeriod] = useState('');
+  const [editPeriodLabel, setEditPeriodLabel] = useState('');
+  const [editLari, setEditLari] = useState('0');
+  const [editPullUp, setEditPullUp] = useState('0');
+  const [editPushUp, setEditPushUp] = useState('0');
+  const [editSitUp, setEditSitUp] = useState('0');
+  const [editShuttle, setEditShuttle] = useState('0');
+  const [editBateraiBManual, setEditBateraiBManual] = useState<string | null>(null);
+  const [editTotalNilai, setEditTotalNilai] = useState('0');
+  const [editPsiKecerdasan, setEditPsiKecerdasan] = useState('');
+  const [editPsiKepribadian, setEditPsiKepribadian] = useState('');
+  const [editPsiKecermatan, setEditPsiKecermatan] = useState('');
+  const [editSkdTotal, setEditSkdTotal] = useState('0');
+  const [editKesehatan, setEditKesehatan] = useState('MS');
+  const [editPsikotes, setEditPsikotes] = useState('MS');
+  const [editKebugaran, setEditKebugaran] = useState('0');
+  const [editWawancara, setEditWawancara] = useState('0');
+  const [editStatusKelulusan, setEditStatusKelulusan] =
+    useState<GraduationStatus>('P/L');
+  const [editNotes, setEditNotes] = useState('');
 
   const missingNov2026Count = useMemo(() => {
     if (!canEditNotes) return 0;
@@ -463,7 +526,10 @@ export const RapotView: React.FC<RapotViewProps> = ({
           row.student,
           siteConfig
         );
-        if (dirBranch !== 'ALL' && resolvedBranch.branchId !== dirBranch) {
+        if (
+          effectiveDirBranch !== 'ALL' &&
+          resolvedBranch.branchId !== effectiveDirBranch
+        ) {
           return false;
         }
         if (dirMonth !== 'ALL' && row.monthCode !== dirMonth) return false;
@@ -506,7 +572,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
         if (pCmp !== 0) return pCmp;
         const catCmp = a.assessment.category.localeCompare(b.assessment.category);
         if (catCmp !== 0) return catCmp;
-        if (dirBranch !== 'ALL') {
+        if (effectiveDirBranch !== 'ALL') {
           const bDiff =
             (a.assessment.branchRanking ?? a.assessment.ranking) -
             (b.assessment.branchRanking ?? b.assessment.ranking);
@@ -518,7 +584,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
     directoryMeta.enriched,
     siteConfig,
     dirSearch,
-    dirBranch,
+    effectiveDirBranch,
     dirMonth,
     dirYear,
     dirCategory,
@@ -974,12 +1040,524 @@ export const RapotView: React.FC<RapotViewProps> = ({
     }
   };
 
+  const openEditAssessmentModal = (item: Assessment) => {
+    setEditingAssessment(item);
+    setEditPeriod(item.period);
+    setEditPeriodLabel(item.periodLabel);
+    setEditLari(String(item.lari ?? 0));
+    setEditPullUp(String(item.pullUpOrChinning ?? 0));
+    setEditPushUp(String(item.pushUp ?? 0));
+    setEditSitUp(String(item.sitUp ?? 0));
+    setEditShuttle(String(item.shuttleRun ?? 0));
+    setEditBateraiBManual(
+      item.bateraiB !== undefined ? String(item.bateraiB) : null
+    );
+    setEditTotalNilai(String(item.totalNilai ?? 0));
+    setEditPsiKecerdasan(
+      item.psikotesKecerdasan !== undefined ? String(item.psikotesKecerdasan) : ''
+    );
+    setEditPsiKepribadian(
+      item.psikotesKepribadian !== undefined ? String(item.psikotesKepribadian) : ''
+    );
+    setEditPsiKecermatan(
+      item.psikotesKecermatan !== undefined ? String(item.psikotesKecermatan) : ''
+    );
+    setEditSkdTotal(
+      String(
+        item.skdTotal ?? (item.twk ?? 0) + (item.tiu ?? 0) + (item.tkp ?? 0)
+      )
+    );
+    setEditKesehatan(item.kesehatan || 'MS');
+    setEditPsikotes(item.psikotes || 'MS');
+    setEditKebugaran(String(item.kebugaran ?? 0));
+    setEditWawancara(String(item.wawancara ?? 0));
+    setEditStatusKelulusan(item.statusKelulusan || 'P/L');
+    setEditNotes(item.teacherNotes || '');
+  };
+
+  const handleConfirmDeleteAssessment = (item: Assessment) => {
+    if (!onDeleteAssessment) return;
+    onRequestConfirm({
+      open: true,
+      title: 'Hapus Data Rapot?',
+      description: `Data rapot "${item.studentName}" pada periode ${item.periodLabel} (${item.category}) akan dihapus permanen dan peringkat otomatis dihitung ulang.`,
+      confirmLabel: 'Hapus Rapot',
+      tone: 'danger',
+      details: [
+        `Peserta: ${item.studentName}`,
+        `Periode: ${item.periodLabel}`,
+        `Kategori: ${item.category} · Total Nilai: ${item.totalNilai}`,
+      ],
+      onConfirm: async () => {
+        await onDeleteAssessment(item.id);
+      },
+    });
+  };
+
+  const handleSubmitEditAssessment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAssessment || !onSaveAssessment) return;
+    const cleanPeriod = editPeriod.trim() || editingAssessment.period;
+    const cleanPeriodLabel =
+      editPeriodLabel.trim() || formatPeriodLabelId(cleanPeriod);
+
+    setSavingEditAssessment(true);
+    try {
+      const stu = studentById.get(editingAssessment.studentId);
+      const resolvedBranch = resolveAssessmentBranch(
+        editingAssessment,
+        stu,
+        siteConfig
+      );
+
+      let updatedPayload: Omit<
+        Assessment,
+        'authorizedUids' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
+      > = {
+        ...editingAssessment,
+        period: cleanPeriod,
+        periodLabel: cleanPeriodLabel,
+        branchId: resolvedBranch.branchId,
+        branchName: resolvedBranch.branchName,
+        teacherNotes: editNotes.trim(),
+      };
+
+      if (editingAssessment.category === 'KESAMAPTAAN') {
+        const lariVal = Number(editLari) || 0;
+        const pullVal = Number(editPullUp) || 0;
+        const pushVal = Number(editPushUp) || 0;
+        const sitVal = Number(editSitUp) || 0;
+        const shuttleVal = Number(editShuttle) || 0;
+        const autoBatB = Number(
+          ((pullVal + pushVal + sitVal + shuttleVal) / 4).toFixed(2)
+        );
+        const batB =
+          editBateraiBManual !== null && editBateraiBManual !== ''
+            ? Number(editBateraiBManual) || 0
+            : autoBatB;
+        const total = Number(((lariVal + batB) / 2).toFixed(3));
+        updatedPayload = {
+          ...updatedPayload,
+          lari: lariVal,
+          pullUpOrChinning: pullVal,
+          pushUp: pushVal,
+          sitUp: sitVal,
+          shuttleRun: shuttleVal,
+          bateraiA: lariVal,
+          bateraiB: batB,
+          totalNilai: total,
+        };
+      } else if (isPsikotesCategory(editingAssessment.category)) {
+        const hasComps =
+          editPsiKecerdasan.trim() !== '' ||
+          editPsiKepribadian.trim() !== '' ||
+          editPsiKecermatan.trim() !== '';
+        const kec = editPsiKecerdasan.trim() !== '' ? Number(editPsiKecerdasan) || 0 : undefined;
+        const kep = editPsiKepribadian.trim() !== '' ? Number(editPsiKepribadian) || 0 : undefined;
+        const kecm = editPsiKecermatan.trim() !== '' ? Number(editPsiKecermatan) || 0 : undefined;
+        const comps = [kec, kep, kecm].filter((v): v is number => v !== undefined);
+        const total =
+          editTotalNilai.trim() !== ''
+            ? Number(editTotalNilai) || 0
+            : comps.length > 0
+            ? Number((comps.reduce((s, x) => s + x, 0) / comps.length).toFixed(2))
+            : 0;
+        updatedPayload = {
+          ...updatedPayload,
+          totalNilai: total,
+          psikotesKecerdasan: hasComps ? kec : undefined,
+          psikotesKepribadian: hasComps ? kep : undefined,
+          psikotesKecermatan: hasComps ? kecm : undefined,
+          psikotes: editPsikotes.trim() || 'MS',
+          statusKelulusan:
+            editPsikotes.trim().toUpperCase() === 'MS'
+              ? 'MS'
+              : editPsikotes.trim().toUpperCase() === 'TMS'
+              ? 'TL'
+              : 'PROSES',
+        };
+      } else {
+        const skdTotal = Number(editSkdTotal) || 0;
+        const kebugaran = Number(editKebugaran) || 0;
+        const wawancara = Number(editWawancara) || 0;
+        const skdWeighted = ((skdTotal * 100) / 550) * 0.6;
+        const total = Number(
+          (skdWeighted + kebugaran * 0.15 + wawancara * 0.15).toFixed(3)
+        );
+        updatedPayload = {
+          ...updatedPayload,
+          skdTotal,
+          kesehatan: editKesehatan.trim() || 'MS',
+          psikotes: editPsikotes.trim() || 'MS',
+          kebugaran,
+          wawancara,
+          finalScore: total,
+          totalNilai: total,
+          statusKelulusan: editStatusKelulusan,
+        };
+      }
+
+      await onSaveAssessment(updatedPayload);
+      setEditingAssessment(null);
+      onStatusToast(
+        `Nilai rapot ${editingAssessment.studentName} (${cleanPeriodLabel}) berhasil diperbarui.`,
+        'success'
+      );
+    } catch (err) {
+      onStatusToast(
+        err instanceof Error ? err.message : 'Gagal memperbarui nilai rapot.',
+        'error'
+      );
+    } finally {
+      setSavingEditAssessment(false);
+    }
+  };
+
+  const editAssessmentModalEl =
+    editingAssessment && canManageRapotScores && onSaveAssessment ? (
+      <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+        <form
+          onSubmit={handleSubmitEditAssessment}
+          className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden my-auto"
+        >
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                Edit Nilai Rapot — {editingAssessment.studentName}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Kategori: {editingAssessment.category} · Peringkat dihitung ulang otomatis setelah disimpan.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingAssessment(null)}
+              className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg"
+              aria-label="Tutup modal edit rapot"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto custom-scrollbar">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Bulan Periode (Kalender)
+                </label>
+                <input
+                  type="month"
+                  value={/^\d{4}-\d{2}$/.test(editPeriod) ? editPeriod : ''}
+                  onChange={(e) => {
+                    const code = e.target.value;
+                    if (code) {
+                      setEditPeriod(code);
+                      setEditPeriodLabel(formatPeriodLabelId(code));
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Label Periode Rapot
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editPeriodLabel}
+                  onChange={(e) => setEditPeriodLabel(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            {editingAssessment.category === 'KESAMAPTAAN' ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Lari (Baterai A)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editLari}
+                      onChange={(e) => setEditLari(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      {editingAssessment.gender === 'PUTRI' ? 'Chinning' : 'Pull Up'}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editPullUp}
+                      onChange={(e) => {
+                        setEditPullUp(e.target.value);
+                        setEditBateraiBManual(null);
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Push Up
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editPushUp}
+                      onChange={(e) => {
+                        setEditPushUp(e.target.value);
+                        setEditBateraiBManual(null);
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Sit Up
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editSitUp}
+                      onChange={(e) => {
+                        setEditSitUp(e.target.value);
+                        setEditBateraiBManual(null);
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Shuttle Run
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editShuttle}
+                      onChange={(e) => {
+                        setEditShuttle(e.target.value);
+                        setEditBateraiBManual(null);
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Baterai B (Opsional)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={
+                        editBateraiBManual !== null
+                          ? editBateraiBManual
+                          : String(
+                              Number(
+                                (
+                                  ((Number(editPullUp) || 0) +
+                                    (Number(editPushUp) || 0) +
+                                    (Number(editSitUp) || 0) +
+                                    (Number(editShuttle) || 0)) /
+                                  4
+                                ).toFixed(2)
+                              )
+                            )
+                      }
+                      onChange={(e) => setEditBateraiBManual(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : isPsikotesCategory(editingAssessment.category) ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Total Nilai Psikotes
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editTotalNilai}
+                    onChange={(e) => setEditTotalNilai(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Keterangan (MS / TMS / PROSES)
+                  </label>
+                  <input
+                    type="text"
+                    value={editPsikotes}
+                    onChange={(e) => setEditPsikotes(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Kecerdasan (Opsional)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editPsiKecerdasan}
+                    onChange={(e) => setEditPsiKecerdasan(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Kepribadian (Opsional)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editPsiKepribadian}
+                    onChange={(e) => setEditPsiKepribadian(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Kecermatan (Opsional)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editPsiKecermatan}
+                    onChange={(e) => setEditPsiKecermatan(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Total SKD
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editSkdTotal}
+                    onChange={(e) => setEditSkdTotal(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Kebugaran
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editKebugaran}
+                    onChange={(e) => setEditKebugaran(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Wawancara
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editWawancara}
+                    onChange={(e) => setEditWawancara(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Kesehatan
+                  </label>
+                  <input
+                    type="text"
+                    value={editKesehatan}
+                    onChange={(e) => setEditKesehatan(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Psikotes
+                  </label>
+                  <input
+                    type="text"
+                    value={editPsikotes}
+                    onChange={(e) => setEditPsikotes(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Status Kelulusan
+                  </label>
+                  <select
+                    value={editStatusKelulusan}
+                    onChange={(e) =>
+                      setEditStatusKelulusan(e.target.value as GraduationStatus)
+                    }
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="P/L">P/L (Lulus)</option>
+                    <option value="MS">MS (Memenuhi Syarat)</option>
+                    <option value="PROSES">PROSES</option>
+                    <option value="TL">TL (Tidak Lulus)</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Catatan Pembinaan / Evaluasi
+              </label>
+              <textarea
+                rows={3}
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingAssessment(null)}
+              className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={savingEditAssessment}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0F4C81] hover:bg-[#0c3d68] rounded-lg disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              <span>{savingEditAssessment ? 'Menyimpan...' : 'Simpan Perubahan Rapot'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    ) : null;
+
   const biodataModalEl = onUpdateStudentBiodata ? (
     <StudentBiodataModal
       open={Boolean(editingBiodataStudent)}
       student={editingBiodataStudent}
       pii={editingBiodataStudent ? piiMap[editingBiodataStudent.id] : undefined}
       siteConfig={siteConfig}
+      lockedBranchId={lockedBranchId}
       onClose={() => setEditingBiodataStudent(null)}
       onSave={onUpdateStudentBiodata}
     />
@@ -1015,7 +1593,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
   if (viewMode === 'directory') {
     const hasActiveFilters =
       dirSearch.trim() !== '' ||
-      dirBranch !== 'ALL' ||
+      (!lockedBranchId && dirBranch !== 'ALL') ||
       dirMonth !== 'ALL' ||
       dirYear !== 'ALL' ||
       dirCategory !== 'ALL' ||
@@ -1024,8 +1602,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
     const filteredManageStudents = accessibleStudents
       .filter((s) => {
         if (
-          dirBranch !== 'ALL' &&
-          resolveStudentBranch(s, siteConfig).branchId !== dirBranch
+          effectiveDirBranch !== 'ALL' &&
+          resolveStudentBranch(s, siteConfig).branchId !== effectiveDirBranch
         ) {
           return false;
         }
@@ -1050,6 +1628,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
     return (
       <div id="rapot-directory-top" className="space-y-6 scroll-mt-4">
         {biodataModalEl}
+        {editAssessmentModalEl}
         {/* Directory Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -1262,7 +1841,11 @@ export const RapotView: React.FC<RapotViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
                 <Building2 className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
-                <span>Pemisahan Penilaian &amp; Rapot per Cabang Bimbel</span>
+                <span>
+                  {lockedBranchId
+                    ? 'Cakupan Cabang Admin Terkunci'
+                    : 'Pemisahan Penilaian & Rapot per Cabang Bimbel'}
+                </span>
               </div>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 Aktif:{' '}
@@ -1271,41 +1854,52 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 </strong>
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setDirBranch('ALL')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                  dirBranch === 'ALL'
-                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>Semua Cabang</span>
-                <span className="font-mono opacity-85">
-                  ({accessibleAssessments.length})
+            {lockedBranchId ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-lg bg-[#0F4C81] text-white">
+                  {activeBranchLabel} ({accessibleAssessments.length})
                 </span>
-              </button>
-              {branchOptions.map((branch) => {
-                const count = branchCounts.get(branch.id) || 0;
-                const isSelected = dirBranch === branch.id;
-                return (
-                  <button
-                    key={branch.id}
-                    type="button"
-                    onClick={() => setDirBranch(branch.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                      isSelected
-                        ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    <span>{branch.name}</span>
-                    <span className="font-mono opacity-85">({count})</span>
-                  </button>
-                );
-              })}
-            </div>
+                <span>
+                  Menampilkan khusus peserta yang terdaftar pada cabang ini beserta akses unduh rapot PDF resmi.
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDirBranch('ALL')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    effectiveDirBranch === 'ALL'
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>Semua Cabang</span>
+                  <span className="font-mono opacity-85">
+                    ({accessibleAssessments.length})
+                  </span>
+                </button>
+                {branchOptions.map((branch) => {
+                  const count = branchCounts.get(branch.id) || 0;
+                  const isSelected = effectiveDirBranch === branch.id;
+                  return (
+                    <button
+                      key={branch.id}
+                      type="button"
+                      onClick={() => setDirBranch(branch.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                        isSelected
+                          ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <span>{branch.name}</span>
+                      <span className="font-mono opacity-85">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -1497,7 +2091,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 type="button"
                 onClick={() => {
                   setDirSearch('');
-                  setDirBranch('ALL');
+                  if (!lockedBranchId) setDirBranch('ALL');
                   setDirMonth('ALL');
                   setDirYear('ALL');
                   setDirCategory('ALL');
@@ -1562,7 +2156,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                           <th className="py-3.5 px-3 text-right">Total Nilai</th>
                           <th className="py-3.5 px-3">Status / Ringkasan</th>
                           <th className="py-3.5 pl-3 pr-5 text-right">
-                            Aksi (Lihat Saja)
+                            {canManageRapotScores ? 'Aksi (Kelola & PDF)' : 'Aksi (Lihat & Unduh PDF)'}
                           </th>
                         </tr>
                       </thead>
@@ -1643,7 +2237,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                         </div>
                                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                           Semua #{item.ranking}
-                                          {rStats ? ` / ${rStats.overallTotal}` : ''}
+                                          {!lockedBranchId && rStats
+                                            ? ` / ${rStats.overallTotal}`
+                                            : ''}
                                         </div>
                                       </>
                                     );
@@ -1737,6 +2333,28 @@ export const RapotView: React.FC<RapotViewProps> = ({
                                       <Download className="w-3.5 h-3.5" />
                                       <span>PDF A4</span>
                                     </button>
+                                    {canManageRapotScores && onSaveAssessment && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditAssessmentModal(item)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded-lg transition-colors whitespace-nowrap"
+                                        title={`Edit rapot ${item.studentName}`}
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                        <span>Edit</span>
+                                      </button>
+                                    )}
+                                    {canManageRapotScores && onDeleteAssessment && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleConfirmDeleteAssessment(item)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 rounded-lg transition-colors whitespace-nowrap"
+                                        title={`Hapus rapot ${item.studentName}`}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>Hapus</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -1768,6 +2386,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
   return (
     <div id="rapot-detail-top" className="space-y-6 scroll-mt-4">
       {biodataModalEl}
+      {editAssessmentModalEl}
       {/* Top Toolbar (Two-row layout prevents landscape selector/button overlap) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
         {/* Row 1: Back to All Participants Table + Graph Jump + Student & Period Selectors */}
@@ -2007,6 +2626,27 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 <span>Ekspor Google Docs</span>
               </button>
             </>
+          )}
+
+          {canManageRapotScores && currentAssessment && onSaveAssessment && (
+            <button
+              type="button"
+              onClick={() => openEditAssessmentModal(currentAssessment)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs sm:text-sm font-medium rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Pencil className="w-4 h-4" />
+              <span>Edit Rapot Ini</span>
+            </button>
+          )}
+          {canManageRapotScores && currentAssessment && onDeleteAssessment && (
+            <button
+              type="button"
+              onClick={() => handleConfirmDeleteAssessment(currentAssessment)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-medium rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus Rapot Ini</span>
+            </button>
           )}
         </div>
       </div>
@@ -2632,6 +3272,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
                         <th className="py-2.5 pl-2 text-right">Total</th>
                       </>
                     )}
+                    {canManageRapotScores && (
+                      <th className="py-2.5 pl-3 text-right">Aksi</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-800 dark:text-slate-200">
@@ -2731,6 +3374,34 @@ export const RapotView: React.FC<RapotViewProps> = ({
                         {row.totalNilai.toFixed(3).replace(/\.?0+$/, '')}
                       </td>
                     </>
+                  )}
+                  {canManageRapotScores && (
+                    <td className="py-3 pl-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {onSaveAssessment && (
+                          <button
+                            type="button"
+                            onClick={() => openEditAssessmentModal(row)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 rounded"
+                            title="Edit nilai rapot periode ini"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {onDeleteAssessment && (
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmDeleteAssessment(row)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 rounded"
+                            title="Hapus nilai rapot periode ini"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Hapus</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   )}
                 </tr>
               ))}

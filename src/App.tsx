@@ -107,6 +107,7 @@ import {
   createTempAccount,
   createTempStudentPair,
   deleteTempAccount,
+  deleteWorkspaceAssessment,
   deleteWorkspacePayment,
   deleteWorkspaceRegistration,
   fetchPublicSiteConfig,
@@ -128,6 +129,7 @@ import {
   saveWorkspaceTeacherNote,
   submitPublicRegistration,
   TempSessionUser,
+  toggleWorkspaceStudentSelfEdit,
   updateTempAccount,
   updateWorkspaceRegistration,
   updateWorkspaceStudentBiodata,
@@ -144,6 +146,7 @@ import {
 import type { StudentBiodataUpdatePayload } from './components/StudentBiodataModal';
 import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
 import {
+  buildBranchFilterOptions,
   resolveAssessmentBranch,
   resolveBranchSelection,
   resolveRegistrationBranch,
@@ -164,6 +167,7 @@ import { GradesManagerPanel } from './components/GradesManagerPanel';
 import { SheetsSyncPanel } from './components/SheetsSyncPanel';
 import { CalendarPanel } from './components/CalendarPanel';
 import { AccessControlPanel } from './components/AccessControlPanel';
+import { BranchPermissionsPanel } from './components/BranchPermissionsPanel';
 import { SiteSettingsPanel } from './components/SiteSettingsPanel';
 import {
   RegistrationsDashboardPanel,
@@ -374,6 +378,7 @@ function MainApp() {
     }
   });
   const [activeRoleView, setActiveRoleView] = useState<UserRole>('murid');
+  const [simulatedAdminBranchId, setSimulatedAdminBranchId] = useState<string>('ALL');
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [rapotFocusStudentId, setRapotFocusStudentId] = useState<string>('');
   const [rapotFocusSection, setRapotFocusSection] = useState<
@@ -583,6 +588,9 @@ function MainApp() {
             'role',
             'financeAccess',
             'linkedStudentIds',
+            'branchId',
+            'branchName',
+            'canEditBiodata',
             'status',
             'claimedInviteCode',
             'createdAt',
@@ -744,17 +752,17 @@ function MainApp() {
       isTeamIt
         ? 'manage'
         : isViewAdmin
-        ? 'view'
+        ? 'none'
         : userAccount.role === 'bendahara'
         ? userAccount.financeAccess || 'manage'
         : userAccount.financeAccess ??
           getDefaultFinanceAccessForRole(userAccount.role);
     const canReadPayments =
-      isTeamIt ||
-      isViewAdmin ||
-      userAccount.role === 'bendahara' ||
-      userFinanceLevel === 'view' ||
-      userFinanceLevel === 'manage';
+      !isViewAdmin &&
+      (isTeamIt ||
+        userAccount.role === 'bendahara' ||
+        userFinanceLevel === 'view' ||
+        userFinanceLevel === 'manage');
 
     const studentsQuery = isBootOwner
       ? collection(db, 'students')
@@ -1079,8 +1087,12 @@ function MainApp() {
       role: user.role,
       financeAccess: user.financeAccess,
       linkedStudentIds: user.linkedStudentIds,
+      branchId: user.branchId,
+      branchName: user.branchName,
+      canEditBiodata: Boolean(user.canEditBiodata),
       status: 'active',
     });
+    setSimulatedAdminBranchId('ALL');
     setActiveRoleView(user.role);
     setActiveTab('overview');
     const mergedCfg = boot.siteConfig
@@ -1217,6 +1229,7 @@ function MainApp() {
     setPreAuthView('profile');
     setFirebaseUser(null);
     setUserAccount(null);
+    setSimulatedAdminBranchId('ALL');
     setActiveRoleView('murid');
     setActiveTab('overview');
     setWorkspaceConnected(false);
@@ -1467,6 +1480,83 @@ function MainApp() {
         err,
         OperationType.WRITE,
         `assessments/${normalizedPayload.id}`
+      );
+    }
+  };
+
+  const handleDeleteAssessment = async (assessmentId: string) => {
+    if (userAccount?.role !== 'team_it') {
+      const msg = 'Hanya Team IT yang dapat menghapus data rapot.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
+    const target = existingAssessmentMap.get(assessmentId);
+    if (!target) return;
+
+    const studentByIdMap = new Map(students.map((s) => [s.id, s]));
+    const targetGroupKey = getAssessmentRankGroupKey(
+      target,
+      studentByIdMap.get(target.studentId)
+    );
+    const remaining = assessments.filter((a) => a.id !== assessmentId);
+    const rankedRemaining = recomputeAllAssessmentRankings(
+      remaining,
+      students,
+      siteConfig
+    );
+    const changedPeers = rankedRemaining.filter((item) => {
+      const prev = existingAssessmentMap.get(item.id);
+      if (!prev) return false;
+      const stu = studentByIdMap.get(item.studentId);
+      if (getAssessmentRankGroupKey(item, stu) !== targetGroupKey) {
+        return false;
+      }
+      return (
+        prev.ranking !== item.ranking ||
+        prev.branchRanking !== item.branchRanking
+      );
+    });
+
+    if (authMode === 'temp' && tempToken) {
+      await deleteWorkspaceAssessment(tempToken, assessmentId);
+      if (changedPeers.length > 0) {
+        await batchWorkspaceAssessments(tempToken, changedPeers);
+      }
+      setAssessments(rankedRemaining);
+      showToast(
+        `Data rapot "${target.studentName}" (${target.periodLabel}) berhasil dihapus.`,
+        'success'
+      );
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      await deleteDoc(doc(db, 'assessments', assessmentId));
+      for (let i = 0; i < changedPeers.length; i += 350) {
+        const chunk = changedPeers.slice(i, i + 350);
+        const batch = writeBatch(db);
+        for (const peer of chunk) {
+          batch.update(doc(db, 'assessments', peer.id), {
+            ranking: peer.ranking,
+            branchRanking: peer.branchRanking ?? peer.ranking,
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      showToast(
+        `Data rapot "${target.studentName}" (${target.periodLabel}) berhasil dihapus.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `assessments/${assessmentId}`
       );
     }
   };
@@ -1888,6 +1978,7 @@ function MainApp() {
     linkedStudentIds: string[];
     branchId?: string;
     branchName?: string;
+    canEditBiodata?: boolean;
     durationHours: number | null;
   }): Promise<TemporaryAccount> => {
     const token = await getActiveBearerToken();
@@ -1908,6 +1999,8 @@ function MainApp() {
     parentUsername: string;
     parentPassword: string;
     financeAccess: FinanceAccessLevel;
+    branchId?: string;
+    branchName?: string;
     durationHours: number | null;
   }) => {
     const token = await getActiveBearerToken();
@@ -1930,6 +2023,7 @@ function MainApp() {
       linkedStudentIds?: string[];
       branchId?: string;
       branchName?: string;
+      canEditBiodata?: boolean;
       status?: 'active' | 'disabled';
       durationHours?: number | null;
       password?: string;
@@ -1938,6 +2032,22 @@ function MainApp() {
     const token = await getActiveBearerToken();
     const updated = await updateTempAccount(token, id, patch);
     setTempAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
+    if (userAccount?.uid === updated.id) {
+      setUserAccount((prev) =>
+        prev
+          ? {
+              ...prev,
+              displayName: updated.displayName,
+              role: updated.role,
+              financeAccess: updated.financeAccess,
+              linkedStudentIds: updated.linkedStudentIds,
+              branchId: updated.branchId,
+              branchName: updated.branchName,
+              canEditBiodata: Boolean(updated.canEditBiodata),
+            }
+          : prev
+      );
+    }
     return updated;
   };
 
@@ -2005,7 +2115,7 @@ function MainApp() {
       role === 'team_it' || role === 'bendahara'
         ? 'manage'
         : role === 'admin'
-        ? 'view'
+        ? 'none'
         : targetUser?.financeAccess ?? getDefaultFinanceAccessForRole(role);
 
     try {
@@ -2290,6 +2400,112 @@ function MainApp() {
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  const handleToggleUserAdminEditBiodata = async (
+    uid: string,
+    canEditBiodata: boolean
+  ) => {
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        canEditBiodata,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        canEditBiodata
+          ? 'Izin edit biodata Admin Cabang diaktifkan.'
+          : 'Izin edit biodata Admin Cabang dicabut (Lihat Saja).',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  const handleToggleStudentSelfEdit = async (
+    studentId: string,
+    canSelfEditBiodata: boolean
+  ) => {
+    const targetStudent = students.find((s) => s.id === studentId);
+    const label = targetStudent?.name || studentId;
+
+    if (authMode === 'temp' && tempToken) {
+      const updated = await toggleWorkspaceStudentSelfEdit(
+        tempToken,
+        studentId,
+        canSelfEditBiodata
+      );
+      setStudents((prev) =>
+        prev.map((s) => (s.id === studentId ? updated : s))
+      );
+      showToast(
+        canSelfEditBiodata
+          ? `Izin ubah biodata diaktifkan untuk ${label}.`
+          : `Biodata ${label} dikunci kembali.`,
+        'success'
+      );
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'students', studentId), {
+        canSelfEditBiodata,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        canSelfEditBiodata
+          ? `Izin ubah biodata diaktifkan untuk ${label}.`
+          : `Biodata ${label} dikunci kembali.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+    }
+  };
+
+  const handleRevokeAllStudentSelfEdit = async () => {
+    const allowedStudents = students.filter((s) => s.canSelfEditBiodata);
+    if (allowedStudents.length === 0) return;
+
+    if (authMode === 'temp' && tempToken) {
+      const updatedMap = new Map<string, Student>();
+      for (const stu of allowedStudents) {
+        const updated = await toggleWorkspaceStudentSelfEdit(
+          tempToken,
+          stu.id,
+          false
+        );
+        updatedMap.set(stu.id, updated);
+      }
+      setStudents((prev) => prev.map((s) => updatedMap.get(s.id) || s));
+      showToast(
+        `Izin edit mandiri untuk ${allowedStudents.length} peserta telah dikunci kembali.`,
+        'success'
+      );
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      for (let i = 0; i < allowedStudents.length; i += 350) {
+        const batch = writeBatch(db);
+        for (const stu of allowedStudents.slice(i, i + 350)) {
+          batch.update(doc(db, 'students', stu.id), {
+            canSelfEditBiodata: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      showToast(
+        `Izin edit mandiri untuk ${allowedStudents.length} peserta telah dikunci kembali.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'students');
     }
   };
 
@@ -3738,6 +3954,33 @@ function MainApp() {
         payload.pii,
         INSTITUTION_CRYPTO_SEED
       );
+      const isLearnerRole =
+        userAccount?.role === 'murid' || userAccount?.role === 'orang_tua';
+
+      if (isLearnerRole) {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'students', studentId), {
+          name: cleanName,
+          gender: payload.gender,
+          program: payload.program,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'students', studentId, 'private', 'pii'), {
+          studentId,
+          encryptedPayload: encrypted.encryptedPayload,
+          iv: encrypted.iv,
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        setPiiMap((prev) => ({
+          ...prev,
+          [studentId]: payload.pii,
+        }));
+        showToast(`Biodata ${cleanName} berhasil diperbarui.`, 'success');
+        return;
+      }
+
       const matchingAssessments = assessments.filter(
         (a) => a.studentId === studentId
       );
@@ -4066,15 +4309,95 @@ function MainApp() {
 
   const canViewFinance = effectiveFinanceAccess !== 'none';
 
+  const canAdminEditBiodata =
+    effectiveRoleView === 'team_it'
+      ? true
+      : effectiveRoleView === 'admin'
+      ? userAccount?.role === 'admin'
+        ? Boolean(userAccount.canEditBiodata)
+        : false
+      : false;
+
   const hasFullAssessmentDataset =
-    userAccount?.role !== 'murid' && userAccount?.role !== 'orang_tua';
+    userAccount?.role === 'team_it' || userAccount?.role === 'pengajar';
 
   const assessmentsWithRanks = useMemo(() => {
     if (!hasFullAssessmentDataset) return assessments;
     return recomputeAllAssessmentRankings(assessments, students, siteConfig);
   }, [hasFullAssessmentDataset, assessments, students, siteConfig]);
 
+  const branchOptionsForSwitch = useMemo(
+    () => buildBranchFilterOptions(siteConfig, students),
+    [siteConfig, students]
+  );
+
+  const effectiveAdminBranch = useMemo(() => {
+    if (userAccount?.role === 'admin') {
+      return resolveBranchSelection(
+        siteConfig,
+        userAccount.branchId,
+        userAccount.branchName
+      );
+    }
+    if (effectiveRoleView === 'admin' && simulatedAdminBranchId !== 'ALL') {
+      return resolveBranchSelection(siteConfig, simulatedAdminBranchId);
+    }
+    return null;
+  }, [userAccount, effectiveRoleView, simulatedAdminBranchId, siteConfig]);
+
+  const effectiveAdminBranchId = effectiveAdminBranch?.branchId;
+  const effectiveAdminBranchName = effectiveAdminBranch?.branchName;
+
+  const branchFilteredRegistrations = useMemo(() => {
+    if (!effectiveAdminBranchId) return registrations;
+    return registrations.filter(
+      (r) =>
+        resolveRegistrationBranch(r, siteConfig).branchId ===
+        effectiveAdminBranchId
+    );
+  }, [registrations, effectiveAdminBranchId, siteConfig]);
+
+  const branchFilteredStudents = useMemo(() => {
+    if (!effectiveAdminBranchId) return students;
+    const regLinkedIds = new Set(
+      branchFilteredRegistrations
+        .map((r) => r.linkedStudentId)
+        .filter((id): id is string => Boolean(id))
+    );
+    return students.filter(
+      (s) =>
+        resolveStudentBranch(s, siteConfig).branchId ===
+          effectiveAdminBranchId || regLinkedIds.has(s.id)
+    );
+  }, [students, branchFilteredRegistrations, effectiveAdminBranchId, siteConfig]);
+
+  const branchStudentIdSet = useMemo(
+    () => new Set(branchFilteredStudents.map((s) => s.id)),
+    [branchFilteredStudents]
+  );
+
+  const branchFilteredAssessments = useMemo(() => {
+    if (!effectiveAdminBranchId) return assessmentsWithRanks;
+    return assessmentsWithRanks.filter((a) =>
+      branchStudentIdSet.has(a.studentId)
+    );
+  }, [assessmentsWithRanks, effectiveAdminBranchId, branchStudentIdSet]);
+
+  const branchFilteredPayments = useMemo(() => {
+    if (!effectiveAdminBranchId) return payments;
+    return payments.filter((p) => branchStudentIdSet.has(p.studentId));
+  }, [payments, effectiveAdminBranchId, branchStudentIdSet]);
+
+  const branchFilteredAttendance = useMemo(() => {
+    if (!effectiveAdminBranchId) return attendanceRecords;
+    return attendanceRecords.filter((r) => branchStudentIdSet.has(r.studentId));
+  }, [attendanceRecords, effectiveAdminBranchId, branchStudentIdSet]);
+
   useEffect(() => {
+    if (isInputNavTab(activeTab) && effectiveRoleView !== 'team_it') {
+      setActiveTab('overview');
+      return;
+    }
     if (
       (activeTab === 'payments' || activeTab === 'payment-table') &&
       !canViewFinance
@@ -4083,8 +4406,19 @@ function MainApp() {
       return;
     }
     if (
-      (activeTab === 'access' || activeTab === 'teamit-guide') &&
+      (activeTab === 'access' ||
+        activeTab === 'branch-permissions' ||
+        activeTab === 'teamit-guide') &&
       effectiveRoleView !== 'team_it'
+    ) {
+      setActiveTab('overview');
+      return;
+    }
+    if (
+      effectiveRoleView === 'admin' &&
+      (activeTab === 'sheets' ||
+        activeTab === 'calendar' ||
+        activeTab === 'settings-bimbel')
     ) {
       setActiveTab('overview');
       return;
@@ -4222,7 +4556,16 @@ function MainApp() {
       activeTab === 'payments' || activeTab === 'payment-table';
 
     if (nextRole === 'admin') {
-      if (activeTab === 'access' || activeTab === 'teamit-guide') {
+      if (
+        isInputNavTab(activeTab) ||
+        isFinanceTab ||
+        activeTab === 'access' ||
+        activeTab === 'branch-permissions' ||
+        activeTab === 'teamit-guide' ||
+        activeTab === 'sheets' ||
+        activeTab === 'calendar' ||
+        activeTab === 'settings-bimbel'
+      ) {
         setActiveTab('overview');
       }
       return;
@@ -4260,6 +4603,7 @@ function MainApp() {
         activeTab === 'sheets' ||
         activeTab === 'settings-bimbel' ||
         activeTab === 'access' ||
+        activeTab === 'branch-permissions' ||
         activeTab === 'teamit-guide' ||
         (isFinanceTab && nextFinance === 'none')
       ) {
@@ -4270,7 +4614,9 @@ function MainApp() {
 
     if (
       nextRole === 'pengajar' &&
-      (activeTab === 'access' ||
+      (isInputNavTab(activeTab) ||
+        activeTab === 'access' ||
+        activeTab === 'branch-permissions' ||
         activeTab === 'teamit-guide' ||
         activeTab === 'settings-bimbel' ||
         (isFinanceTab && nextFinance === 'none'))
@@ -4412,6 +4758,7 @@ function MainApp() {
     calendar: 'Jadwal & Google Calendar',
     'settings-bimbel': 'Pengaturan Logo, Profil & Galeri',
     access: 'Hak Akses Peran & Enkripsi',
+    'branch-permissions': 'Izin Admin Cabang & Edit Peserta',
     'teamit-guide': 'Panduan Operasional Team IT',
   };
 
@@ -4441,6 +4788,12 @@ function MainApp() {
         actualRole={userAccount.role}
         activeRoleView={effectiveRoleView}
         canViewFinance={canViewFinance}
+        activeBranchName={effectiveAdminBranchName}
+        simulatedBranchId={simulatedAdminBranchId}
+        branchOptions={branchOptionsForSwitch}
+        onChangeSimulatedBranch={
+          userAccount.role === 'team_it' ? setSimulatedAdminBranchId : undefined
+        }
         onSwitchRoleView={
           userAccount.role === 'team_it' ? handleSwitchRoleView : undefined
         }
@@ -4541,15 +4894,18 @@ function MainApp() {
             {activeTab === 'overview' && (
               <OverviewDashboard
                 roleView={effectiveRoleView}
-                students={students}
-                assessments={assessmentsWithRanks}
+                students={branchFilteredStudents}
+                assessments={branchFilteredAssessments}
                 siteConfig={siteConfig}
-                registrations={registrations}
-                payments={payments}
+                registrations={branchFilteredRegistrations}
+                payments={branchFilteredPayments}
                 canViewFinance={canViewFinance}
                 attendanceActive={attendanceSession.isActive}
+                lockedBranchId={effectiveAdminBranchId}
+                activeBranchName={effectiveAdminBranchName}
                 linkedStudentIds={effectiveLinkedIds}
                 onNavigate={handleNavigate}
+                onStatusToast={showToast}
                 lastSyncedAt={syncConfig?.lastSyncedAt}
                 isDark={isDark}
               />
@@ -4565,8 +4921,8 @@ function MainApp() {
                   currentUid={userAccount.uid}
                   currentUserName={userAccount.displayName}
                   session={attendanceSession}
-                  records={attendanceRecords}
-                  students={students}
+                  records={branchFilteredAttendance}
+                  students={branchFilteredStudents}
                   siteConfig={siteConfig}
                   linkedStudentIds={effectiveLinkedIds}
                   onToggleSession={handleToggleAttendanceSession}
@@ -4587,8 +4943,8 @@ function MainApp() {
                   }
                   roleView={effectiveRoleView}
                   financeAccess={effectiveFinanceAccess}
-                  students={students}
-                  payments={payments}
+                  students={branchFilteredStudents}
+                  payments={branchFilteredPayments}
                   linkedStudentIds={effectiveLinkedIds}
                   onSavePayment={handleSavePayment}
                   onRecordInstallment={handleRecordInstallment}
@@ -4608,12 +4964,14 @@ function MainApp() {
                 <StudentProfilePanel
                   roleView={effectiveRoleView}
                   authMode={authMode}
-                  students={students}
+                  students={branchFilteredStudents}
                   piiMap={piiMap}
-                  registrations={registrations}
+                  registrations={branchFilteredRegistrations}
                   siteConfig={siteConfig}
                   linkedStudentIds={effectiveLinkedIds}
+                  lockedBranchId={effectiveAdminBranchId}
                   canViewFinance={canViewFinance}
+                  canAdminEditBiodata={canAdminEditBiodata}
                   initialStudentId={rapotFocusStudentId}
                   onUpdateStudentBiodata={handleUpdateStudentBiodata}
                   onNavigate={handleNavigate}
@@ -4624,10 +4982,13 @@ function MainApp() {
               <RapotView
                 roleView={effectiveRoleView}
                 authMode={authMode}
-                students={students}
-                assessments={assessmentsWithRanks}
+                canAdminEditBiodata={canAdminEditBiodata}
+                students={branchFilteredStudents}
+                assessments={branchFilteredAssessments}
                 siteConfig={siteConfig}
                 linkedStudentIds={effectiveLinkedIds}
+                lockedBranchId={effectiveAdminBranchId}
+                activeBranchName={effectiveAdminBranchName}
                 initialStudentId={rapotFocusStudentId}
                 focusSection={rapotFocusSection}
                 focusNonce={rapotFocusNonce}
@@ -4635,6 +4996,16 @@ function MainApp() {
                 onSaveTeacherNote={handleSaveTeacherNote}
                 onUpdateStudentNid={handleUpdateStudentNid}
                 onUpdateStudentBiodata={handleUpdateStudentBiodata}
+                onSaveAssessment={
+                  userAccount.role === 'team_it'
+                    ? handleSaveAssessment
+                    : undefined
+                }
+                onDeleteAssessment={
+                  userAccount.role === 'team_it'
+                    ? handleDeleteAssessment
+                    : undefined
+                }
                 onImportNovember2026Roster={handleImportNovember2026Roster}
                 onRequestConfirm={setConfirmDialog}
                 onStatusToast={showToast}
@@ -4647,9 +5018,11 @@ function MainApp() {
                 effectiveRoleView === 'admin' ||
                 effectiveRoleView === 'pengajar') && (
                 <RecapDownloadPanel
-                  students={students}
-                  assessments={assessmentsWithRanks}
+                  students={branchFilteredStudents}
+                  assessments={branchFilteredAssessments}
                   siteConfig={siteConfig}
+                  lockedBranchId={effectiveAdminBranchId}
+                  activeBranchName={effectiveAdminBranchName}
                   onOpenRapot={(sid) => handleNavigate('rapot', sid, 'top')}
                   onStatusToast={showToast}
                 />
@@ -4662,8 +5035,11 @@ function MainApp() {
                 <RegistrationsDashboardPanel
                   roleView={effectiveRoleView}
                   authMode={authMode}
-                  registrations={registrations}
+                  canAdminEditBiodata={canAdminEditBiodata}
+                  registrations={branchFilteredRegistrations}
                   siteConfig={siteConfig}
+                  lockedBranchId={effectiveAdminBranchId}
+                  activeBranchName={effectiveAdminBranchName}
                   onUpdateRegistration={handleUpdateRegistration}
                   onDeleteRegistration={handleDeleteRegistration}
                   onPromoteToStudent={handlePromoteToStudent}
@@ -4674,35 +5050,33 @@ function MainApp() {
                 />
               )}
 
-            {activeInputMode &&
-              (effectiveRoleView === 'team_it' ||
-                effectiveRoleView === 'admin' ||
-                effectiveRoleView === 'pengajar') && (
-                <GradesManagerPanel
-                  key={`${activeInputMode}-${activeKesamaptaanScope}`}
-                  mode={activeInputMode}
-                  kesamaptaanScope={activeKesamaptaanScope}
-                  students={students}
-                  assessments={assessmentsWithRanks}
-                  siteConfig={siteConfig}
-                  readOnly={effectiveRoleView === 'admin'}
-                  onOpenRapot={(sid, section = 'top') =>
-                    handleNavigate('rapot', sid, section)
-                  }
-                  onOpenKebugaranInput={
-                    activeInputMode !== 'KESAMAPTAAN' &&
-                    activeInputMode !== 'PSIKOTES'
-                      ? () => handleNavigate('input-kebugaran-kedinasan')
-                      : undefined
-                  }
-                  onSaveAssessment={handleSaveAssessment}
-                  onImportAssessmentsBatch={handleImportAssessmentsBatch}
-                />
-              )}
+            {activeInputMode && effectiveRoleView === 'team_it' && (
+              <GradesManagerPanel
+                key={`${activeInputMode}-${activeKesamaptaanScope}`}
+                mode={activeInputMode}
+                kesamaptaanScope={activeKesamaptaanScope}
+                students={students}
+                assessments={assessmentsWithRanks}
+                siteConfig={siteConfig}
+                readOnly={false}
+                onOpenRapot={(sid, section = 'top') =>
+                  handleNavigate('rapot', sid, section)
+                }
+                onOpenKebugaranInput={
+                  activeInputMode !== 'KESAMAPTAAN' &&
+                  activeInputMode !== 'PSIKOTES'
+                    ? () => handleNavigate('input-kebugaran-kedinasan')
+                    : undefined
+                }
+                onSaveAssessment={handleSaveAssessment}
+                onDeleteAssessment={handleDeleteAssessment}
+                onRequestConfirm={setConfirmDialog}
+                onImportAssessmentsBatch={handleImportAssessmentsBatch}
+              />
+            )}
 
             {activeTab === 'sheets' &&
               (effectiveRoleView === 'team_it' ||
-                effectiveRoleView === 'admin' ||
                 effectiveRoleView === 'pengajar') && (
                 <SheetsSyncPanel
                   students={students}
@@ -4712,7 +5086,7 @@ function MainApp() {
                   registrations={registrations}
                   attendanceRecords={attendanceRecords}
                   syncConfig={syncConfig}
-                  readOnly={effectiveRoleView === 'admin'}
+                  readOnly={false}
                   onSaveSyncConfig={handleSaveSyncConfig}
                   onPullRowsFromSheet={handlePullRowsFromSheet}
                   onRequestConfirm={setConfirmDialog}
@@ -4720,7 +5094,7 @@ function MainApp() {
                 />
               )}
 
-            {activeTab === 'calendar' && (
+            {activeTab === 'calendar' && effectiveRoleView !== 'admin' && (
               <CalendarPanel
                 roleView={effectiveRoleView}
                 onRequestConfirm={setConfirmDialog}
@@ -4729,10 +5103,10 @@ function MainApp() {
             )}
 
             {activeTab === 'settings-bimbel' &&
-              (effectiveRoleView === 'team_it' || effectiveRoleView === 'admin') && (
+              effectiveRoleView === 'team_it' && (
                 <SiteSettingsPanel
                   siteConfig={siteConfig}
-                  readOnly={effectiveRoleView === 'admin'}
+                  readOnly={false}
                   operationalCounts={{
                     students: students.length,
                     assessments: assessments.length,
@@ -4774,6 +5148,30 @@ function MainApp() {
                 onStatusToast={showToast}
               />
             )}
+
+            {activeTab === 'branch-permissions' &&
+              effectiveRoleView === 'team_it' && (
+                <BranchPermissionsPanel
+                  tempAccounts={tempAccounts}
+                  users={usersList}
+                  students={students}
+                  siteConfig={siteConfig}
+                  onToggleTempAdminEditBiodata={async (
+                    accountId,
+                    canEditBiodata
+                  ) => {
+                    await handleUpdateTempAccount(accountId, {
+                      canEditBiodata,
+                    });
+                  }}
+                  onToggleUserAdminEditBiodata={
+                    handleToggleUserAdminEditBiodata
+                  }
+                  onToggleStudentSelfEdit={handleToggleStudentSelfEdit}
+                  onRevokeAllStudentSelfEdit={handleRevokeAllStudentSelfEdit}
+                  onStatusToast={showToast}
+                />
+              )}
 
             {activeTab === 'teamit-guide' && effectiveRoleView === 'team_it' && (
               <TeamItGuidePanel onStatusToast={showToast} />
