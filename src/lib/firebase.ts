@@ -38,11 +38,31 @@ for (const scope of WORKSPACE_SCOPES) {
   provider.addScope(scope);
 }
 provider.setCustomParameters({
-  prompt: 'select_account',
+  prompt: 'consent select_account',
 });
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+const accessTokenListeners = new Set<(token: string | null) => void>();
+
+function notifyAccessTokenListeners(token: string | null): void {
+  accessTokenListeners.forEach((listener) => {
+    try {
+      listener(token);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export const subscribeAccessToken = (
+  listener: (token: string | null) => void
+): (() => void) => {
+  accessTokenListeners.add(listener);
+  return () => {
+    accessTokenListeners.delete(listener);
+  };
+};
 
 export async function testConnection(): Promise<void> {
   try {
@@ -70,6 +90,7 @@ export const initAuth = (
       }
     } else {
       cachedAccessToken = null;
+      notifyAccessTokenListeners(null);
       if (onAuthFailure) onAuthFailure();
     }
   });
@@ -87,6 +108,7 @@ export const googleSignIn = async (): Promise<{
       throw new Error('Gagal mendapatkan token akses Google Workspace.');
     }
     cachedAccessToken = credential.accessToken;
+    notifyAccessTokenListeners(cachedAccessToken);
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
     const code =
@@ -124,6 +146,7 @@ export const getAccessToken = async (): Promise<string | null> => {
 export const logout = async (): Promise<void> => {
   await auth.signOut();
   cachedAccessToken = null;
+  notifyAccessTokenListeners(null);
 };
 
 export enum OperationType {

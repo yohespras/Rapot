@@ -14,9 +14,6 @@ export function getDefaultFinanceAccessForRole(
   role: UserRole
 ): FinanceAccessLevel {
   if (role === 'team_it' || role === 'bendahara') return 'manage';
-  if (role === 'murid' || role === 'orang_tua') {
-    return 'view';
-  }
   return 'none';
 }
 
@@ -33,6 +30,7 @@ export function resolveEffectiveFinanceAccess(params: {
     isCentralAdmin = false,
   } = params;
 
+  if (roleView === 'murid' || roleView === 'orang_tua') return 'none';
   if (roleView === 'team_it') return 'manage';
   if (roleView === 'admin') return isCentralAdmin ? 'manage' : 'none';
 
@@ -43,8 +41,7 @@ export function resolveEffectiveFinanceAccess(params: {
 
   // When Team IT previews a role view:
   if (roleView === 'bendahara') return 'manage';
-  if (roleView === 'pengajar') return 'none';
-  return 'view';
+  return 'none';
 }
 
 export function formatRupiah(amount: number): string {

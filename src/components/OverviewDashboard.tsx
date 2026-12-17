@@ -47,6 +47,7 @@ import { NavTab } from './Sidebar';
 interface OverviewDashboardProps {
   roleView: UserRole;
   isCentralAdmin?: boolean;
+  canAdminEditGrades?: boolean;
   students: Student[];
   assessments: Assessment[];
   siteConfig?: SiteConfigData;
@@ -66,6 +67,7 @@ interface OverviewDashboardProps {
 export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   roleView,
   isCentralAdmin = false,
+  canAdminEditGrades = false,
   students,
   assessments,
   siteConfig,
@@ -120,7 +122,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const effectiveRankBranch = lockedBranchId || rankBranchFilter;
   const isLearnerSide = roleView === 'murid' || roleView === 'orang_tua';
   const canInputGrades =
-    roleView === 'team_it' || (roleView === 'admin' && isCentralAdmin);
+    roleView === 'team_it' ||
+    (roleView === 'admin' && (isCentralAdmin || Boolean(canAdminEditGrades)));
   const canOpenAttendance =
     roleView === 'team_it' ||
     roleView === 'admin' ||
@@ -333,6 +336,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         : 'Dasbor Pemantauan Admin (Cabang + Absensi)',
       subtitle: isCentralAdmin
         ? 'Kontrol operasional penuh semua cabang: input & edit nilai rapot, kelola pendaftaran, biodata/NID, pembayaran, absensi barcode, dan unduh rapot PDF.'
+        : canAdminEditGrades
+        ? activeBranchName
+          ? `Kelola peserta ${activeBranchName}, input & koreksi nilai cabang (sesuai izin Team IT), biodata/NID, absensi barcode, dan unduh rapot PDF resmi.`
+          : 'Pemantauan peserta cabang, input & koreksi nilai cabang (sesuai izin Team IT), biodata/NID, absensi barcode, dan unduh rapot PDF resmi.'
         : activeBranchName
         ? `Menampilkan peserta terdaftar pada ${activeBranchName}, kelola biodata/NID cabang, absensi barcode, dan unduh rapot PDF resmi.`
         : 'Pemantauan peserta terdaftar sesuai cabang, kelola biodata/NID, absensi barcode, dan unduh rapot PDF resmi.',
@@ -424,7 +431,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </span>
             </button>
           )}
-          {canViewFinance && (
+          {!isLearnerSide && canViewFinance && (
             <button
               type="button"
               onClick={() => onNavigate('payments')}
@@ -549,7 +556,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
       )}
 
-      {canViewFinance && (
+      {!isLearnerSide && canViewFinance && (
         <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0 flex-1">
             <Wallet className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />

@@ -16,6 +16,74 @@ export class WorkspaceAuthError extends Error {
   }
 }
 
+async function parseGoogleErrorDetail(res: Response): Promise<{
+  message: string;
+  reasons: string[];
+}> {
+  const raw = await res.text();
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: {
+        message?: string;
+        status?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+        details?: Array<{ reason?: string }>;
+      };
+    };
+    const reasons: string[] = [];
+    if (parsed.error?.status) reasons.push(parsed.error.status);
+    parsed.error?.errors?.forEach((e) => {
+      if (e.reason) reasons.push(e.reason);
+    });
+    parsed.error?.details?.forEach((d) => {
+      if (d.reason) reasons.push(d.reason);
+    });
+    return {
+      message: parsed.error?.message || raw,
+      reasons,
+    };
+  } catch {
+    return { message: raw, reasons: [] };
+  }
+}
+
+function buildGoogleAuthErrorMessage(
+  status: number,
+  detail: { message: string; reasons: string[] }
+): string {
+  const msg = detail.message || '';
+  const reasons = detail.reasons || [];
+
+  if (
+    reasons.includes('SERVICE_DISABLED') ||
+    reasons.includes('accessNotConfigured') ||
+    /has not been used in project|is disabled/i.test(msg)
+  ) {
+    return `Google Sheets / Drive API belum diaktifkan di Google Cloud Console untuk project ini (${msg}). Aktifkan Google Sheets API & Google Drive API lalu klik "Hubungkan Google Workspace" ulang.`;
+  }
+  if (
+    reasons.includes('insufficientPermissions') ||
+    reasons.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
+    /insufficient authentication scopes/i.test(msg)
+  ) {
+    return 'Izin akses Google Drive & Sheets belum dicentang penuh saat login. Klik "Hubungkan Google Workspace" dan centang seluruh kotak izin Drive & Sheets.';
+  }
+  if (status === 401) {
+    return 'Sesi token Google Workspace sudah kedaluwarsa. Klik "Hubungkan Google Workspace" untuk login ulang.';
+  }
+  return `Akses Google Workspace ditolak (${status}): ${
+    msg || 'Pastikan akun Google yang terhubung memiliki akses ke file Spreadsheet.'
+  }`;
+}
+
+export function extractSpreadsheetId(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch?.[1]) return urlMatch[1];
+  return trimmed.split(/[/?#]/)[0].trim();
+}
+
 async function workspaceFetch<T>(
   url: string,
   accessToken: string | null,
@@ -23,7 +91,7 @@ async function workspaceFetch<T>(
 ): Promise<T> {
   if (!accessToken) {
     throw new WorkspaceAuthError(
-      'Sesi akses Google Workspace belum aktif. Silakan klik "Hubungkan Ulang Google Workspace" untuk memperoleh izin akses.'
+      'Sesi akses Google Workspace belum aktif. Silakan klik "Hubungkan Google Workspace" untuk memperoleh izin akses.'
     );
   }
 
@@ -36,9 +104,8 @@ async function workspaceFetch<T>(
   });
 
   if (res.status === 401 || res.status === 403) {
-    throw new WorkspaceAuthError(
-      'Token Google Workspace kedaluwarsa atau izin tidak mencukupi. Silakan masuk ulang dengan akun Google Anda.'
-    );
+    const detail = await parseGoogleErrorDetail(res);
+    throw new WorkspaceAuthError(buildGoogleAuthErrorMessage(res.status, detail));
   }
 
   if (!res.ok) {
@@ -115,7 +182,8 @@ export async function uploadPdfToDrive(
   );
 
   if (res.status === 401 || res.status === 403) {
-    throw new WorkspaceAuthError('Token Google Drive kedaluwarsa. Silakan autentikasi ulang.');
+    const detail = await parseGoogleErrorDetail(res);
+    throw new WorkspaceAuthError(buildGoogleAuthErrorMessage(res.status, detail));
   }
 
   if (!res.ok) {
@@ -152,7 +220,7 @@ export async function readSheetValues(
   accessToken: string | null,
   spreadsheetId: string,
   sheetTitle: string,
-  rangeSuffix = 'A1:U300'
+  rangeSuffix = 'A1:AA500'
 ): Promise<string[][]> {
   const encodedRange = encodeURIComponent(`'${sheetTitle}'!${rangeSuffix}`);
   const data = await workspaceFetch<{ values?: string[][] }>(
@@ -248,6 +316,14 @@ export function buildAssessmentBackupRows(
     'CATATAN_PEMBINA',
     'CABANG',
     'RANKING_CABANG',
+    'TWK',
+    'TIU',
+    'TKP',
+    'SKD_TOTAL',
+    'KEBUGARAN',
+    'KESEHATAN',
+    'WAWANCARA',
+    'STATUS_KELULUSAN',
   ];
   const body = assessments.map((a) => [
     a.id,
@@ -269,6 +345,14 @@ export function buildAssessmentBackupRows(
     a.teacherNotes || '',
     a.branchName || 'Sekretariat Pusat',
     a.branchRanking ?? a.ranking,
+    a.twk ?? '',
+    a.tiu ?? '',
+    a.tkp ?? '',
+    a.skdTotal ?? '',
+    a.kebugaran ?? '',
+    a.kesehatan ?? '',
+    a.wawancara ?? '',
+    a.statusKelulusan || '',
   ]);
   return [header, ...body];
 }

@@ -26,6 +26,7 @@ import {
   backupAllWorkspaceDataToSheets,
   buildAssessmentBackupRows,
   createMasterSpreadsheet,
+  extractSpreadsheetId,
   getSpreadsheetTabs,
   listDriveReports,
   listDriveSpreadsheets,
@@ -56,6 +57,7 @@ interface SheetsSyncPanelProps {
   readOnly?: boolean;
   authMode?: 'google' | 'temp';
   workspaceConnected?: boolean;
+  onWorkspaceConnected?: () => void;
 }
 
 export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
@@ -73,6 +75,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   readOnly = false,
   authMode = 'google',
   workspaceConnected = false,
+  onWorkspaceConnected,
 }) => {
   const [spreadsheets, setSpreadsheets] = useState<WorkspaceSpreadsheet[]>([]);
   const [driveFiles, setDriveFiles] = useState<WorkspaceSpreadsheet[]>([]);
@@ -82,6 +85,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   const [selectedTitle, setSelectedTitle] = useState(
     syncConfig?.spreadsheetTitle || ''
   );
+  const [manualSheetInput, setManualSheetInput] = useState('');
   const [sheetTabs, setSheetTabs] = useState<string[]>([]);
   const [selectedTab, setSelectedTab] = useState(syncConfig?.sheetName || '');
   const [autoSync, setAutoSync] = useState(syncConfig?.autoSyncEnabled ?? true);
@@ -106,8 +110,13 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
   const loadDriveFiles = async () => {
     setLoadingDrive(true);
     setNeedsReauth(false);
+    setReauthError(null);
     try {
       const token = await getAccessToken();
+      if (!token) {
+        setNeedsReauth(true);
+        return;
+      }
       const [sheets, reports] = await Promise.all([
         listDriveSpreadsheets(token),
         listDriveReports(token),
@@ -117,6 +126,8 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
     } catch (err) {
       if (err instanceof WorkspaceAuthError) {
         setNeedsReauth(true);
+        setReauthError(err.message);
+        onStatusToast(err.message, 'error');
       } else {
         onStatusToast(
           err instanceof Error
@@ -140,13 +151,15 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
     try {
       const token = await getAccessToken();
       const meta = await getSpreadsheetTabs(token, sheetId);
+      const resolvedTitle = meta.title || title || 'Master Data Bintang Cendikia';
+      setSelectedTitle(resolvedTitle);
       setSheetTabs(meta.sheetTitles);
       const firstTab = meta.sheetTitles[0] || BACKUP_SHEET_TABS.assessments;
       setSelectedTab(firstTab);
       if (!readOnly) {
         await onSaveSyncConfig({
           spreadsheetId: sheetId,
-          spreadsheetTitle: title || 'Master Data Bintang Cendikia',
+          spreadsheetTitle: resolvedTitle,
           sheetName: firstTab,
           autoSyncEnabled: autoSync,
           autoBackupMidnight,
@@ -154,15 +167,36 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
           lastSyncedAt: syncConfig?.lastSyncedAt || '',
         });
       }
+      onStatusToast(`Spreadsheet "${resolvedTitle}" berhasil ditautkan.`, 'success');
     } catch (err) {
       if (err instanceof WorkspaceAuthError) {
         setNeedsReauth(true);
+        setReauthError(err.message);
+        onStatusToast(err.message, 'error');
       } else {
         onStatusToast(
           err instanceof Error ? err.message : 'Gagal membaca tab spreadsheet.',
           'error'
         );
       }
+    }
+  };
+
+  const handleLinkManualSpreadsheet = async () => {
+    const parsedId = extractSpreadsheetId(manualSheetInput);
+    if (!parsedId) {
+      onStatusToast(
+        'Tempelkan Link Google Spreadsheet atau ID Spreadsheet yang valid.',
+        'error'
+      );
+      return;
+    }
+    setSyncing(true);
+    try {
+      await handleSelectSpreadsheet(parsedId, 'Spreadsheet Tertaut');
+      setManualSheetInput('');
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -196,6 +230,8 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
     } catch (err) {
       if (err instanceof WorkspaceAuthError) {
         setNeedsReauth(true);
+        setReauthError(err.message);
+        onStatusToast(err.message, 'error');
       } else {
         onStatusToast(
           err instanceof Error
@@ -260,6 +296,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
           if (err instanceof WorkspaceAuthError) {
             setNeedsReauth(true);
             setReauthError(err.message);
+            onStatusToast(err.message, 'error');
           } else {
             onStatusToast(
               err instanceof Error
@@ -339,6 +376,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
           if (err instanceof WorkspaceAuthError) {
             setNeedsReauth(true);
             setReauthError(err.message);
+            onStatusToast(err.message, 'error');
           } else {
             onStatusToast(
               err instanceof Error
@@ -358,6 +396,7 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
     setReauthError(null);
     try {
       await googleSignIn();
+      onWorkspaceConnected?.();
       await loadDriveFiles();
       onStatusToast('Koneksi Google Workspace aktif kembali.', 'success');
     } catch (err) {
@@ -539,6 +578,11 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
                 className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
                 <option value="">-- Pilih Spreadsheet --</option>
+                {selectedId && !spreadsheets.some((s) => s.id === selectedId) && (
+                  <option value={selectedId}>
+                    {selectedTitle || `Spreadsheet (${selectedId.slice(0, 12)}...)`}
+                  </option>
+                )}
                 {spreadsheets.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
@@ -571,6 +615,31 @@ export const SheetsSyncPanel: React.FC<SheetsSyncPanelProps> = ({
               </select>
             </div>
           </div>
+
+          {!readOnly && (
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Atau Tautkan Langsung via Link / ID Google Spreadsheet
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={manualSheetInput}
+                  onChange={(e) => setManualSheetInput(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/... atau ID Spreadsheet"
+                  className="flex-1 px-3 py-2 text-xs sm:text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={syncing || !manualSheetInput.trim()}
+                  onClick={handleLinkManualSpreadsheet}
+                  className="px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] disabled:opacity-50 whitespace-nowrap"
+                >
+                  Tautkan Link / ID
+                </button>
+              </div>
+            </div>
+          )}
 
           {!readOnly && (
             <div className="flex flex-wrap items-center gap-3 pt-2">

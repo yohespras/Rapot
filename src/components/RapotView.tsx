@@ -328,6 +328,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const [editPsiKecerdasan, setEditPsiKecerdasan] = useState('');
   const [editPsiKepribadian, setEditPsiKepribadian] = useState('');
   const [editPsiKecermatan, setEditPsiKecermatan] = useState('');
+  const [editTwk, setEditTwk] = useState('0');
+  const [editTiu, setEditTiu] = useState('0');
+  const [editTkp, setEditTkp] = useState('0');
   const [editSkdTotal, setEditSkdTotal] = useState('0');
   const [editKesehatan, setEditKesehatan] = useState('MS');
   const [editPsikotes, setEditPsikotes] = useState('MS');
@@ -874,6 +877,21 @@ export const RapotView: React.FC<RapotViewProps> = ({
         a.skdTotal ?? (a.twk ?? 0) + (a.tiu ?? 0) + (a.tkp ?? 0);
       return [
         {
+          komponen: 'TWK',
+          nilai: currentAssessment.twk ?? 0,
+          sebelumnya: comparePrev ? comparePrev.twk ?? 0 : undefined,
+        },
+        {
+          komponen: 'TIU',
+          nilai: currentAssessment.tiu ?? 0,
+          sebelumnya: comparePrev ? comparePrev.tiu ?? 0 : undefined,
+        },
+        {
+          komponen: 'TKP',
+          nilai: currentAssessment.tkp ?? 0,
+          sebelumnya: comparePrev ? comparePrev.tkp ?? 0 : undefined,
+        },
+        {
           komponen: 'Total SKD',
           nilai: getSkdTotalVal(currentAssessment),
           sebelumnya: comparePrev ? getSkdTotalVal(comparePrev) : undefined,
@@ -1220,6 +1238,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
     setEditPsiKecermatan(
       item.psikotesKecermatan !== undefined ? String(item.psikotesKecermatan) : ''
     );
+    setEditTwk(String(item.twk ?? 0));
+    setEditTiu(String(item.tiu ?? 0));
+    setEditTkp(String(item.tkp ?? 0));
     setEditSkdTotal(
       String(
         item.skdTotal ?? (item.twk ?? 0) + (item.tiu ?? 0) + (item.tkp ?? 0)
@@ -1335,7 +1356,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
               : 'PROSES',
         };
       } else {
-        const skdTotal = Number(editSkdTotal) || 0;
+        const twk = Number(editTwk) || 0;
+        const tiu = Number(editTiu) || 0;
+        const tkp = Number(editTkp) || 0;
+        const sumSkd = twk + tiu + tkp;
+        const skdTotal =
+          sumSkd > 0 ? sumSkd : Number(editSkdTotal) || editingAssessment.skdTotal || 0;
         const kebTrim = editKebugaran.trim();
         const kebugaran =
           kebTrim !== '' && !Number.isNaN(Number(kebTrim))
@@ -1348,9 +1374,12 @@ export const RapotView: React.FC<RapotViewProps> = ({
         );
         updatedPayload = {
           ...updatedPayload,
+          twk,
+          tiu,
+          tkp,
           skdTotal,
           kesehatan: editKesehatan.trim() || 'MS',
-          psikotes: editPsikotes.trim() || 'MS',
+          psikotes: '',
           kebugaran,
           wawancara,
           finalScore: total,
@@ -1600,82 +1629,155 @@ export const RapotView: React.FC<RapotViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Total SKD
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={editSkdTotal}
-                    onChange={(e) => setEditSkdTotal(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  />
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      TWK
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={150}
+                      value={editTwk}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditTwk(val);
+                        setEditSkdTotal(
+                          String(
+                            (Number(val) || 0) +
+                              (Number(editTiu) || 0) +
+                              (Number(editTkp) || 0)
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      TIU
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={175}
+                      value={editTiu}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditTiu(val);
+                        setEditSkdTotal(
+                          String(
+                            (Number(editTwk) || 0) +
+                              (Number(val) || 0) +
+                              (Number(editTkp) || 0)
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      TKP
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={225}
+                      value={editTkp}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditTkp(val);
+                        setEditSkdTotal(
+                          String(
+                            (Number(editTwk) || 0) +
+                              (Number(editTiu) || 0) +
+                              (Number(val) || 0)
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Total SKD (Otomatis)
+                    </label>
+                    <input
+                      type="number"
+                      readOnly
+                      value={
+                        (Number(editTwk) || 0) +
+                          (Number(editTiu) || 0) +
+                          (Number(editTkp) || 0) >
+                        0
+                          ? (Number(editTwk) || 0) +
+                            (Number(editTiu) || 0) +
+                            (Number(editTkp) || 0)
+                          : Number(editSkdTotal) || 0
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono font-semibold bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-lg text-[#0F4C81] dark:text-sky-300"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Kebugaran
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={editKebugaran}
-                    placeholder="Kosong (Menunggu Kesamaptaan)"
-                    onChange={(e) => setEditKebugaran(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Wawancara
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={editWawancara}
-                    onChange={(e) => setEditWawancara(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Kesehatan
-                  </label>
-                  <input
-                    type="text"
-                    value={editKesehatan}
-                    onChange={(e) => setEditKesehatan(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Psikotes
-                  </label>
-                  <input
-                    type="text"
-                    value={editPsikotes}
-                    onChange={(e) => setEditPsikotes(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Status Kelulusan
-                  </label>
-                  <select
-                    value={editStatusKelulusan}
-                    onChange={(e) =>
-                      setEditStatusKelulusan(e.target.value as GraduationStatus)
-                    }
-                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  >
-                    <option value="P/L">P/L (Lulus)</option>
-                    <option value="MS">MS (Memenuhi Syarat)</option>
-                    <option value="PROSES">PROSES</option>
-                    <option value="TL">TL (Tidak Lulus)</option>
-                  </select>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Kebugaran
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editKebugaran}
+                      placeholder="Kosong (Menunggu Kesamaptaan)"
+                      onChange={(e) => setEditKebugaran(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Wawancara
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editWawancara}
+                      onChange={(e) => setEditWawancara(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Kesehatan
+                    </label>
+                    <input
+                      type="text"
+                      value={editKesehatan}
+                      onChange={(e) => setEditKesehatan(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Status Kelulusan
+                    </label>
+                    <select
+                      value={editStatusKelulusan}
+                      onChange={(e) =>
+                        setEditStatusKelulusan(e.target.value as GraduationStatus)
+                      }
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="P/L">P/L (Lulus)</option>
+                      <option value="MS">MS (Memenuhi Syarat)</option>
+                      <option value="PROSES">PROSES</option>
+                      <option value="TL">TL (Tidak Lulus)</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             )}
@@ -3628,9 +3730,11 @@ export const RapotView: React.FC<RapotViewProps> = ({
                         </>
                       ) : (
                         <>
+                          <th className="py-2.5 px-2 text-right">TWK</th>
+                          <th className="py-2.5 px-2 text-right">TIU</th>
+                          <th className="py-2.5 px-2 text-right">TKP</th>
                           <th className="py-2.5 px-2 text-right">Total SKD</th>
                           <th className="py-2.5 px-2 text-center">Kesehatan</th>
-                          <th className="py-2.5 px-2 text-center">Psikotes</th>
                           <th className="py-2.5 px-2 text-right">Kebugaran</th>
                           <th className="py-2.5 px-2 text-right">Wawancara</th>
                           <th className="py-2.5 pl-2 text-right">Akhir</th>
@@ -3704,6 +3808,15 @@ export const RapotView: React.FC<RapotViewProps> = ({
                       </>
                     ) : (
                       <>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums">
+                          {row.twk ?? '-'}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums">
+                          {row.tiu ?? '-'}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums">
+                          {row.tkp ?? '-'}
+                        </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums font-semibold">
                           {row.skdTotal ??
                             (row.twk !== undefined ||
@@ -3714,9 +3827,6 @@ export const RapotView: React.FC<RapotViewProps> = ({
                         </td>
                         <td className="py-3 px-2 text-center text-xs font-semibold">
                           {row.kesehatan || '-'}
-                        </td>
-                        <td className="py-3 px-2 text-center text-xs font-semibold">
-                          {row.psikotes || '-'}
                         </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums">
                           {row.kebugaran?.toFixed(2) ?? '-'}

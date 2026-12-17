@@ -68,6 +68,7 @@ interface SidebarProps {
   actualRole: UserRole;
   activeRoleView: UserRole;
   isCentralAdmin?: boolean;
+  canAdminEditGrades?: boolean;
   canViewFinance?: boolean;
   activeBranchName?: string;
   simulatedBranchId?: string;
@@ -108,6 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   actualRole,
   activeRoleView,
   isCentralAdmin = false,
+  canAdminEditGrades = false,
   canViewFinance = false,
   activeBranchName,
   simulatedBranchId = 'ALL',
@@ -174,7 +176,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'payments',
       label: 'Pembayaran & Biaya',
       icon: Wallet,
-      roles: ['team_it', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'bendahara', 'pengajar'],
       group: 'main',
       requiresFinanceAccess: true,
     },
@@ -182,7 +184,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'payment-table',
       label: 'Tabel Pembayaran',
       icon: Table2,
-      roles: ['team_it', 'bendahara', 'pengajar', 'murid', 'orang_tua'],
+      roles: ['team_it', 'bendahara', 'pengajar'],
       group: 'main',
       requiresFinanceAccess: true,
     },
@@ -275,10 +277,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isNavVisible = (item: NavItemConfig) => {
     const centralAdminOperational =
       activeRoleView === 'admin' && isCentralAdmin && item.group !== 'system';
+    const branchAdminGradeEdit =
+      activeRoleView === 'admin' &&
+      Boolean(canAdminEditGrades) &&
+      item.group === 'input';
     const roleAllowed =
-      item.roles.includes(activeRoleView) || centralAdminOperational;
+      item.roles.includes(activeRoleView) ||
+      centralAdminOperational ||
+      branchAdminGradeEdit;
     if (item.requiresFinanceAccess) {
-      return canViewFinance && roleAllowed;
+      return (
+        activeRoleView !== 'murid' &&
+        activeRoleView !== 'orang_tua' &&
+        canViewFinance &&
+        roleAllowed
+      );
     }
     return roleAllowed;
   };

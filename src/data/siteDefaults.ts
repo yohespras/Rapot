@@ -422,28 +422,17 @@ export const DEFAULT_SITE_CONFIG: SiteConfigData = {
   ],
   branches: [
     {
-      id: 'cabang-panam',
-      name: 'Cabang Panam (Tampan)',
-      address: 'Kawasan Jl. HR. Soebrantas, Kec. Tuah Madani / Tampan, Pekanbaru',
-      latitude: 0.466812,
-      longitude: 101.38421,
+      id: 'man-3-nganjuk',
+      name: 'MAN 3 Nganjuk',
+      address:
+        '7XWX+6JF, Jl. Bolawi No.49, Baleturi, Kec. Prambon, Kabupaten Nganjuk, Jawa Timur 64484',
+      latitude: -7.704497,
+      longitude: 111.999002,
       locationNotes:
-        'Titik template cabang wilayah Pekanbaru Barat (sesuaikan titik GPS & alamat ruko di Pengaturan Admin).',
-      phone: '(0761) 841-9201',
-      whatsapp: '6281270001921',
-      operatingHours: 'Senin – Sabtu · 08.00 – 17.30 WIB',
-    },
-    {
-      id: 'cabang-marpoyan',
-      name: 'Cabang Marpoyan (Sudirman Selatan)',
-      address: 'Kawasan Jl. Kaharuddin Nasution, Kec. Marpoyan Damai, Pekanbaru',
-      latitude: 0.46194,
-      longitude: 101.44962,
-      locationNotes:
-        'Titik template cabang wilayah Pekanbaru Selatan (sesuaikan titik GPS & alamat lengkap di Pengaturan Admin).',
-      phone: '(0761) 841-9202',
-      whatsapp: '6281270001922',
-      operatingHours: 'Senin – Sabtu · 08.00 – 17.30 WIB',
+        'Cabang MAN 3 Nganjuk — Jl. Bolawi No.49, Baleturi, Kec. Prambon, Kabupaten Nganjuk, Jawa Timur 64484.',
+      phone: '-',
+      whatsapp: '',
+      operatingHours: 'Senin – Sabtu · 07.00 – 17.30 WIB',
     },
   ],
   formFields: DEFAULT_FORM_FIELDS,
@@ -496,25 +485,43 @@ export function mergeSiteConfig(raw?: Partial<SiteConfigData> | null): SiteConfi
     ? raw.trainingSchedule
     : DEFAULT_SITE_CONFIG.trainingSchedule;
 
-  const sanitizedBranches: BimbelBranch[] = Array.isArray(raw.branches)
-    ? raw.branches.map((b) => ({
-        ...b,
-        latitude:
-          typeof b.latitude === 'number' &&
-          Number.isFinite(b.latitude) &&
-          b.latitude >= -90 &&
-          b.latitude <= 90
-            ? b.latitude
-            : DEFAULT_SITE_CONFIG.profile.latitude || 0.507068,
-        longitude:
-          typeof b.longitude === 'number' &&
-          Number.isFinite(b.longitude) &&
-          b.longitude >= -180 &&
-          b.longitude <= 180
-            ? b.longitude
-            : DEFAULT_SITE_CONFIG.profile.longitude || 101.447779,
-      }))
+  const rawBranches = Array.isArray(raw.branches) ? raw.branches : null;
+  const hasLegacyTemplateBranches = Boolean(
+    rawBranches?.some(
+      (b) => b?.id === 'cabang-panam' || b?.id === 'cabang-marpoyan'
+    )
+  );
+  const hasMan3Nganjuk = Boolean(
+    rawBranches?.some((b) => b?.id === 'man-3-nganjuk')
+  );
+  const normalizedBranches = rawBranches
+    ? hasLegacyTemplateBranches && !hasMan3Nganjuk
+      ? [
+          ...DEFAULT_SITE_CONFIG.branches,
+          ...rawBranches.filter(
+            (b) => b?.id !== 'cabang-panam' && b?.id !== 'cabang-marpoyan'
+          ),
+        ]
+      : rawBranches
     : DEFAULT_SITE_CONFIG.branches;
+
+  const sanitizedBranches: BimbelBranch[] = normalizedBranches.map((b) => ({
+    ...b,
+    latitude:
+      typeof b.latitude === 'number' &&
+      Number.isFinite(b.latitude) &&
+      b.latitude >= -90 &&
+      b.latitude <= 90
+        ? b.latitude
+        : DEFAULT_SITE_CONFIG.branches[0]?.latitude ?? -7.704497,
+    longitude:
+      typeof b.longitude === 'number' &&
+      Number.isFinite(b.longitude) &&
+      b.longitude >= -180 &&
+      b.longitude <= 180
+        ? b.longitude
+        : DEFAULT_SITE_CONFIG.branches[0]?.longitude ?? 111.999002,
+  }));
 
   return {
     id: 'public',
@@ -551,100 +558,4 @@ export function mergeSiteConfig(raw?: Partial<SiteConfigData> | null): SiteConfi
   };
 }
 
-const DEMO_SAMPLE_PHOTO_PUTRA =
-  "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 400'%3E%3Crect width='300' height='400' fill='%23C81E1E'/%3E%3Cpath d='M52 400c6-72 44-114 98-114s92 42 98 114H52z' fill='%230F172A'/%3E%3Cpath d='M118 286h64l-14 48h-36l-14-48z' fill='%23FFFFFF'/%3E%3Cpath d='M143 306h14l5 94h-24l5-94z' fill='%230F4C81'/%3E%3Ccircle cx='150' cy='168' r='64' fill='%23F1C29B'/%3E%3Cpath d='M86 158c0-46 30-74 64-74s64 26 64 70c-12-20-34-30-64-30-28 0-50 10-64 34z' fill='%231E293B'/%3E%3Crect x='132' y='224' width='36' height='66' rx='14' fill='%23E8B48A'/%3E%3C/svg%3E";
-
-const DEMO_SAMPLE_PHOTO_PUTRI =
-  "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 400'%3E%3Crect width='300' height='400' fill='%23C81E1E'/%3E%3Cpath d='M48 400c8-78 46-122 102-122s94 44 102 122H48z' fill='%230F172A'/%3E%3Cpath d='M84 176c0-54 30-94 66-94s66 40 66 94v124c-20 14-42 20-66 20s-46-6-66-20V176z' fill='%23F8FAFC'/%3E%3Ccircle cx='150' cy='174' r='54' fill='%23F1C29B'/%3E%3Cpath d='M92 174c0-48 26-84 58-84s58 36 58 84c-14-24-36-34-58-34s-44 10-58 34z' fill='%23E2E8F0'/%3E%3Cpath d='M108 264h84l-18 68h-48l-18-68z' fill='%230F4C81'/%3E%3C/svg%3E";
-
-export const DEMO_SAMPLE_REGISTRATIONS: StudentRegistration[] = [
-  {
-    id: 'reg-demo-001',
-    nid: '032-11-2026',
-    registrationOrder: 32,
-    registeredAtIso: '2026-11-28T09:15:00Z',
-    branchId: 'pusat',
-    branchName: 'Sekretariat Pusat',
-    program: 'POLRI',
-    gender: 'PUTRA',
-    fullName: 'Muhammad Farhan Al-Rasyid',
-    birthPlace: 'Pekanbaru',
-    birthDate: '2006-08-18',
-    birthPlaceDate: 'Pekanbaru, 18 Agustus 2006',
-    ethnicity: 'Melayu',
-    religion: 'Islam',
-    address: 'Jl. Soekarno Hatta No. 42, Kel. Delima, Kec. Tampan, Pekanbaru',
-    phone: '081268881102',
-    parentPhone: '081371220091',
-    email: 'farhan.rasyid@email.com',
-    fatherName: 'H. Syamsul Bahri',
-    fatherJob: 'Wiraswasta',
-    motherName: 'Nurhayati, S.Pd.',
-    motherJob: 'Guru SD',
-    siblingNames: 'Alya Putri (16 th), Zaki Pratama (11 th)',
-    schoolStatus: 'LULUS',
-    schoolDetail: 'SMAN 8 Pekanbaru · Lulus 2025',
-    educationHistory: {
-      sd: 'SDN 012 Pekanbaru',
-      sdYear: '2019',
-      smp: 'SMPN 4 Pekanbaru',
-      smpYear: '2022',
-      sma: 'SMAN 8 Pekanbaru',
-      smaYear: '2025',
-      pt: '-',
-      ptYear: '-',
-    },
-    courses: ['Bimbingan Renang Dasar 2024', 'Kursus Bahasa Inggris'],
-    achievements: ['Juara 2 Lari 5K Pelajar Kota Pekanbaru 2024', 'Paskibraka Kota 2024'],
-    photoDataUrl: DEMO_SAMPLE_PHOTO_PUTRA,
-    customFields: {},
-    status: 'BARU',
-    authorizedUids: [],
-    createdAt: '2026-11-28T09:15:00Z',
-  },
-  {
-    id: 'reg-demo-002',
-    nid: '031-11-2026',
-    registrationOrder: 31,
-    registeredAtIso: '2026-11-25T14:20:00Z',
-    branchId: 'cabang-panam',
-    branchName: 'Cabang Panam (Tampan)',
-    program: 'KEDINASAN',
-    gender: 'PUTRI',
-    fullName: 'Putri Salsabila Ramadhani',
-    birthPlace: 'Bukittinggi',
-    birthDate: '2007-10-04',
-    birthPlaceDate: 'Bukittinggi, 04 Oktober 2007',
-    ethnicity: 'Minang',
-    religion: 'Islam',
-    address: 'Jl. Diponegoro No. 15, Kec. Sail, Pekanbaru',
-    phone: '082174009211',
-    parentPhone: '081275443310',
-    email: 'putri.salsa@email.com',
-    fatherName: 'Drs. Irwan Effendi',
-    fatherJob: 'ASN Pemda',
-    motherName: 'Rahmawati',
-    motherJob: 'Ibu Rumah Tangga',
-    siblingNames: 'Fajar Ramadhan (21 th)',
-    schoolStatus: 'MASIH_SEKOLAH',
-    schoolDetail: 'SMAN 1 Pekanbaru · Kelas XII IPA',
-    educationHistory: {
-      sd: 'SD Muhammadiyah 1',
-      sdYear: '2020',
-      smp: 'SMPN 1 Pekanbaru',
-      smpYear: '2023',
-      sma: 'SMAN 1 Pekanbaru (Aktif)',
-      smaYear: '2026',
-      pt: '-',
-      ptYear: '-',
-    },
-    courses: ['Olimpiade Matematika Tingkat Kota'],
-    achievements: ['Finalis KSN Matematika Provinsi Riau 2025'],
-    photoDataUrl: DEMO_SAMPLE_PHOTO_PUTRI,
-    customFields: {},
-    status: 'DITERIMA',
-    adminNotes: 'Berkas lengkap, pas photo background merah valid.',
-    authorizedUids: [],
-    createdAt: '2026-11-25T14:20:00Z',
-  },
-];
+export const DEMO_SAMPLE_REGISTRATIONS: StudentRegistration[] = [];

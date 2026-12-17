@@ -1100,9 +1100,11 @@ async function appendStudentReportToDoc(
             [
               'Periode',
               'Peringkat',
+              'TWK',
+              'TIU',
+              'TKP',
               'Total SKD',
               'Kesehatan',
-              'Psikotes',
               'Kebugaran',
               'Wawancara',
               'Nilai Akhir',
@@ -1128,9 +1130,11 @@ async function appendStudentReportToDoc(
             return [
               row.periodLabel,
               `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
+              row.twk !== undefined ? String(row.twk) : '-',
+              row.tiu !== undefined ? String(row.tiu) : '-',
+              row.tkp !== undefined ? String(row.tkp) : '-',
               totalSkd !== undefined ? String(totalSkd) : '-',
               row.kesehatan || '-',
-              row.psikotes || '-',
               row.kebugaran !== undefined ? row.kebugaran.toFixed(2) : '-',
               row.wawancara !== undefined ? row.wawancara.toFixed(2) : '-',
               (row.finalScore ?? row.totalNilai).toFixed(3),
@@ -1139,8 +1143,8 @@ async function appendStudentReportToDoc(
           }),
       theme: 'grid',
       styles: {
-        fontSize: isLearnerSide ? 8.8 : 7.8,
-        cellPadding: isLearnerSide ? 2.4 : 2.0,
+        fontSize: isLearnerSide ? 8.8 : 7.4,
+        cellPadding: isLearnerSide ? 2.4 : 1.9,
         halign: 'center',
         valign: 'middle',
         lineColor: [226, 232, 240],
@@ -1160,7 +1164,7 @@ async function appendStudentReportToDoc(
         : {
             0: { halign: 'left', fontStyle: 'bold' },
             1: { fontSize: 6.8, fontStyle: 'bold', textColor: [15, 76, 129] },
-            7: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            9: { fontStyle: 'bold', textColor: [15, 76, 129] },
           },
       headStyles: {
         fillColor: [13, 148, 136],

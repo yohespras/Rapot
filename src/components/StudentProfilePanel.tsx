@@ -237,9 +237,10 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
           open={editingModalOpen}
           student={selectedStudent}
           pii={pii}
+          registration={linkedRegistration}
           siteConfig={siteConfig}
           lockedBranchId={lockedBranchId}
-          lockAdminFields={canLearnerSelfEdit && !canStaffEditProfile}
+          lockAdminFields={authMode === 'firebase' && canLearnerSelfEdit && !canStaffEditProfile}
           onClose={() => setEditingModalOpen(false)}
           onSave={onUpdateStudentBiodata}
         />
@@ -327,6 +328,16 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Active Self-Edit Permission Banner for Students/Parents */}
+      {canLearnerSelfEdit && (
+        <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-200">
+          <UserCog className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            <strong>Izin Ubah Data Aktif:</strong> Team IT telah memberikan akses penuh untuk akun ini. Anda dapat mengedit seluruh identitas, pas photo, kontak, data keluarga, hingga riwayat pendidikan melalui tombol <strong>Edit Profil &amp; Biodata</strong>.
+          </p>
+        </div>
+      )}
 
       {/* Strict Edit Policy Notice for View-Only Roles */}
       {!canEditProfile && (
@@ -646,6 +657,39 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
             </div>
           </div>
         ) : null}
+
+        {linkedRegistration?.customFields &&
+          Object.entries(linkedRegistration.customFields).some(([, v]) =>
+            String(v || '').trim()
+          ) && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+                Informasi Tambahan
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                {Object.entries(linkedRegistration.customFields)
+                  .filter(([, v]) => String(v || '').trim())
+                  .map(([key, val]) => {
+                    const label =
+                      siteConfig.formFields.find((f) => f.key === key)?.label ||
+                      key;
+                    return (
+                      <div
+                        key={key}
+                        className="p-2.5 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-3"
+                      >
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {label}
+                        </span>
+                        <span className="font-medium text-slate-900 dark:text-slate-100 text-right">
+                          {val}
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
       </section>
     </div>
   );

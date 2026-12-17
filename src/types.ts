@@ -90,6 +90,27 @@ export interface StudentSensitivePii {
   targetAcademy: string;
 }
 
+export interface StudentBiodataRegistrationPayload {
+  birthPlace: string;
+  birthDate: string;
+  ethnicity: string;
+  religion: string;
+  phone: string;
+  email: string;
+  fatherName: string;
+  fatherJob: string;
+  motherName: string;
+  motherJob: string;
+  siblingNames: string;
+  schoolStatus: SchoolStatusType;
+  schoolDetail: string;
+  educationHistory: EducationHistoryRecord;
+  courses: string[];
+  achievements: string[];
+  photoDataUrl: string;
+  customFields: Record<string, string>;
+}
+
 export interface Assessment {
   id: string;
   studentId: string;

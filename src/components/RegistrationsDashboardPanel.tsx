@@ -130,7 +130,8 @@ export const RegistrationsDashboardPanel: React.FC<
   onStatusToast,
   isDark = false,
 }) => {
-  const canManageForm = roleView === 'team_it';
+  const canManageForm =
+    roleView === 'team_it' || (roleView === 'admin' && Boolean(isCentralAdmin));
   const canDeleteRegistrations =
     roleView === 'team_it' || (roleView === 'admin' && Boolean(isCentralAdmin));
   const canEditBiodata =

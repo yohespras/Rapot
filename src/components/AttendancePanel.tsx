@@ -1349,7 +1349,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                         maxLength={120}
                         value={locationLabelInput}
                         onChange={(e) => setLocationLabelInput(e.target.value)}
-                        placeholder="Nama Lokasi (mis. GOR Panam / Lapangan Latihan)"
+                        placeholder="Nama Lokasi (mis. MAN 3 Nganjuk / Lapangan Latihan)"
                         className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
                       />
                       <div className="grid grid-cols-2 gap-2">

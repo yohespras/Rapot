@@ -406,6 +406,7 @@ export async function updateWorkspaceStudentBiodata(
     branchId: string;
     branchName: string;
     pii: StudentSensitivePii;
+    registration?: import('../types').StudentBiodataRegistrationPayload;
   }
 ): Promise<{
   student: Student;

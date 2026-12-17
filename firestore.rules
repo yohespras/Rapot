@@ -769,13 +769,24 @@ service cloud.firestore {
       allow delete: if isValidId(configId) && isTeamIt();
     }
 
-    // 7. Public Site Configuration (Team IT only can write; public can read)
+    // 7. Public Site Configuration (Team IT full write; Admin Pusat formFields only; public read)
     match /siteConfig/{configId} {
       allow get: if isValidId(configId) && configId == 'public';
       allow list: if isBootstrapAdmin();
-      allow create, update: if isValidId(configId) &&
+      allow create: if isValidId(configId) &&
         configId == 'public' &&
         isTeamIt() &&
+        isValidSiteConfig(incoming()) &&
+        incoming().id == configId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) &&
+        configId == 'public' &&
+        (
+          isTeamIt() ||
+          (isCentralAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['formFields', 'updatedBy', 'updatedAt']))
+        ) &&
         isValidSiteConfig(incoming()) &&
         incoming().id == configId &&
         incoming().updatedBy == request.auth.uid &&

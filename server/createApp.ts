@@ -53,6 +53,12 @@ import {
 } from '../src/data/kesamaptaan2026Dataset.ts';
 import { isCompetencyCategory } from '../src/lib/categories.ts';
 import { recomputeAllAssessmentRankings } from '../src/lib/rankings.ts';
+import {
+  buildMan3NganjukDec2026Assessments,
+  buildMan3NganjukNov2026Bundle,
+  MAN3_NGANJUK_BRANCH_ID,
+  MAN3_NGANJUK_BRANCH_NAME,
+} from '../src/data/man3NganjukNov2026.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -167,11 +173,11 @@ function initializeDatabaseSchema(db: CompatDatabase): void {
 }
 
 function ensureWorkspaceTablesInitialized(): void {
-  const launchZeroedRow = sqlite
-    .prepare("SELECT value_json FROM app_kv WHERE key = 'launch_zeroed_2026_v1'")
+  const cleanEmptyRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'clean_empty_data_2026_v2'")
     .get() as { value_json: string } | undefined;
 
-  if (!launchZeroedRow) {
+  if (!cleanEmptyRow) {
     sqlite.exec(`
       DELETE FROM students;
       DELETE FROM assessments;
@@ -199,8 +205,52 @@ function ensureWorkspaceTablesInitialized(): void {
         // Re-created below if corrupted
       }
     }
+    const existingCfgRow = sqlite
+      .prepare("SELECT value_json FROM app_kv WHERE key = 'site_config'")
+      .get() as { value_json: string } | undefined;
+    if (existingCfgRow?.value_json) {
+      try {
+        const parsedCfg = JSON.parse(existingCfgRow.value_json) as SiteConfigData;
+        if (Array.isArray(parsedCfg.branches)) {
+          const hasLegacy = parsedCfg.branches.some(
+            (b) => b?.id === 'cabang-panam' || b?.id === 'cabang-marpoyan'
+          );
+          if (hasLegacy) {
+            const nextBranches = [
+              {
+                id: 'man-3-nganjuk',
+                name: 'MAN 3 Nganjuk',
+                address:
+                  '7XWX+6JF, Jl. Bolawi No.49, Baleturi, Kec. Prambon, Kabupaten Nganjuk, Jawa Timur 64484',
+                latitude: -7.704497,
+                longitude: 111.999002,
+                locationNotes:
+                  'Cabang MAN 3 Nganjuk — Jl. Bolawi No.49, Baleturi, Kec. Prambon, Kabupaten Nganjuk, Jawa Timur 64484.',
+                phone: '-',
+                whatsapp: '',
+                operatingHours: 'Senin – Sabtu · 07.00 – 17.30 WIB',
+              },
+              ...parsedCfg.branches.filter(
+                (b) =>
+                  b?.id !== 'cabang-panam' &&
+                  b?.id !== 'cabang-marpoyan' &&
+                  b?.id !== 'man-3-nganjuk'
+              ),
+            ];
+            sqlite
+              .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('site_config', ?)")
+              .run(JSON.stringify({ ...parsedCfg, branches: nextBranches }));
+          }
+        }
+      } catch {
+        // Ignore invalid stored site_config JSON
+      }
+    }
     sqlite
       .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('launch_zeroed_2026_v1', ?)")
+      .run(JSON.stringify(true));
+    sqlite
+      .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('clean_empty_data_2026_v2', ?)")
       .run(JSON.stringify(true));
   }
 
@@ -262,30 +312,35 @@ function ensureWorkspaceTablesInitialized(): void {
     sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN encrypted_pin TEXT');
   }
 
-  const kes2026SyncedRow = sqlite
-    .prepare("SELECT value_json FROM app_kv WHERE key = 'kesamaptaan_sep_des_2026_v1'")
+  // Automatic startup seeding of old 2026 demo dataset remains disabled.
+  const man3NganjukSeedRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'man3_nganjuk_nov_2026_v1'")
     .get() as { value_json: string } | undefined;
 
-  if (!kes2026SyncedRow) {
-    syncKesamaptaan2026IntoSqlite('system-import');
+  if (!man3NganjukSeedRow) {
+    const bundle = buildMan3NganjukNov2026Bundle('system-import');
+    const insertStuStmt = sqlite.prepare(
+      'INSERT OR IGNORE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
+    );
+    const insertRegStmt = sqlite.prepare(
+      'INSERT OR IGNORE INTO registrations (id, data_json) VALUES (?, ?)'
+    );
+    const upsertAssStmt = sqlite.prepare(
+      'INSERT OR REPLACE INTO assessments (id, data_json) VALUES (?, ?)'
+    );
+    for (const stu of bundle.students) {
+      const pii = bundle.piiMap[stu.id];
+      insertStuStmt.run(stu.id, JSON.stringify(stu), JSON.stringify(pii));
+    }
+    for (const reg of bundle.registrations) {
+      insertRegStmt.run(reg.id, JSON.stringify(reg));
+    }
+    for (const ass of bundle.assessments) {
+      upsertAssStmt.run(ass.id, JSON.stringify(ass));
+    }
     sqlite
       .prepare(
-        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
-      )
-      .run(JSON.stringify(true));
-    sqlite
-      .prepare(
-        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
-      )
-      .run(JSON.stringify(true));
-    sqlite
-      .prepare(
-        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_okt_nov_des_2026_v1', ?)"
-      )
-      .run(JSON.stringify(true));
-    sqlite
-      .prepare(
-        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_sep_des_2026_v1', ?)"
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('man3_nganjuk_nov_2026_v1', ?)"
       )
       .run(JSON.stringify(true));
   }
@@ -299,6 +354,194 @@ function ensureWorkspaceTablesInitialized(): void {
     sqlite
       .prepare(
         "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('temp_accounts_unlimited_v1', ?)"
+      )
+      .run(JSON.stringify(true));
+  }
+
+  // Idempotent import of December 2026 Kesamaptaan scores for matching participants
+  const man3DecRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'man3_nganjuk_dec_2026_v1'")
+    .get() as { value_json: string } | undefined;
+
+  if (!man3DecRow) {
+    const allStudents = getAllFromJsonTable<Student>('students');
+    const studentIdSet = new Set(allStudents.map((s) => s.id));
+    const existingAssessments = getAllFromJsonTable<Assessment>('assessments');
+    const mergedMap = new Map<string, Assessment>(
+      existingAssessments.map((a) => [a.id, a])
+    );
+    const decAssessments = buildMan3NganjukDec2026Assessments('system-import').filter(
+      (a) => studentIdSet.has(a.studentId)
+    );
+    for (const decAss of decAssessments) {
+      mergedMap.set(decAss.id, decAss);
+    }
+    const rankedAll = recomputeAllAssessmentRankings(
+      Array.from(mergedMap.values()),
+      allStudents
+    );
+    const upsertAssStmt = sqlite.prepare(
+      'INSERT OR REPLACE INTO assessments (id, data_json) VALUES (?, ?)'
+    );
+    for (const ass of rankedAll) {
+      upsertAssStmt.run(ass.id, JSON.stringify(ass));
+    }
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('man3_nganjuk_dec_2026_v1', ?)"
+      )
+      .run(JSON.stringify(true));
+  }
+
+  // Idempotent provisioning of Admin Cabang MAN 3 Nganjuk + Murid & Orang Tua accounts
+  const man3AccountsRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'man3_nganjuk_accounts_v1'")
+    .get() as { value_json: string } | undefined;
+
+  if (!man3AccountsRow) {
+    const generateReadablePassword = (length = 8): string => {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+      const bytes = randomBytes(length);
+      let out = '';
+      for (let i = 0; i < length; i += 1) {
+        out += alphabet[bytes[i] % alphabet.length];
+      }
+      return out;
+    };
+
+    const pickStudentSlug = (name: string): string => {
+      const words = name
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const meaningful =
+        words.find((w) => w.length > 1 && w !== 'muhammad' && w !== 'moh' && w !== 'moch') ||
+        words.find((w) => w.length > 1) ||
+        words[0] ||
+        'peserta';
+      return meaningful.slice(0, 12);
+    };
+
+    const existingRows = sqlite
+      .prepare('SELECT username, role, linked_student_ids FROM temp_accounts')
+      .all() as Array<{ username: string; role: string; linked_student_ids: string }>;
+    const usedUsernames = new Set(existingRows.map((r) => r.username));
+    const existingStudentPairs = new Set<string>();
+    for (const r of existingRows) {
+      if (r.role === 'murid' || r.role === 'orang_tua') {
+        for (const sid of parseLinkedIds(r.linked_student_ids)) {
+          existingStudentPairs.add(`${r.role}:${sid}`);
+        }
+      }
+    }
+
+    const insertAccountStmt = sqlite.prepare(
+      `INSERT INTO temp_accounts (
+        id, username, password_hash, encrypted_password, display_name, role, finance_access,
+        linked_student_ids, branch_id, branch_name, can_edit_biodata, can_edit_grades,
+        pin_hash, encrypted_pin, status, expires_at, created_by, created_at, last_login_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'active', NULL, 'system-import', ?, NULL)`
+    );
+    const nowIso = new Date().toISOString();
+
+    const ensureUniqueUsername = (base: string): string => {
+      let candidate = sanitizeUsername(base) || 'akun';
+      let suffix = 2;
+      while (usedUsernames.has(candidate)) {
+        candidate = sanitizeUsername(`${base}.${suffix}`);
+        suffix += 1;
+      }
+      usedUsernames.add(candidate);
+      return candidate;
+    };
+
+    // 1. Admin Cabang MAN 3 Nganjuk (if not already created)
+    const hasMan3Admin = existingRows.some(
+      (r) => r.role === 'admin' && r.username.includes('man3nganjuk')
+    );
+    if (!hasMan3Admin && !usedUsernames.has('admin.man3nganjuk')) {
+      const adminUsername = ensureUniqueUsername('admin.man3nganjuk');
+      const adminPass = generateReadablePassword(8);
+      insertAccountStmt.run(
+        `tmp-admin-${randomBytes(5).toString('hex')}`,
+        adminUsername,
+        hashPassword(adminPass),
+        encryptTempPassword(adminPass),
+        `Admin Cabang ${MAN3_NGANJUK_BRANCH_NAME}`,
+        'admin',
+        'none',
+        '[]',
+        MAN3_NGANJUK_BRANCH_ID,
+        MAN3_NGANJUK_BRANCH_NAME,
+        0,
+        0,
+        nowIso
+      );
+    }
+
+    // 2. Murid & Orang Tua accounts for every student
+    const allStudents = getAllFromJsonTable<Student>('students').sort((a, b) => {
+      const ao = a.registrationOrder ?? 999999;
+      const bo = b.registrationOrder ?? 999999;
+      if (ao !== bo) return ao - bo;
+      return a.name.localeCompare(b.name);
+    });
+    const siteCfg = getSiteConfigFromDb();
+
+    allStudents.forEach((stu, idx) => {
+      const seq =
+        typeof stu.registrationOrder === 'number' && stu.registrationOrder > 0
+          ? String(Math.floor(stu.registrationOrder)).padStart(3, '0')
+          : String(idx + 1).padStart(3, '0');
+      const slug = pickStudentSlug(stu.name);
+      const branch = resolveStudentBranch(stu, siteCfg);
+
+      if (!existingStudentPairs.has(`murid:${stu.id}`)) {
+        const stuUsername = ensureUniqueUsername(`${slug}.${seq}`);
+        const stuPass = generateReadablePassword(8);
+        insertAccountStmt.run(
+          `tmp-murid-${randomBytes(5).toString('hex')}`,
+          stuUsername,
+          hashPassword(stuPass),
+          encryptTempPassword(stuPass),
+          stu.name,
+          'murid',
+          'none',
+          JSON.stringify([stu.id]),
+          branch.branchId,
+          branch.branchName,
+          0,
+          0,
+          nowIso
+        );
+      }
+
+      if (!existingStudentPairs.has(`orang_tua:${stu.id}`)) {
+        const parentUsername = ensureUniqueUsername(`ortu.${slug}.${seq}`);
+        const parentPass = generateReadablePassword(8);
+        insertAccountStmt.run(
+          `tmp-orang_tua-${randomBytes(5).toString('hex')}`,
+          parentUsername,
+          hashPassword(parentPass),
+          encryptTempPassword(parentPass),
+          `Wali ${stu.name}`.slice(0, 120),
+          'orang_tua',
+          'none',
+          JSON.stringify([stu.id]),
+          branch.branchId,
+          branch.branchName,
+          0,
+          0,
+          nowIso
+        );
+      }
+    });
+
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('man3_nganjuk_accounts_v1', ?)"
       )
       .run(JSON.stringify(true));
   }
@@ -462,9 +705,6 @@ const VALID_FINANCE = new Set<FinanceAccessLevel>(['none', 'view', 'manage']);
 
 function defaultFinanceForRole(role: UserRole): FinanceAccessLevel {
   if (role === 'team_it' || role === 'bendahara') return 'manage';
-  if (role === 'murid' || role === 'orang_tua') {
-    return 'view';
-  }
   return 'none';
 }
 
@@ -1105,7 +1345,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<SessionActor | nu
       financeAccess:
         roleVal === 'team_it' || isFbCentralAdmin
           ? 'manage'
-          : roleVal === 'admin'
+          : roleVal === 'admin' || roleVal === 'murid' || roleVal === 'orang_tua'
           ? 'none'
           : finVal,
       linkedStudentIds: linked,
@@ -1186,7 +1426,7 @@ async function resolveBearerActor(req: Request): Promise<SessionActor | null> {
       financeAccess:
         pub.role === 'team_it' || isCentral
           ? 'manage'
-          : pub.role === 'admin'
+          : pub.role === 'admin' || pub.role === 'murid' || pub.role === 'orang_tua'
           ? 'none'
           : pub.financeAccess,
       linkedStudentIds: pub.linkedStudentIds,
@@ -1290,8 +1530,8 @@ export function createApiApp(): Express {
   // =========================================================================
   app.get('/api/temp-auth/status', (_req: Request, res: Response) => {
     const envConfigured = Boolean(getEnvTeamItCreds());
-    const bootstrapRequired = !envConfigured && !hasActiveTeamItAccount();
     const hasTeamItAccount = hasAnyTeamItAccount();
+    const bootstrapRequired = !envConfigured && !hasTeamItAccount;
     res.json({ bootstrapRequired, envConfigured, hasTeamItAccount });
   });
 
@@ -1447,7 +1687,7 @@ export function createApiApp(): Express {
       .get(username) as TempAccountRow | undefined;
 
     if (!row) {
-      if (!envCreds && !hasActiveTeamItAccount()) {
+      if (!envCreds && !hasAnyTeamItAccount()) {
         res.status(401).json({
           error:
             'Belum ada akun Team IT aktif di server ini. Klik "Aktivasi akun pertama Team IT" untuk mengaktifkan akun.',
@@ -1781,6 +2021,13 @@ export function createApiApp(): Express {
       const rawPin = typeof body.pin === 'string' ? body.pin.trim() : '';
       let pinHash: string | null = null;
       let encryptedPin: string | null = null;
+      if (role === 'team_it' && !sanitizeSixDigitPin(rawPin)) {
+        res.status(400).json({
+          error:
+            'Akun Team IT wajib dilengkapi PIN pengaman kedua tepat 6 angka (0-9).',
+        });
+        return;
+      }
       if (rawPin) {
         const cleanPin = sanitizeSixDigitPin(rawPin);
         if (!cleanPin) {
@@ -1841,7 +2088,7 @@ export function createApiApp(): Express {
       const financeAccess: FinanceAccessLevel =
         role === 'team_it' || isCentral
           ? 'manage'
-          : role === 'admin'
+          : role === 'admin' || role === 'murid' || role === 'orang_tua'
           ? 'none'
           : rawFinance && VALID_FINANCE.has(rawFinance)
           ? rawFinance
@@ -2000,8 +2247,7 @@ export function createApiApp(): Express {
       const parentUsername = sanitizeUsername(body.parentUsername);
       const parentPassword =
         typeof body.parentPassword === 'string' ? body.parentPassword.trim() : '';
-      const financeAccess: FinanceAccessLevel =
-        body.financeAccess === 'none' ? 'none' : 'view';
+      const financeAccess: FinanceAccessLevel = 'none';
       const expiresAt = computeExpiryIso(body.durationHours);
 
       if (!studentId) {
@@ -2293,7 +2539,7 @@ export function createApiApp(): Express {
       const nextFinance: FinanceAccessLevel =
         nextRole === 'team_it' || isNextCentral
           ? 'manage'
-          : nextRole === 'admin'
+          : nextRole === 'admin' || nextRole === 'murid' || nextRole === 'orang_tua'
           ? 'none'
           : typeof body.financeAccess === 'string' &&
             VALID_FINANCE.has(body.financeAccess as FinanceAccessLevel)
@@ -2530,6 +2776,8 @@ export function createApiApp(): Express {
         actor.role === 'bendahara' ||
         isCentral ||
         (actor.role !== 'admin' &&
+          actor.role !== 'murid' &&
+          actor.role !== 'orang_tua' &&
           (actor.financeAccess === 'view' || actor.financeAccess === 'manage'));
 
       const adminBranch = resolveActorAdminBranch(actor, siteConfig);
@@ -3021,6 +3269,7 @@ export function createApiApp(): Express {
         branchId: string;
         branchName: string;
         pii: Partial<StudentSensitivePii>;
+        registration: Partial<import('../src/types.ts').StudentBiodataRegistrationPayload>;
       }>;
 
       const nextName = String(body.name ?? existingStu.name).trim().slice(0, 120);
@@ -3028,39 +3277,34 @@ export function createApiApp(): Express {
         res.status(400).json({ error: 'Nama siswa tidak boleh kosong.' });
         return;
       }
-      const rawNid = isLearnerActor
-        ? String(existingStu.nid ?? existingStu.nis ?? '').trim().slice(0, 40)
-        : String(body.nid ?? existingStu.nid ?? existingStu.nis ?? '')
-            .trim()
-            .replace(/[^a-zA-Z0-9-]/g, '')
-            .slice(0, 40);
+      const rawNid = String(body.nid ?? existingStu.nid ?? existingStu.nis ?? '')
+        .trim()
+        .replace(/[^a-zA-Z0-9-]/g, '')
+        .slice(0, 40);
       if (!rawNid) {
         res.status(400).json({ error: 'NID tidak valid.' });
         return;
       }
 
-      if (!isLearnerActor) {
-        const allStuRows = sqlite
-          .prepare('SELECT id, data_json FROM students')
-          .all() as Array<{ id: string; data_json: string }>;
-        for (const r of allStuRows) {
-          if (r.id === id) continue;
-          const other = JSON.parse(r.data_json) as Student;
-          const otherNid = (other.nid || other.nis || '').toLowerCase();
-          if (otherNid && otherNid === rawNid.toLowerCase()) {
-            res.status(409).json({
-              error: `NID ${rawNid} sudah digunakan oleh ${other.name}.`,
-            });
-            return;
-          }
+      const allStuRows = sqlite
+        .prepare('SELECT id, data_json FROM students')
+        .all() as Array<{ id: string; data_json: string }>;
+      for (const r of allStuRows) {
+        if (r.id === id) continue;
+        const other = JSON.parse(r.data_json) as Student;
+        const otherNid = (other.nid || other.nis || '').toLowerCase();
+        if (otherNid && otherNid === rawNid.toLowerCase()) {
+          res.status(409).json({
+            error: `NID ${rawNid} sudah digunakan oleh ${other.name}.`,
+          });
+          return;
         }
       }
 
-      const nextNis = isLearnerActor
-        ? existingStu.nis || rawNid
-        : String(body.nis ?? existingStu.nis ?? rawNid)
-            .trim()
-            .slice(0, 40) || rawNid;
+      const nextNis =
+        String(body.nis ?? existingStu.nis ?? rawNid)
+          .trim()
+          .slice(0, 40) || rawNid;
       const nextGender: GenderType =
         body.gender === 'PUTRI' || body.gender === 'PUTRA'
           ? body.gender
@@ -3078,24 +3322,18 @@ export function createApiApp(): Express {
         body.program && validPrograms.has(body.program)
           ? body.program
           : existingStu.program;
-      const nextBatch = isLearnerActor
-        ? existingStu.batch
-        : String(body.batch ?? existingStu.batch).trim().slice(0, 40) ||
-          'Gelombang I 2026';
-      const nextBranchId = isLearnerActor
-        ? existingStu.branchId || 'pusat'
-        : adminBranch
-        ? adminBranch.branchId
-        : String(body.branchId ?? existingStu.branchId ?? 'pusat')
-            .trim()
-            .slice(0, 80) || 'pusat';
-      const nextBranchName = isLearnerActor
-        ? existingStu.branchName || 'Sekretariat Pusat'
-        : adminBranch
-        ? adminBranch.branchName
-        : String(body.branchName ?? existingStu.branchName ?? 'Sekretariat Pusat')
-            .trim()
-            .slice(0, 120) || 'Sekretariat Pusat';
+      const nextBatch =
+        String(body.batch ?? existingStu.batch).trim().slice(0, 40) ||
+        'Gelombang I 2026';
+      const resolvedRequestedBranch = adminBranch
+        ? { branchId: adminBranch.branchId, branchName: adminBranch.branchName }
+        : resolveBranchSelection(
+            siteCfg,
+            typeof body.branchId === 'string' ? body.branchId : existingStu.branchId,
+            typeof body.branchName === 'string' ? body.branchName : existingStu.branchName
+          );
+      const nextBranchId = resolvedRequestedBranch.branchId || PRIMARY_BRANCH_ID;
+      const nextBranchName = resolvedRequestedBranch.branchName || PRIMARY_BRANCH_LABEL;
 
       const nextStudent: Student = {
         ...existingStu,
@@ -3180,32 +3418,153 @@ export function createApiApp(): Express {
       const regRows = sqlite
         .prepare('SELECT id, data_json FROM registrations')
         .all() as Array<{ id: string; data_json: string }>;
-      const updRegStmt = sqlite.prepare('UPDATE registrations SET data_json = ? WHERE id = ?');
+      const updRegStmt = sqlite.prepare('INSERT OR REPLACE INTO registrations (id, data_json) VALUES (?, ?)');
       const fallbackRegId = buildKesamaptaan2026RegistrationId(id);
+      const regBody = body.registration;
+
+      const buildMergedRegistration = (base?: StudentRegistration): StudentRegistration => {
+        const regProgram: Exclude<ProgramType, 'TNI/POLRI'> =
+          nextProgram !== 'TNI/POLRI'
+            ? (nextProgram as Exclude<ProgramType, 'TNI/POLRI'>)
+            : base?.program || 'TNI';
+        const nextBirthPlace =
+          regBody && typeof regBody.birthPlace === 'string'
+            ? regBody.birthPlace.trim().slice(0, 80)
+            : base?.birthPlace || '';
+        const nextBirthDate =
+          regBody && typeof regBody.birthDate === 'string'
+            ? regBody.birthDate.trim().slice(0, 20)
+            : base?.birthDate || '';
+        const formattedBirth = formatBirthPlaceDate(nextBirthPlace, nextBirthDate);
+        const nextBirthPlaceDate =
+          formattedBirth || base?.birthPlaceDate || '-';
+        const nextSchoolStatus =
+          regBody &&
+          (regBody.schoolStatus === 'LULUS' ||
+            regBody.schoolStatus === 'MASIH_SEKOLAH' ||
+            regBody.schoolStatus === '')
+            ? regBody.schoolStatus
+            : base?.schoolStatus || '';
+
+        const prevEdu = base?.educationHistory || {
+          sd: '',
+          sdYear: '',
+          smp: '',
+          smpYear: '',
+          sma: '',
+          smaYear: '',
+          pt: '',
+          ptYear: '',
+        };
+        const incomingEdu = regBody?.educationHistory;
+
+        return {
+          id: base?.id || fallbackRegId,
+          nid: rawNid,
+          registrationOrder: base?.registrationOrder ?? existingStu.registrationOrder,
+          registeredAtIso: base?.registeredAtIso ?? existingStu.registeredAtIso,
+          branchId: nextBranchId,
+          branchName: nextBranchName,
+          program: regProgram,
+          gender: nextGender,
+          fullName: nextName,
+          birthPlace: nextBirthPlace,
+          birthDate: nextBirthDate,
+          birthPlaceDate: nextBirthPlaceDate,
+          ethnicity:
+            regBody && typeof regBody.ethnicity === 'string'
+              ? regBody.ethnicity.trim().slice(0, 60)
+              : base?.ethnicity || '',
+          religion:
+            regBody && typeof regBody.religion === 'string'
+              ? regBody.religion.trim().slice(0, 40)
+              : base?.religion || '',
+          address: nextPii.address || base?.address || '',
+          phone:
+            regBody && typeof regBody.phone === 'string'
+              ? regBody.phone.trim().slice(0, 32)
+              : base?.phone || '',
+          parentPhone: nextPii.parentPhone || base?.parentPhone || '',
+          email:
+            regBody && typeof regBody.email === 'string'
+              ? regBody.email.trim().slice(0, 160)
+              : base?.email || '',
+          fatherName:
+            regBody && typeof regBody.fatherName === 'string'
+              ? regBody.fatherName.trim().slice(0, 120)
+              : nextPii.parentName || base?.fatherName || '',
+          fatherJob:
+            regBody && typeof regBody.fatherJob === 'string'
+              ? regBody.fatherJob.trim().slice(0, 100)
+              : base?.fatherJob || '',
+          motherName:
+            regBody && typeof regBody.motherName === 'string'
+              ? regBody.motherName.trim().slice(0, 120)
+              : base?.motherName || '',
+          motherJob:
+            regBody && typeof regBody.motherJob === 'string'
+              ? regBody.motherJob.trim().slice(0, 100)
+              : base?.motherJob || '',
+          siblingNames:
+            regBody && typeof regBody.siblingNames === 'string'
+              ? regBody.siblingNames.trim().slice(0, 400)
+              : base?.siblingNames || '',
+          schoolStatus: nextSchoolStatus,
+          schoolDetail:
+            regBody && typeof regBody.schoolDetail === 'string'
+              ? regBody.schoolDetail.trim().slice(0, 160)
+              : base?.schoolDetail || '',
+          educationHistory: {
+            sd: String(incomingEdu?.sd ?? prevEdu.sd).trim().slice(0, 160),
+            sdYear: String(incomingEdu?.sdYear ?? prevEdu.sdYear).trim().slice(0, 20),
+            smp: String(incomingEdu?.smp ?? prevEdu.smp).trim().slice(0, 160),
+            smpYear: String(incomingEdu?.smpYear ?? prevEdu.smpYear).trim().slice(0, 20),
+            sma: String(incomingEdu?.sma ?? prevEdu.sma).trim().slice(0, 160),
+            smaYear: String(incomingEdu?.smaYear ?? prevEdu.smaYear).trim().slice(0, 20),
+            pt: String(incomingEdu?.pt ?? prevEdu.pt).trim().slice(0, 160),
+            ptYear: String(incomingEdu?.ptYear ?? prevEdu.ptYear).trim().slice(0, 20),
+          },
+          courses: Array.isArray(regBody?.courses)
+            ? regBody.courses.map((c) => String(c || '').trim().slice(0, 160)).filter(Boolean).slice(0, 10)
+            : base?.courses || [],
+          achievements: Array.isArray(regBody?.achievements)
+            ? regBody.achievements.map((a) => String(a || '').trim().slice(0, 160)).filter(Boolean).slice(0, 10)
+            : base?.achievements || [],
+          photoDataUrl:
+            regBody && typeof regBody.photoDataUrl === 'string'
+              ? regBody.photoDataUrl.slice(0, 350000)
+              : base?.photoDataUrl || '',
+          customFields:
+            regBody && regBody.customFields && typeof regBody.customFields === 'object'
+              ? Object.fromEntries(
+                  Object.entries(regBody.customFields)
+                    .slice(0, 30)
+                    .map(([k, v]) => [String(k).slice(0, 80), String(v || '').trim().slice(0, 300)])
+                )
+              : base?.customFields || {},
+          status: base?.status || 'DITERIMA',
+          adminNotes: base?.adminNotes,
+          linkedStudentId: id,
+          authorizedUids: base?.authorizedUids || [],
+          createdAt: base?.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      };
+
       for (const rRow of regRows) {
         const reg = JSON.parse(rRow.data_json) as StudentRegistration;
         if (reg.linkedStudentId === id || rRow.id === fallbackRegId) {
-          const regProgram =
-            nextProgram !== 'TNI/POLRI'
-              ? (nextProgram as Exclude<ProgramType, 'TNI/POLRI'>)
-              : reg.program;
-          const syncedReg: StudentRegistration = {
-            ...reg,
-            fullName: nextName,
-            nid: rawNid,
-            gender: nextGender,
-            program: regProgram,
-            branchId: nextBranchId,
-            branchName: nextBranchName,
-            parentPhone: nextPii.parentPhone || reg.parentPhone,
-            address: nextPii.address || reg.address,
-            fatherName: nextPii.parentName || reg.fatherName,
-            linkedStudentId: id,
-          };
-          updRegStmt.run(JSON.stringify(syncedReg), rRow.id);
+          const syncedReg = buildMergedRegistration(reg);
+          updRegStmt.run(syncedReg.id, JSON.stringify(syncedReg));
           updatedRegistration = syncedReg;
           break;
         }
+      }
+
+      if (!updatedRegistration && regBody) {
+        const createdReg = buildMergedRegistration(undefined);
+        updRegStmt.run(createdReg.id, JSON.stringify(createdReg));
+        updatedRegistration = createdReg;
       }
 
       res.json({
@@ -3375,15 +3734,27 @@ export function createApiApp(): Express {
     requireAuth,
     (req: AuthedRequest, res: Response) => {
       const actor = req.actor!;
-      if (actor.role !== 'team_it') {
+      const currentCfg = getSiteConfigFromDb();
+      const isCentral = isCentralAdminActor(actor, currentCfg);
+      if (actor.role !== 'team_it' && !isCentral) {
         res.status(403).json({ error: 'Hanya Team IT yang dapat mengubah pengaturan bimbel.' });
         return;
       }
-      const cfg = req.body as SiteConfigData;
+      const incomingCfg = req.body as SiteConfigData;
+      const nextCfg: SiteConfigData =
+        actor.role === 'team_it'
+          ? incomingCfg
+          : {
+              ...(currentCfg || incomingCfg),
+              formFields: Array.isArray(incomingCfg?.formFields)
+                ? incomingCfg.formFields
+                : currentCfg?.formFields || [],
+              updatedBy: actor.uid,
+            };
       sqlite
         .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('site_config', ?)")
-        .run(JSON.stringify(cfg));
-      res.json({ siteConfig: cfg });
+        .run(JSON.stringify(nextCfg));
+      res.json({ siteConfig: nextCfg });
     }
   );
 
@@ -4193,6 +4564,9 @@ export function createApiApp(): Express {
         .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('launch_zeroed_2026_v1', ?)")
         .run(JSON.stringify(true));
       sqlite
+        .prepare("INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('clean_empty_data_2026_v2', ?)")
+        .run(JSON.stringify(true));
+      sqlite
         .prepare(
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
         )
@@ -4200,6 +4574,21 @@ export function createApiApp(): Express {
       sqlite
         .prepare(
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
+        )
+        .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('man3_nganjuk_nov_2026_v1', ?)"
+        )
+        .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('man3_nganjuk_dec_2026_v1', ?)"
+        )
+        .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('man3_nganjuk_accounts_v1', ?)"
         )
         .run(JSON.stringify(true));
 

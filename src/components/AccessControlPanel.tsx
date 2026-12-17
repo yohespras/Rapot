@@ -159,6 +159,7 @@ interface IssuedCredentialBanner {
     displayName: string;
     username: string;
     password: string;
+    pin?: string;
     whatsappPhone?: string;
     loginUrl: string;
   }>;
@@ -484,10 +485,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     }
     if (nextRole === 'team_it' || nextRole === 'bendahara') {
       setTempFinanceAccess('manage');
-    } else if (nextRole === 'pengajar' || nextRole === 'admin') {
-      setTempFinanceAccess('none');
     } else {
-      setTempFinanceAccess('view');
+      setTempFinanceAccess('none');
     }
 
     const idx = students.findIndex((s) => s.id === tempStudentId);
@@ -520,6 +519,13 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     }
 
     const cleanPin = tempPin.trim();
+    if (tempRole === 'team_it' && !/^\d{6}$/.test(cleanPin)) {
+      onStatusToast(
+        'Akun Team IT wajib dilengkapi PIN pengaman ke-2 tepat 6 angka (0–9).',
+        'error'
+      );
+      return;
+    }
     if (tempRole !== 'murid_ortu' && cleanPin && !/^\d{6}$/.test(cleanPin)) {
       onStatusToast(
         'PIN keamanan harus berupa tepat 6 angka (0–9) atau kosongkan jika diatur saat login pertama.',
@@ -550,7 +556,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           studentPassword: sPass,
           parentUsername: pUser,
           parentPassword: pPass,
-          financeAccess: tempFinanceAccess === 'none' ? 'none' : 'view',
+          financeAccess: 'none',
           branchId: stuBranch.branchId,
           branchName: stuBranch.branchName,
           durationHours: duration,
@@ -616,6 +622,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               ? isCentralBranchId(resolvedBranch.branchId)
                 ? 'manage'
                 : 'none'
+              : tempRole === 'murid' || tempRole === 'orang_tua'
+              ? 'none'
               : tempFinanceAccess,
           linkedStudentIds: linked,
           branchId: resolvedBranch.branchId,
@@ -649,6 +657,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               displayName: created.displayName,
               username: created.username,
               password: cleanPass,
+              ...(cleanPin ? { pin: cleanPin } : {}),
               whatsappPhone: resolvedWa,
               loginUrl: targetUrl,
             },
@@ -729,6 +738,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               displayName: updated.displayName,
               username: updated.username,
               password: cleanPass,
+              ...(cleanPin ? { pin: cleanPin } : {}),
               whatsappPhone: resolvedWa,
               loginUrl: targetUrl,
             },
@@ -853,13 +863,13 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           'murid',
           `Murid · ${baseLabel}`,
           linked,
-          inviteFinanceAccess
+          'none'
         );
         const ortuInvite = await onCreateInvite(
           'orang_tua',
           `Orang Tua · ${baseLabel}`,
           linked,
-          inviteFinanceAccess
+          'none'
         );
         setInviteLabel('');
         onStatusToast(
@@ -875,11 +885,15 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             : inviteStudentId
             ? [inviteStudentId]
             : [];
+        const effectiveInviteFinance =
+          inviteRole === 'murid' || inviteRole === 'orang_tua' || inviteRole === 'admin'
+            ? 'none'
+            : inviteFinanceAccess;
         const created = await onCreateInvite(
           inviteRole,
           baseLabel,
           linked,
-          inviteFinanceAccess
+          effectiveInviteFinance
         );
         setInviteLabel('');
         onStatusToast(
@@ -965,7 +979,10 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
       `Link Login: ${primaryUrl}`,
       `Masa Berlaku: ${banner.expiresLabel}`,
       ...banner.entries.map(
-        (e) => `${e.roleLabel} -> Username: ${e.username} | Password: ${e.password}`
+        (e) =>
+          `${e.roleLabel} -> Username: ${e.username} | Password: ${e.password}${
+            e.pin ? ` | PIN Ke-2: ${e.pin}` : ''
+          }`
       ),
     ];
     return lines.join('\n');
@@ -980,6 +997,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
       `Link Login: ${entry.loginUrl}`,
       `Username: ${entry.username}`,
       `Password: ${entry.password}`,
+      ...(entry.pin ? [`PIN Pengaman Ke-2 (6 Angka): ${entry.pin}`] : []),
       `Masa Berlaku: ${expiresLabel}`,
       '',
       'Mohon simpan pesan ini dan segera login melalui link di atas. Terima kasih.',
@@ -1392,6 +1410,11 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                     <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-0.5">
                       Password: <strong>{item.password}</strong>
                     </p>
+                    {item.pin && (
+                      <p className="text-xs font-mono text-slate-700 dark:text-slate-200 mt-0.5">
+                        PIN Ke-2 (6 Angka): <strong>{item.pin}</strong>
+                      </p>
+                    )}
                   </div>
 
                   <div className="pt-2 border-t border-teal-100 dark:border-teal-900/70 space-y-2">
@@ -1688,7 +1711,9 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  PIN Pengaman Ke-2 (6 Angka, Opsional)
+                  {tempRole === 'team_it'
+                    ? 'PIN Pengaman Ke-2 (Wajib 6 Angka)'
+                    : 'PIN Pengaman Ke-2 (6 Angka, Opsional)'}
                 </label>
                 <input
                   type="text"
@@ -1696,10 +1721,15 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   maxLength={6}
                   value={tempPin}
                   disabled={readOnly}
+                  required={tempRole === 'team_it'}
                   onChange={(e) =>
                     setTempPin(e.target.value.replace(/\D/g, '').slice(0, 6))
                   }
-                  placeholder="6 digit angka (atau kosongkan agar diisi saat login)"
+                  placeholder={
+                    tempRole === 'team_it'
+                      ? 'Wajib 6 digit angka (contoh: 123456)'
+                      : '6 digit angka (atau kosongkan agar diisi saat login)'
+                  }
                   className="w-full px-3 py-2 text-xs sm:text-sm font-mono tracking-[0.2em] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
                 />
               </div>
@@ -1783,37 +1813,29 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             </div>
           )}
 
-          {tempRole !== 'team_it' && tempRole !== 'admin' && (
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Hak Akses Biaya / Pembayaran
-              </label>
-              <select
-                value={
-                  tempRole === 'murid_ortu' ||
-                  tempRole === 'murid' ||
-                  tempRole === 'orang_tua'
-                    ? tempFinanceAccess === 'none'
-                      ? 'none'
-                      : 'view'
-                    : tempFinanceAccess
-                }
-                disabled={readOnly}
-                onChange={(e) =>
-                  setTempFinanceAccess(e.target.value as FinanceAccessLevel)
-                }
-                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
-              >
-                <option value="none">{FINANCE_ACCESS_LABELS.none}</option>
-                <option value="view">{FINANCE_ACCESS_LABELS.view}</option>
-                {tempRole !== 'murid_ortu' &&
-                  tempRole !== 'murid' &&
-                  tempRole !== 'orang_tua' && (
-                    <option value="manage">{FINANCE_ACCESS_LABELS.manage}</option>
-                  )}
-              </select>
-            </div>
-          )}
+          {tempRole !== 'team_it' &&
+            tempRole !== 'admin' &&
+            tempRole !== 'murid_ortu' &&
+            tempRole !== 'murid' &&
+            tempRole !== 'orang_tua' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Hak Akses Biaya / Pembayaran
+                </label>
+                <select
+                  value={tempFinanceAccess}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    setTempFinanceAccess(e.target.value as FinanceAccessLevel)
+                  }
+                  className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                >
+                  <option value="none">{FINANCE_ACCESS_LABELS.none}</option>
+                  <option value="view">{FINANCE_ACCESS_LABELS.view}</option>
+                  <option value="manage">{FINANCE_ACCESS_LABELS.manage}</option>
+                </select>
+              </div>
+            )}
 
           <button
             type="submit"
@@ -2163,35 +2185,35 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
                   <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-                      <div className="flex items-center gap-1.5">
-                        <span>Biaya:</span>
-                        <select
-                          value={acc.financeAccess}
-                          disabled={
-                            readOnly ||
-                            isBusy ||
-                            acc.role === 'team_it' ||
-                            acc.role === 'admin'
-                          }
-                          onChange={(e) =>
-                            void onUpdateTempAccount(acc.id, {
-                              financeAccess: e.target.value as FinanceAccessLevel,
-                            }).then(() =>
-                              onStatusToast(
-                                `Akses biaya @${acc.username} diperbarui.`,
-                                'success'
+                      {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
+                        <div className="flex items-center gap-1.5">
+                          <span>Biaya:</span>
+                          <select
+                            value={acc.financeAccess}
+                            disabled={
+                              readOnly ||
+                              isBusy ||
+                              acc.role === 'team_it' ||
+                              acc.role === 'admin'
+                            }
+                            onChange={(e) =>
+                              void onUpdateTempAccount(acc.id, {
+                                financeAccess: e.target.value as FinanceAccessLevel,
+                              }).then(() =>
+                                onStatusToast(
+                                  `Akses biaya @${acc.username} diperbarui.`,
+                                  'success'
+                                )
                               )
-                            )
-                          }
-                          className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 disabled:opacity-60"
-                        >
-                          <option value="none">Tidak Ada</option>
-                          <option value="view">Lihat Saja</option>
-                          {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
+                            }
+                            className="px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 disabled:opacity-60"
+                          >
+                            <option value="none">Tidak Ada</option>
+                            <option value="view">Lihat Saja</option>
                             <option value="manage">Kelola</option>
-                          )}
-                        </select>
-                      </div>
+                          </select>
+                        </div>
+                      )}
 
                       {acc.role !== 'murid' && acc.role !== 'orang_tua' && (
                         <div className="flex items-center gap-1.5">
@@ -2739,10 +2761,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                 setInviteRole(nextRole);
                 if (nextRole === 'bendahara') {
                   setInviteFinanceAccess('manage');
-                } else if (nextRole === 'pengajar') {
-                  setInviteFinanceAccess('none');
                 } else {
-                  setInviteFinanceAccess('view');
+                  setInviteFinanceAccess('none');
                 }
               }}
               className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
@@ -2760,23 +2780,28 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Hak Akses Biaya (Mandiri)
-            </label>
-            <select
-              value={inviteFinanceAccess}
-              disabled={readOnly}
-              onChange={(e) =>
-                setInviteFinanceAccess(e.target.value as FinanceAccessLevel)
-              }
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
-            >
-              <option value="none">{FINANCE_ACCESS_LABELS.none}</option>
-              <option value="view">{FINANCE_ACCESS_LABELS.view}</option>
-              <option value="manage">{FINANCE_ACCESS_LABELS.manage}</option>
-            </select>
-          </div>
+          {inviteRole !== 'murid_ortu' &&
+            inviteRole !== 'murid' &&
+            inviteRole !== 'orang_tua' &&
+            inviteRole !== 'admin' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Hak Akses Biaya (Mandiri)
+                </label>
+                <select
+                  value={inviteFinanceAccess}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    setInviteFinanceAccess(e.target.value as FinanceAccessLevel)
+                  }
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg disabled:opacity-60"
+                >
+                  <option value="none">{FINANCE_ACCESS_LABELS.none}</option>
+                  <option value="view">{FINANCE_ACCESS_LABELS.view}</option>
+                  <option value="manage">{FINANCE_ACCESS_LABELS.manage}</option>
+                </select>
+              </div>
+            )}
 
           {inviteRole !== 'pengajar' &&
             inviteRole !== 'bendahara' &&
@@ -2952,8 +2977,18 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         </td>
                         <td className="py-3 px-3">
                           <select
-                            value={effectiveFinance}
-                            disabled={readOnly || u.role === 'team_it' || isBusy}
+                            value={
+                              u.role === 'murid' || u.role === 'orang_tua'
+                                ? 'none'
+                                : effectiveFinance
+                            }
+                            disabled={
+                              readOnly ||
+                              u.role === 'team_it' ||
+                              u.role === 'murid' ||
+                              u.role === 'orang_tua' ||
+                              isBusy
+                            }
                             onChange={(e) =>
                               void onUpdateUserFinanceAccess(
                                 u.uid,

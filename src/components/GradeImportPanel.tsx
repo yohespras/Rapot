@@ -318,6 +318,9 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       | 'psikotesKepribadian'
       | 'psikotesKecermatan'
       | 'totalNilai'
+      | 'twk'
+      | 'tiu'
+      | 'tkp'
       | 'skdTotal'
       | 'kebugaran'
       | 'wawancara',
@@ -377,7 +380,9 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
           updated.statusKelulusan = updated.totalNilai >= 61 ? 'MS' : 'TL';
         }
       } else {
-        if (field === 'skdTotal') {
+        if (field === 'twk' || field === 'tiu' || field === 'tkp') {
+          updated.skdTotal = updated.twk + updated.tiu + updated.tkp;
+        } else if (field === 'skdTotal') {
           updated.twk = 0;
           updated.tiu = 0;
           updated.tkp = 0;
@@ -501,12 +506,12 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             periodLabel: r.periodLabel,
             category: mode,
             ranking: 1,
-            twk: 0,
-            tiu: 0,
-            tkp: 0,
+            twk: r.twk,
+            tiu: r.tiu,
+            tkp: r.tkp,
             skdTotal: r.skdTotal,
             kesehatan: r.kesehatan.trim().slice(0, 20),
-            psikotes: r.psikotes.trim().slice(0, 20),
+            psikotes: '',
             ...(r.kebugaran !== undefined ? { kebugaran: r.kebugaran } : {}),
             wawancara: r.wawancara,
             prestasi: 0,
@@ -857,11 +862,13 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                       </>
                     ) : (
                       <>
+                        <th className="py-2.5 px-2 text-right">TWK</th>
+                        <th className="py-2.5 px-2 text-right">TIU</th>
+                        <th className="py-2.5 px-2 text-right">TKP</th>
                         <th className="py-2.5 px-2 text-right whitespace-nowrap">
-                          Total SKD (TWK+TIU+TKP)
+                          Total SKD
                         </th>
                         <th className="py-2.5 px-2">Kesehatan</th>
-                        <th className="py-2.5 px-2">Psikotes</th>
                         <th className="py-2.5 px-2 text-right">Kebugaran</th>
                         <th className="py-2.5 px-2 text-right">Wawancara</th>
                         <th className="py-2.5 px-2">Status</th>
@@ -1066,40 +1073,49 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                         </>
                       ) : (
                         <>
-                          <td className="py-2 px-1.5 text-right">
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0}
-                              max={550}
-                              value={row.skdTotal}
-                              onChange={(e) =>
-                                handleUpdateScoreField(
-                                  row.rowKey,
-                                  'skdTotal',
-                                  Number(e.target.value)
-                                )
-                              }
-                              className="w-20 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                            />
-                          </td>
-                          {(['kesehatan', 'psikotes'] as const).map((field) => (
-                            <td key={field} className="py-2 px-1.5">
+                          {(
+                            [
+                              { key: 'twk', max: 150 },
+                              { key: 'tiu', max: 175 },
+                              { key: 'tkp', max: 225 },
+                            ] as const
+                          ).map(({ key, max }) => (
+                            <td key={key} className="py-2 px-1.5 text-right">
                               <input
-                                type="text"
-                                maxLength={20}
-                                value={row[field]}
-                                placeholder="MS / TMS / Skor"
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                max={max}
+                                value={row[key]}
                                 onChange={(e) =>
-                                  updateRow(row.rowKey, (r) => ({
-                                    ...r,
-                                    [field]: e.target.value,
-                                  }))
+                                  handleUpdateScoreField(
+                                    row.rowKey,
+                                    key,
+                                    Number(e.target.value)
+                                  )
                                 }
-                                className="w-20 px-1.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                className="w-16 px-1.5 py-1 text-right font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
                               />
                             </td>
                           ))}
+                          <td className="py-2 px-2 text-right font-mono tabular-nums font-semibold text-[#0F4C81] dark:text-sky-300">
+                            {row.skdTotal}
+                          </td>
+                          <td className="py-2 px-1.5">
+                            <input
+                              type="text"
+                              maxLength={20}
+                              value={row.kesehatan}
+                              placeholder="MS / TMS / Skor"
+                              onChange={(e) =>
+                                updateRow(row.rowKey, (r) => ({
+                                  ...r,
+                                  kesehatan: e.target.value,
+                                }))
+                              }
+                              className="w-20 px-1.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                            />
+                          </td>
                           <td className="py-2 px-1.5 text-right">
                             <input
                               type="number"

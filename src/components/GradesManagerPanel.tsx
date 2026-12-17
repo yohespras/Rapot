@@ -95,6 +95,7 @@ interface GradesManagerPanelProps {
   ) => Promise<void>;
   onDeleteAssessment?: (assessmentId: string) => Promise<void>;
   onRequestConfirm?: (dialog: ConfirmDialogState) => void;
+  lockedBranchId?: string;
   readOnly?: boolean;
 }
 
@@ -121,6 +122,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   onImportAssessmentsBatch,
   onDeleteAssessment,
   onRequestConfirm,
+  lockedBranchId,
   readOnly = false,
 }) => {
   const isTniPolriUnified =
@@ -164,7 +166,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [showRefImage, setShowRefImage] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
-  const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const [branchFilter, setBranchFilter] = useState<string>(
+    lockedBranchId || 'ALL'
+  );
+
+  useEffect(() => {
+    setBranchFilter(lockedBranchId || 'ALL');
+  }, [lockedBranchId]);
+
+  const effectiveBranchFilter = lockedBranchId || branchFilter;
 
   const studentById = useMemo(() => {
     const map = new Map<string, Student>();
@@ -181,20 +191,21 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   }, [siteConfig, students, assessments]);
 
   const activeBranchLabel = useMemo(() => {
-    if (branchFilter === 'ALL') return 'Semua Cabang';
+    if (effectiveBranchFilter === 'ALL') return 'Semua Cabang';
     return (
-      branchOptions.find((b) => b.id === branchFilter)?.name || branchFilter
+      branchOptions.find((b) => b.id === effectiveBranchFilter)?.name ||
+      effectiveBranchFilter
     );
-  }, [branchFilter, branchOptions]);
+  }, [effectiveBranchFilter, branchOptions]);
 
   const branchScopedStudents = useMemo(() => {
-    if (branchFilter === 'ALL') return students;
+    if (effectiveBranchFilter === 'ALL') return students;
     return students.filter(
       (s) =>
-        resolveStudentBranch(s, siteConfig).branchId === branchFilter ||
+        resolveStudentBranch(s, siteConfig).branchId === effectiveBranchFilter ||
         (editing && editing.studentId === s.id)
     );
-  }, [students, branchFilter, siteConfig, editing]);
+  }, [students, effectiveBranchFilter, siteConfig, editing]);
 
   const { primaryStudents, secondaryStudents } = useMemo(() => {
     const primary: Student[] = [];
@@ -276,6 +287,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [formPsiKecermatan, setFormPsiKecermatan] = useState(0);
   const [formPsiNotes, setFormPsiNotes] = useState('');
   // Kedinasan / CPNS / PPPK / BUMN fields
+  const [formTwk, setFormTwk] = useState(120);
+  const [formTiu, setFormTiu] = useState(145);
+  const [formTkp, setFormTkp] = useState(199);
   const [formSkdTotal, setFormSkdTotal] = useState(464);
   const [formKebugaran, setFormKebugaran] = useState('');
   const [formKesamaptaanSourceId, setFormKesamaptaanSourceId] =
@@ -435,12 +449,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   ]);
 
   const modeBranchAssessments = useMemo(() => {
-    if (branchFilter === 'ALL') return modeAssessments;
+    if (effectiveBranchFilter === 'ALL') return modeAssessments;
     return modeAssessments.filter((a) => {
       const stu = studentById.get(a.studentId);
-      return resolveAssessmentBranch(a, stu, siteConfig).branchId === branchFilter;
+      return (
+        resolveAssessmentBranch(a, stu, siteConfig).branchId ===
+        effectiveBranchFilter
+      );
     });
-  }, [modeAssessments, branchFilter, studentById, siteConfig]);
+  }, [modeAssessments, effectiveBranchFilter, studentById, siteConfig]);
 
   const availablePeriods = useMemo(() => {
     const map = new Map<string, string>();
@@ -456,8 +473,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         const ref = row.kes || row.psi;
         if (!ref) return false;
         const stu = studentById.get(row.studentId);
-        if (branchFilter !== 'ALL') {
-          if (resolveAssessmentBranch(ref, stu, siteConfig).branchId !== branchFilter) {
+        if (effectiveBranchFilter !== 'ALL') {
+          if (
+            resolveAssessmentBranch(ref, stu, siteConfig).branchId !==
+            effectiveBranchFilter
+          ) {
             return false;
           }
         }
@@ -474,7 +494,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         if (a.period !== b.period) return b.period.localeCompare(a.period);
         const refA = a.kes || a.psi!;
         const refB = b.kes || b.psi!;
-        if (branchFilter !== 'ALL') {
+        if (effectiveBranchFilter !== 'ALL') {
           const branchDiff =
             (refA.branchRanking ?? refA.ranking) -
             (refB.branchRanking ?? refB.ranking);
@@ -488,7 +508,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     isTniPolriUnified,
     unifiedAllRows,
     studentById,
-    branchFilter,
+    effectiveBranchFilter,
     siteConfig,
     periodFilter,
     genderFilter,
@@ -526,7 +546,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       })
       .sort((a, b) => {
         if (a.period !== b.period) return b.period.localeCompare(a.period);
-        if (branchFilter !== 'ALL') {
+        if (effectiveBranchFilter !== 'ALL') {
           const branchDiff =
             (a.branchRanking ?? a.ranking) - (b.branchRanking ?? b.ranking);
           if (branchDiff !== 0) return branchDiff;
@@ -535,7 +555,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       });
   }, [
     modeBranchAssessments,
-    branchFilter,
+    effectiveBranchFilter,
     periodFilter,
     genderFilter,
     isKesamaptaanMode,
@@ -763,7 +783,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPsiNotes(row.teacherNotes || '');
     const existingSkdTotal =
       row.skdTotal ?? (row.twk ?? 0) + (row.tiu ?? 0) + (row.tkp ?? 0);
-    setFormSkdTotal(existingSkdTotal > 0 ? existingSkdTotal : 438);
+    setFormTwk(row.twk ?? 0);
+    setFormTiu(row.tiu ?? 0);
+    setFormTkp(row.tkp ?? 0);
+    setFormSkdTotal(existingSkdTotal > 0 ? existingSkdTotal : 0);
     const existingKes = row.kesehatan ?? '';
     const existingPsi = row.psikotes ?? '';
     setFormKesehatan(existingKes);
@@ -829,6 +852,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setFormPsiKepribadian(0);
     setFormPsiKecermatan(0);
     setFormPsiNotes('');
+    setFormTwk(120);
+    setFormTiu(145);
+    setFormTkp(199);
     setFormSkdTotal(464);
     setFormKesehatan('');
     setKesehatanCustomMode(false);
@@ -949,17 +975,21 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         );
       }
     } else {
-      const skdTotal = randInt(395, 515);
+      const twk = randInt(85, 130);
+      const tiu = randInt(105, 160);
+      const tkp = randInt(175, 215);
+      const skdTotal = twk + tiu + tkp;
       const latestKes = studentKesamaptaanList.find(
         (k) => k.period === formPeriod
       );
       const keb = latestKes ? Number(latestKes.totalNilai.toFixed(2)) : undefined;
       const waw = randInt(72, 90);
+      setFormTwk(twk);
+      setFormTiu(tiu);
+      setFormTkp(tkp);
       setFormSkdTotal(skdTotal);
       setFormKesehatan('MS');
       setKesehatanCustomMode(false);
-      setFormPsikotes('MS');
-      setPsikotesCustomMode(false);
       setFormKesamaptaanSourceId(latestKes ? latestKes.id : 'PENDING');
       setFormKebugaran(keb !== undefined ? String(keb) : '');
       setFormWawancara(waw);
@@ -967,7 +997,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         skdTotal >= 390 && (keb === undefined || keb >= 65) ? 'P/L' : 'TL'
       );
       setFormNotes(
-        `Simulasi Try Out ${modeLabel}: Total SKD (TWK+TIU+TKP) ${skdTotal}, ${
+        `Simulasi Try Out ${modeLabel}: SKD (TWK ${twk}, TIU ${tiu}, TKP ${tkp} = ${skdTotal}), ${
           latestKes && keb !== undefined
             ? `Kebugaran ${keb} (Kesamaptaan ${latestKes.periodLabel})`
             : 'Kebugaran menunggu input Kesamaptaan'
@@ -1162,7 +1192,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           published: true,
         });
       } else {
-        const skdTotal = Number(formSkdTotal) || 0;
+        const twkVal = Number(formTwk) || 0;
+        const tiuVal = Number(formTiu) || 0;
+        const tkpVal = Number(formTkp) || 0;
+        const sumSkd = twkVal + tiuVal + tkpVal;
+        const skdTotal = sumSkd > 0 ? sumSkd : Number(formSkdTotal) || 0;
         const kebTrim = formKebugaran.trim();
         const kebugaranVal =
           formKesamaptaanSourceId !== 'PENDING' &&
@@ -1188,12 +1222,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           periodLabel: formPeriodLabel,
           category: effectiveMode,
           ranking: editing?.ranking || 1,
-          twk: 0,
-          tiu: 0,
-          tkp: 0,
+          twk: twkVal,
+          tiu: tiuVal,
+          tkp: tkpVal,
           skdTotal,
           kesehatan: formKesehatan.trim().slice(0, 20),
-          psikotes: formPsikotes.trim().slice(0, 20),
+          psikotes: '',
           ...(kebugaranVal !== undefined ? { kebugaran: kebugaranVal } : {}),
           wawancara: formWawancara,
           prestasi: 0,
@@ -1235,7 +1269,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                 : 'Menu terpadu TNI & POLRI: kelola Tes Kesamaptaan Jasmani (Baterai A & B) dan Tes Psikotes TNI & POLRI langsung dari satu halaman.'
               : isPsikotesMode
               ? 'Penilaian Tes Psikotes khusus peserta TNI & POLRI dengan pengisian langsung Total Nilai Psikotes (skala 0–100) serta keterangan MS/TMS. Nilai otomatis tampil di Rapot Digital, PDF A4, dan Rekapan Master.'
-              : `Struktur penilaian ${modeLabel} meliputi Total SKD (gabungan TWK, TIU, TKP), Kebugaran (otomatis dari Samaptaan Kebugaran), dan Wawancara. Rincian hanya terlihat oleh Admin & Pelatih.`}
+              : `Struktur penilaian ${modeLabel} menggunakan SKD (TWK, TIU, TKP), Kesehatan, Kebugaran (otomatis dari Samaptaan Kebugaran), dan Wawancara tanpa Psikotes. Rincian hanya terlihat oleh Admin & Pelatih.`}
           </p>
         </div>
 
@@ -1346,41 +1380,51 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             </strong>
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setBranchFilter('ALL')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-              branchFilter === 'ALL'
-                ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-          >
-            <span>Semua Cabang</span>
+        {lockedBranchId ? (
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#0F4C81] text-white">
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Cabang Terkunci: {activeBranchLabel}</span>
             <span className="font-mono opacity-85">
-              ({isTniPolriUnified ? unifiedAllRows.length : modeAssessments.length})
+              ({branchCounts.get(lockedBranchId) || 0})
             </span>
-          </button>
-          {branchOptions.map((branch) => {
-            const count = branchCounts.get(branch.id) || 0;
-            const isSelected = branchFilter === branch.id;
-            return (
-              <button
-                key={branch.id}
-                type="button"
-                onClick={() => setBranchFilter(branch.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                  isSelected
-                    ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>{branch.name}</span>
-                <span className="font-mono opacity-85">({count})</span>
-              </button>
-            );
-          })}
-        </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBranchFilter('ALL')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                effectiveBranchFilter === 'ALL'
+                  ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <span>Semua Cabang</span>
+              <span className="font-mono opacity-85">
+                ({isTniPolriUnified ? unifiedAllRows.length : modeAssessments.length})
+              </span>
+            </button>
+            {branchOptions.map((branch) => {
+              const count = branchCounts.get(branch.id) || 0;
+              const isSelected = effectiveBranchFilter === branch.id;
+              return (
+                <button
+                  key={branch.id}
+                  type="button"
+                  onClick={() => setBranchFilter(branch.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>{branch.name}</span>
+                  <span className="font-mono opacity-85">({count})</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Filter Toolbar */}
@@ -1506,7 +1550,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
             kesamaptaanScope={kesamaptaanScope}
             students={students}
             assessments={assessments}
-            branchFilter={branchFilter}
+            branchFilter={effectiveBranchFilter}
             branchLabel={activeBranchLabel}
             siteConfig={siteConfig}
             onImportBatch={onImportAssessmentsBatch}
@@ -2733,6 +2777,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     !Number.isNaN(Number(formKebugaran))
                       ? Number(formKebugaran)
                       : undefined;
+                  const sumSkd =
+                    (Number(formTwk) || 0) +
+                    (Number(formTiu) || 0) +
+                    (Number(formTkp) || 0);
+                  const previewSkdTotal =
+                    sumSkd > 0 ? sumSkd : Number(formSkdTotal) || 0;
                   return (
                     <div className="grid grid-cols-3 gap-3 pt-2 border-t border-sky-200/70 dark:border-sky-800/60 text-xs">
                       <div>
@@ -2740,7 +2790,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                           Total SKD (TWK+TIU+TKP)
                         </span>
                         <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                          {formSkdTotal}
+                          {previewSkdTotal}
                         </p>
                       </div>
                       <div>
@@ -2759,7 +2809,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         </span>
                         <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
                           {(
-                            0.6 * ((formSkdTotal * 100) / 550) +
+                            0.6 * ((previewSkdTotal * 100) / 550) +
                             (0.15 * (previewKeb ?? 0) + 0.15 * formWawancara)
                           ).toFixed(3)}
                         </p>
@@ -2769,21 +2819,84 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                 })()}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Total SKD (TWK + TIU + TKP)
+                    TWK
                   </label>
                   <input
                     type="number"
                     step="0.01"
                     min={0}
-                    max={550}
-                    value={formSkdTotal}
-                    onChange={(e) => setFormSkdTotal(Number(e.target.value))}
+                    max={150}
+                    value={formTwk}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setFormTwk(next);
+                      setFormSkdTotal(next + (Number(formTiu) || 0) + (Number(formTkp) || 0));
+                    }}
                     className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    TIU
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={175}
+                    value={formTiu}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setFormTiu(next);
+                      setFormSkdTotal((Number(formTwk) || 0) + next + (Number(formTkp) || 0));
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    TKP
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={225}
+                    value={formTkp}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setFormTkp(next);
+                      setFormSkdTotal((Number(formTwk) || 0) + (Number(formTiu) || 0) + next);
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
+                  />
+                </div>
+                <div className="col-span-3 sm:col-span-1">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Total SKD (Otomatis)
+                  </label>
+                  <input
+                    type="number"
+                    readOnly
+                    value={
+                      (Number(formTwk) || 0) +
+                        (Number(formTiu) || 0) +
+                        (Number(formTkp) || 0) >
+                      0
+                        ? (Number(formTwk) || 0) +
+                          (Number(formTiu) || 0) +
+                          (Number(formTkp) || 0)
+                        : formSkdTotal
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono font-semibold bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Kebugaran (Kesamaptaan)
@@ -2837,41 +2950,6 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                       value={formKesehatan}
                       onChange={(e) => setFormKesehatan(e.target.value)}
                       placeholder="Contoh: 85 / Baik"
-                      className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                    />
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Psikotes
-                  </label>
-                  <select
-                    value={psikotesCustomMode ? '__CUSTOM__' : formPsikotes}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === '__CUSTOM__') {
-                        setPsikotesCustomMode(true);
-                        setFormPsikotes('');
-                      } else {
-                        setPsikotesCustomMode(false);
-                        setFormPsikotes(val);
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg"
-                  >
-                    <option value="">-- Belum Diisi --</option>
-                    <option value="MS">MS (Memenuhi Syarat)</option>
-                    <option value="TMS">TMS (Tidak Memenuhi Syarat)</option>
-                    <option value="PROSES">PROSES</option>
-                    <option value="__CUSTOM__">Isi Nilai / Ket. Manual</option>
-                  </select>
-                  {psikotesCustomMode && (
-                    <input
-                      type="text"
-                      maxLength={20}
-                      value={formPsikotes}
-                      onChange={(e) => setFormPsikotes(e.target.value)}
-                      placeholder="Contoh: 82 / Baik"
                       className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-slate-100 rounded-lg"
                     />
                   )}
@@ -3022,12 +3100,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                             >
                               <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
                                 <div className="text-xs font-bold text-[#0F4C81] dark:text-sky-400">
-                                  {branchFilter !== 'ALL'
+                                  {effectiveBranchFilter !== 'ALL'
                                     ? `Cabang #${ref.branchRanking ?? ref.ranking}`
                                     : `Semua #${ref.ranking}`}
                                 </div>
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {branchFilter !== 'ALL'
+                                  {effectiveBranchFilter !== 'ALL'
                                     ? `Semua #${ref.ranking}`
                                     : `Cabang #${ref.branchRanking ?? ref.ranking}`}
                                 </div>
@@ -3272,9 +3350,11 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                           ) : null
                         ) : (
                           <>
+                            <th className="py-3 px-2.5 text-right">TWK</th>
+                            <th className="py-3 px-2.5 text-right">TIU</th>
+                            <th className="py-3 px-2.5 text-right">TKP</th>
                             <th className="py-3 px-3 text-right">Total SKD</th>
                             <th className="py-3 px-3 text-center">Kesehatan</th>
-                            <th className="py-3 px-3 text-center">Psikotes</th>
                             <th className="py-3 px-3 text-right">Kebugaran</th>
                             <th className="py-3 px-3 text-right">Wawancara</th>
                           </>
@@ -3313,12 +3393,12 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                           >
                             <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
                               <div className="text-xs font-bold text-[#0F4C81] dark:text-sky-400">
-                                {branchFilter !== 'ALL'
+                                {effectiveBranchFilter !== 'ALL'
                                   ? `Cabang #${item.branchRanking ?? item.ranking}`
                                   : `Semua #${item.ranking}`}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {branchFilter !== 'ALL'
+                                {effectiveBranchFilter !== 'ALL'
                                   ? `Semua #${item.ranking}`
                                   : `Cabang #${item.branchRanking ?? item.ranking}`}
                               </div>
@@ -3362,6 +3442,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                               ) : null
                             ) : (
                               <>
+                                <td className="py-3 px-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.twk ?? '-'}
+                                </td>
+                                <td className="py-3 px-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.tiu ?? '-'}
+                                </td>
+                                <td className="py-3 px-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {item.tkp ?? '-'}
+                                </td>
                                 <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
                                   {item.skdTotal ??
                                     (item.twk !== undefined ||
@@ -3374,9 +3463,6 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                 </td>
                                 <td className="py-3 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
                                   {item.kesehatan || '-'}
-                                </td>
-                                <td className="py-3 px-3 text-center text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                  {item.psikotes || '-'}
                                 </td>
                                 <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                                   {item.kebugaran?.toFixed(2) ?? '-'}
@@ -3477,7 +3563,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                                 ? hasPsiComponentCols
                                   ? 10
                                   : 7
-                                : 12
+                                : 14
                             }
                             className="py-10 text-center text-sm text-slate-500 dark:text-slate-400"
                           >

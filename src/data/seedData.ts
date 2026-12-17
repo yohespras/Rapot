@@ -367,8 +367,7 @@ const RAW_SEED_STUDENTS: RawSeedStudentRecord[] = [
 
 const SEED_BRANCH_ROTATION = [
   { id: 'pusat', name: 'Sekretariat Pusat' },
-  { id: 'cabang-panam', name: 'Cabang Panam (Tampan)' },
-  { id: 'cabang-marpoyan', name: 'Cabang Marpoyan (Sudirman Selatan)' },
+  { id: 'man-3-nganjuk', name: 'MAN 3 Nganjuk' },
 ] as const;
 
 export const SEED_STUDENTS: SeedStudentRecord[] = RAW_SEED_STUDENTS.map(
