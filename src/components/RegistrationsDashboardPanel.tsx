@@ -500,7 +500,7 @@ export const RegistrationsDashboardPanel: React.FC<
       onStatusToast(
         err instanceof Error
           ? err.message
-          : 'Gagal melengkapi biodata peserta Okt–Des 2026.',
+          : 'Gagal melengkapi biodata peserta Sep–Des 2026.',
         'error'
       );
     } finally {
@@ -981,7 +981,7 @@ export const RegistrationsDashboardPanel: React.FC<
             <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-200">
                 <strong className="text-[#0F4C81] dark:text-sky-300">
-                  {missingNov2026Count} peserta Tes Kesamaptaan (Okt–Des 2026)
+                  {missingNov2026Count} peserta Tes Kesamaptaan (Sep–Des 2026)
                 </strong>{' '}
                 belum masuk ke daftar biodata pendaftar. Klik untuk mengisi biodata awal &amp; nilai semua peserta agar dapat diedit kapan saja.
               </div>
@@ -995,7 +995,7 @@ export const RegistrationsDashboardPanel: React.FC<
                 <span>
                   {importingNov2026
                     ? 'Memasukkan Biodata...'
-                    : `Isi ${missingNov2026Count} Biodata Okt–Des 2026`}
+                    : `Isi ${missingNov2026Count} Biodata Sep–Des 2026`}
                 </span>
               </button>
             </div>

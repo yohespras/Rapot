@@ -80,7 +80,9 @@ export function applyWebsiteFavicon(logoUrl?: string): void {
 
   upsertLink('icon');
   upsertLink('shortcut icon');
-  upsertLink('apple-touch-icon');
+  if (safeUrl && !safeUrl.startsWith('data:image/svg+xml')) {
+    upsertLink('apple-touch-icon');
+  }
 }
 
 export function setActiveBrandLogoUrl(logoUrl?: string): void {

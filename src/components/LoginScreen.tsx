@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 import { TempAuthStatus, UserAccount } from '../types';
 import {
   fetchTempAuthStatus,
@@ -322,19 +323,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="ml-auto w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-colors shrink-0"
-            aria-label={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
-            title={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
-          >
-            {isDark ? (
-              <Sun className="w-4 h-4 text-amber-400" />
-            ) : (
-              <Moon className="w-4 h-4 text-[#0F4C81]" />
-            )}
-          </button>
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-colors shrink-0"
+              aria-label={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
+              title={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#0F4C81]" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Centered Bimbel Logo */}

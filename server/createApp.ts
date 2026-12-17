@@ -287,7 +287,7 @@ function ensureWorkspaceTablesInitialized(): void {
   }
 
   const kes2026SyncedRow = sqlite
-    .prepare("SELECT value_json FROM app_kv WHERE key = 'kesamaptaan_okt_nov_des_2026_v1'")
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'kesamaptaan_sep_des_2026_v1'")
     .get() as { value_json: string } | undefined;
 
   if (!kes2026SyncedRow) {
@@ -305,6 +305,11 @@ function ensureWorkspaceTablesInitialized(): void {
     sqlite
       .prepare(
         "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_okt_nov_des_2026_v1', ?)"
+      )
+      .run(JSON.stringify(true));
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_sep_des_2026_v1', ?)"
       )
       .run(JSON.stringify(true));
   }
@@ -3241,6 +3246,11 @@ export function createApiApp(): Express {
       sqlite
         .prepare(
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_okt_nov_des_2026_v1', ?)"
+        )
+        .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_sep_des_2026_v1', ?)"
         )
         .run(JSON.stringify(true));
 

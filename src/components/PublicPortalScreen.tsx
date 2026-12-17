@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap, LatLngPoint } from './BimbelLocationMap';
+import { PWAInstallButton } from './PWAInstallButton';
 import { requestDeviceGpsPosition } from '../lib/attendance';
 import {
   EducationHistoryRecord,
@@ -644,6 +645,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
           )}
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <PWAInstallButton />
             <button
               type="button"
               onClick={onToggleTheme}

@@ -369,7 +369,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
       onStatusToast(
         err instanceof Error
           ? err.message
-          : 'Gagal mengimpor nilai & biodata Okt–Des 2026.',
+          : 'Gagal mengimpor nilai & biodata Sep–Des 2026.',
         'error'
       );
     } finally {
@@ -1916,7 +1916,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
             <span>
               {importingNov2026
                 ? 'Mengimpor Nilai & Biodata...'
-                : `Impor ${missingRosterPlan.missingAssessments} Nilai & ${missingRosterPlan.missingStudents} Peserta (Okt–Des 2026)`}
+                : `Impor ${missingRosterPlan.missingAssessments} Nilai & ${missingRosterPlan.missingStudents} Peserta (Sep–Des 2026)`}
             </span>
           </button>
         )}
@@ -1995,8 +1995,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
                     {importingNov2026
                       ? 'Mengimpor...'
                       : missingRosterPlan.missingStudents > 0
-                      ? `Impor ${missingRosterPlan.missingStudents} Peserta & ${missingRosterPlan.missingAssessments} Nilai (Okt–Des 2026)`
-                      : `Impor ${missingRosterPlan.missingAssessments} Nilai Okt–Des 2026`}
+                      ? `Impor ${missingRosterPlan.missingStudents} Peserta & ${missingRosterPlan.missingAssessments} Nilai (Sep–Des 2026)`
+                      : `Impor ${missingRosterPlan.missingAssessments} Nilai Sep–Des 2026`}
                   </span>
                 </button>
               )}

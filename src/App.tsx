@@ -4477,7 +4477,7 @@ function MainApp() {
         })
       );
       showToast(
-        `${res.addedStudents} siswa baru, ${res.addedAssessments} nilai & ${res.addedRegistrations} biodata Okt–Des 2026 berhasil dimasukkan.`,
+        `${res.addedStudents} siswa baru, ${res.addedAssessments} nilai & ${res.addedRegistrations} biodata Sep–Des 2026 berhasil dimasukkan.`,
         'success'
       );
       return;
@@ -4665,7 +4665,7 @@ function MainApp() {
       }
 
       showToast(
-        `${plan.studentsToCreate.length} peserta, ${plan.assessmentsToCreate.length} nilai & ${plan.registrationsToCreate.length} biodata Okt–Des 2026 berhasil dimasukkan ke cloud.`,
+        `${plan.studentsToCreate.length} peserta, ${plan.assessmentsToCreate.length} nilai & ${plan.registrationsToCreate.length} biodata Sep–Des 2026 berhasil dimasukkan ke cloud.`,
         'success'
       );
     } catch (err) {
