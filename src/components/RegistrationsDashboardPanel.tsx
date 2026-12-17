@@ -51,10 +51,8 @@ import {
   resolveRegistrationBranch,
 } from '../lib/branches';
 import { formatBirthPlaceDate, splitBirthPlaceDate } from '../lib/birthInfo';
-import {
-  buildNovember2026RegistrationId,
-  NOVEMBER_2026_PARTICIPANTS,
-} from '../data/november2026Students';
+import { computeMissingKesamaptaan2026Plan } from '../data/kesamaptaan2026Dataset';
+import type { Student } from '../types';
 
 export type RegistrationUpdatePayload = Partial<
   Omit<StudentRegistration, 'id' | 'createdAt' | 'updatedAt'>
@@ -66,6 +64,7 @@ interface RegistrationsDashboardPanelProps {
   isCentralAdmin?: boolean;
   canAdminEditBiodata?: boolean;
   registrations: StudentRegistration[];
+  students?: Student[];
   siteConfig: SiteConfigData;
   lockedBranchId?: string;
   activeBranchName?: string;
@@ -119,6 +118,7 @@ export const RegistrationsDashboardPanel: React.FC<
   isCentralAdmin = false,
   canAdminEditBiodata = false,
   registrations,
+  students = [],
   siteConfig,
   lockedBranchId,
   activeBranchName,
@@ -208,16 +208,13 @@ export const RegistrationsDashboardPanel: React.FC<
   );
 
   const missingNov2026Count = useMemo(() => {
-    const existingIds = new Set(registrations.map((r) => r.id));
-    const linkedIds = new Set(
-      registrations.map((r) => r.linkedStudentId).filter(Boolean)
-    );
-    return NOVEMBER_2026_PARTICIPANTS.filter(
-      (p) =>
-        !existingIds.has(buildNovember2026RegistrationId(p.studentId)) &&
-        !linkedIds.has(p.studentId)
-    ).length;
-  }, [registrations]);
+    const plan = computeMissingKesamaptaan2026Plan({
+      students,
+      assessments: [],
+      registrations,
+    });
+    return plan.registrationsToCreate.length;
+  }, [students, registrations]);
 
   // Form field settings state
   const [fieldsDraft, setFieldsDraft] = useState<RegistrationFieldConfig[]>(
@@ -503,7 +500,7 @@ export const RegistrationsDashboardPanel: React.FC<
       onStatusToast(
         err instanceof Error
           ? err.message
-          : 'Gagal melengkapi biodata peserta November 2026.',
+          : 'Gagal melengkapi biodata peserta Okt–Des 2026.',
         'error'
       );
     } finally {
@@ -984,9 +981,9 @@ export const RegistrationsDashboardPanel: React.FC<
             <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-200">
                 <strong className="text-[#0F4C81] dark:text-sky-300">
-                  {missingNov2026Count} peserta Tes November 2026
+                  {missingNov2026Count} peserta Tes Kesamaptaan (Okt–Des 2026)
                 </strong>{' '}
-                belum masuk ke daftar biodata pendaftar. Klik untuk mengisi biodata awal semua peserta agar dapat diedit kapan saja.
+                belum masuk ke daftar biodata pendaftar. Klik untuk mengisi biodata awal &amp; nilai semua peserta agar dapat diedit kapan saja.
               </div>
               <button
                 type="button"
@@ -998,7 +995,7 @@ export const RegistrationsDashboardPanel: React.FC<
                 <span>
                   {importingNov2026
                     ? 'Memasukkan Biodata...'
-                    : `Isi ${missingNov2026Count} Biodata November 2026`}
+                    : `Isi ${missingNov2026Count} Biodata Okt–Des 2026`}
                 </span>
               </button>
             </div>

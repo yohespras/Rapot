@@ -44,13 +44,15 @@ import {
   resolveStudentBranch,
 } from '../src/lib/branches.ts';
 import {
-  NOVEMBER_2026_PARTICIPANTS,
-  buildNovember2026AssessmentRecord,
-  buildNovember2026DefaultPii,
-  buildNovember2026RegistrationId,
-  buildNovember2026RegistrationRecord,
-  buildNovember2026StudentRecord,
-} from '../src/data/november2026Students.ts';
+  buildKesamaptaan2026AssessmentRecord,
+  buildKesamaptaan2026DefaultPii,
+  buildKesamaptaan2026RegistrationId,
+  buildKesamaptaan2026RegistrationRecord,
+  buildKesamaptaan2026StudentRecord,
+  computeMissingKesamaptaan2026Plan,
+} from '../src/data/kesamaptaan2026Dataset.ts';
+import { isCompetencyCategory } from '../src/lib/categories.ts';
+import { recomputeAllAssessmentRankings } from '../src/lib/rankings.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -284,72 +286,25 @@ function ensureWorkspaceTablesInitialized(): void {
     sqlite.exec('ALTER TABLE temp_accounts ADD COLUMN encrypted_pin TEXT');
   }
 
-  const nov2026ImportedRow = sqlite
-    .prepare("SELECT value_json FROM app_kv WHERE key = 'november_2026_revisi_imported_v1'")
+  const kes2026SyncedRow = sqlite
+    .prepare("SELECT value_json FROM app_kv WHERE key = 'kesamaptaan_okt_nov_des_2026_v1'")
     .get() as { value_json: string } | undefined;
 
-  if (!nov2026ImportedRow) {
-    const insertStuStmt = sqlite.prepare(
-      'INSERT OR IGNORE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
-    );
-    const insertAssStmt = sqlite.prepare(
-      'INSERT OR IGNORE INTO assessments (id, data_json) VALUES (?, ?)'
-    );
-    for (const row of NOVEMBER_2026_PARTICIPANTS) {
-      const stu = buildNovember2026StudentRecord(row, 'system-import');
-      const pii = buildNovember2026DefaultPii(row);
-      const ass = buildNovember2026AssessmentRecord(row, 'system-import');
-      insertStuStmt.run(stu.id, JSON.stringify(stu), JSON.stringify(pii));
-      insertAssStmt.run(ass.id, JSON.stringify(ass));
-    }
+  if (!kes2026SyncedRow) {
+    syncKesamaptaan2026IntoSqlite('system-import');
     sqlite
       .prepare(
         "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
       )
       .run(JSON.stringify(true));
-  }
-
-  const nov2026BiodataRow = sqlite
-    .prepare("SELECT value_json FROM app_kv WHERE key = 'november_2026_biodata_populated_v1'")
-    .get() as { value_json: string } | undefined;
-
-  if (!nov2026BiodataRow) {
-    const insertRegStmt = sqlite.prepare(
-      'INSERT OR IGNORE INTO registrations (id, data_json) VALUES (?, ?)'
-    );
-    const getStuPiiStmt = sqlite.prepare('SELECT pii_json FROM students WHERE id = ?');
-    const updStuPiiStmt = sqlite.prepare('UPDATE students SET pii_json = ? WHERE id = ?');
-
-    for (const row of NOVEMBER_2026_PARTICIPANTS) {
-      const reg = buildNovember2026RegistrationRecord(row, ['system-import']);
-      insertRegStmt.run(reg.id, JSON.stringify(reg));
-
-      const stuRow = getStuPiiStmt.get(row.studentId) as { pii_json: string } | undefined;
-      if (stuRow?.pii_json) {
-        try {
-          const parsed = JSON.parse(stuRow.pii_json) as Partial<StudentSensitivePii>;
-          const hasLegacyPlaceholder =
-            !parsed.parentName ||
-            parsed.parentName === 'Belum diisi (edit menyusul)' ||
-            parsed.address === 'Belum diisi (edit menyusul)';
-          if (hasLegacyPlaceholder) {
-            updStuPiiStmt.run(
-              JSON.stringify(buildNovember2026DefaultPii(row)),
-              row.studentId
-            );
-          }
-        } catch {
-          updStuPiiStmt.run(
-            JSON.stringify(buildNovember2026DefaultPii(row)),
-            row.studentId
-          );
-        }
-      }
-    }
-
     sqlite
       .prepare(
         "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
+      )
+      .run(JSON.stringify(true));
+    sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_okt_nov_des_2026_v1', ?)"
       )
       .run(JSON.stringify(true));
   }
@@ -366,6 +321,139 @@ function ensureWorkspaceTablesInitialized(): void {
       )
       .run(JSON.stringify(true));
   }
+}
+
+function syncKesamaptaan2026IntoSqlite(actorUid: string): {
+  addedStudents: number;
+  addedAssessments: number;
+  addedRegistrations: number;
+} {
+  const existingStudents: Student[] = [];
+  for (const row of sqlite.prepare('SELECT data_json FROM students').all() as Array<{
+    data_json: string;
+  }>) {
+    try {
+      existingStudents.push(JSON.parse(row.data_json) as Student);
+    } catch {
+      // Ignore malformed rows
+    }
+  }
+
+  const existingAssessments: Assessment[] = [];
+  for (const row of sqlite.prepare('SELECT data_json FROM assessments').all() as Array<{
+    data_json: string;
+  }>) {
+    try {
+      existingAssessments.push(JSON.parse(row.data_json) as Assessment);
+    } catch {
+      // Ignore malformed rows
+    }
+  }
+
+  const existingRegistrations: StudentRegistration[] = [];
+  for (const row of sqlite.prepare('SELECT data_json FROM registrations').all() as Array<{
+    data_json: string;
+  }>) {
+    try {
+      existingRegistrations.push(JSON.parse(row.data_json) as StudentRegistration);
+    } catch {
+      // Ignore malformed rows
+    }
+  }
+
+  const plan = computeMissingKesamaptaan2026Plan({
+    students: existingStudents,
+    assessments: existingAssessments,
+    registrations: existingRegistrations,
+  });
+
+  const insertStuStmt = sqlite.prepare(
+    'INSERT OR IGNORE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
+  );
+  const insertRegStmt = sqlite.prepare(
+    'INSERT OR IGNORE INTO registrations (id, data_json) VALUES (?, ?)'
+  );
+  const upsertAssStmt = sqlite.prepare(
+    'INSERT OR REPLACE INTO assessments (id, data_json) VALUES (?, ?)'
+  );
+
+  const nextStudents = [...existingStudents];
+  let addedStudents = 0;
+  for (const meta of plan.studentsToCreate) {
+    const stu = buildKesamaptaan2026StudentRecord(meta, actorUid);
+    const pii = buildKesamaptaan2026DefaultPii(meta);
+    const sRes = insertStuStmt.run(stu.id, JSON.stringify(stu), JSON.stringify(pii));
+    if (Number(sRes.changes || 0) > 0) {
+      addedStudents += 1;
+      nextStudents.push(stu);
+    }
+  }
+
+  let addedRegistrations = 0;
+  for (const item of plan.registrationsToCreate) {
+    const baseReg = buildKesamaptaan2026RegistrationRecord(item.meta, [actorUid]);
+    const reg: StudentRegistration = {
+      ...baseReg,
+      linkedStudentId: item.linkedStudentId,
+    };
+    const rRes = insertRegStmt.run(reg.id, JSON.stringify(reg));
+    if (Number(rRes.changes || 0) > 0) {
+      addedRegistrations += 1;
+    }
+  }
+
+  const newAssessments = plan.assessmentsToCreate.map((item) =>
+    buildKesamaptaan2026AssessmentRecord(item.grade, actorUid, item.resolvedStudent)
+  );
+  const newAssIdSet = new Set(newAssessments.map((a) => a.id));
+  const kesTotalByStuPeriod = new Map(
+    newAssessments.map((a) => [`${a.studentId}::${a.period}`, a.totalNilai])
+  );
+
+  const syncedExistingAssessments = existingAssessments.map((a) => {
+    if (!isCompetencyCategory(a.category) || a.kebugaran !== undefined) return a;
+    const kesTotal = kesTotalByStuPeriod.get(`${a.studentId}::${a.period}`);
+    if (kesTotal === undefined) return a;
+    const keb = Number(kesTotal.toFixed(2));
+    const skd = a.skdTotal ?? (a.twk ?? 0) + (a.tiu ?? 0) + (a.tkp ?? 0);
+    const waw = a.wawancara ?? 0;
+    const newFinal = Number(
+      (0.6 * ((skd * 100) / 550) + (0.15 * keb + 0.15 * waw)).toFixed(3)
+    );
+    return {
+      ...a,
+      kebugaran: keb,
+      finalScore: newFinal,
+      totalNilai: newFinal,
+      updatedBy: actorUid,
+    };
+  });
+
+  const combinedRanked = recomputeAllAssessmentRankings(
+    [...syncedExistingAssessments, ...newAssessments],
+    nextStudents
+  );
+  const prevById = new Map(existingAssessments.map((a) => [a.id, a]));
+
+  for (const ass of combinedRanked) {
+    const prev = prevById.get(ass.id);
+    if (
+      newAssIdSet.has(ass.id) ||
+      !prev ||
+      prev.ranking !== ass.ranking ||
+      prev.branchRanking !== ass.branchRanking ||
+      prev.kebugaran !== ass.kebugaran ||
+      prev.totalNilai !== ass.totalNilai
+    ) {
+      upsertAssStmt.run(ass.id, JSON.stringify(ass));
+    }
+  }
+
+  return {
+    addedStudents,
+    addedAssessments: newAssessments.length,
+    addedRegistrations,
+  };
 }
 
 ensureWorkspaceTablesInitialized();
@@ -3088,7 +3176,7 @@ export function createApiApp(): Express {
         .prepare('SELECT id, data_json FROM registrations')
         .all() as Array<{ id: string; data_json: string }>;
       const updRegStmt = sqlite.prepare('UPDATE registrations SET data_json = ? WHERE id = ?');
-      const fallbackRegId = buildNovember2026RegistrationId(id);
+      const fallbackRegId = buildKesamaptaan2026RegistrationId(id);
       for (const rRow of regRows) {
         const reg = JSON.parse(rRow.data_json) as StudentRegistration;
         if (reg.linkedStudentId === id || rRow.id === fallbackRegId) {
@@ -3134,39 +3222,12 @@ export function createApiApp(): Express {
       if (actor.role !== 'team_it' && actor.role !== 'pengajar' && !isCentral) {
         res.status(403).json({
           error:
-            'Hanya Team IT, Admin Pusat, atau Pengajar yang dapat mengimpor daftar peserta November 2026.',
+            'Hanya Team IT, Admin Pusat, atau Pengajar yang dapat mengimpor data peserta & nilai Kesamaptaan 2026.',
         });
         return;
       }
 
-      const insertStuStmt = sqlite.prepare(
-        'INSERT OR IGNORE INTO students (id, data_json, pii_json) VALUES (?, ?, ?)'
-      );
-      const insertAssStmt = sqlite.prepare(
-        'INSERT OR IGNORE INTO assessments (id, data_json) VALUES (?, ?)'
-      );
-      const insertRegStmt = sqlite.prepare(
-        'INSERT OR IGNORE INTO registrations (id, data_json) VALUES (?, ?)'
-      );
-      let addedStudents = 0;
-      let addedAssessments = 0;
-      let addedRegistrations = 0;
-      for (const row of NOVEMBER_2026_PARTICIPANTS) {
-        const stu = buildNovember2026StudentRecord(row, actor.uid);
-        const pii = buildNovember2026DefaultPii(row);
-        const ass = buildNovember2026AssessmentRecord(row, actor.uid);
-        const reg = buildNovember2026RegistrationRecord(row, [actor.uid]);
-        const sRes = insertStuStmt.run(
-          stu.id,
-          JSON.stringify(stu),
-          JSON.stringify(pii)
-        );
-        const aRes = insertAssStmt.run(ass.id, JSON.stringify(ass));
-        const rRes = insertRegStmt.run(reg.id, JSON.stringify(reg));
-        if (Number(sRes.changes || 0) > 0) addedStudents += 1;
-        if (Number(aRes.changes || 0) > 0) addedAssessments += 1;
-        if (Number(rRes.changes || 0) > 0) addedRegistrations += 1;
-      }
+      const result = syncKesamaptaan2026IntoSqlite(actor.uid);
       sqlite
         .prepare(
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_revisi_imported_v1', ?)"
@@ -3177,8 +3238,13 @@ export function createApiApp(): Express {
           "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('november_2026_biodata_populated_v1', ?)"
         )
         .run(JSON.stringify(true));
+      sqlite
+        .prepare(
+          "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('kesamaptaan_okt_nov_des_2026_v1', ?)"
+        )
+        .run(JSON.stringify(true));
 
-      res.json({ ok: true, addedStudents, addedAssessments, addedRegistrations });
+      res.json({ ok: true, ...result });
     }
   );
 

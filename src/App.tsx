@@ -3,6 +3,7 @@ import { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -144,13 +145,13 @@ import {
   verifyTempPin,
 } from './lib/tempAuthApi';
 import {
-  NOVEMBER_2026_PARTICIPANTS,
-  buildNovember2026AssessmentRecord,
-  buildNovember2026DefaultPii,
-  buildNovember2026RegistrationId,
-  buildNovember2026RegistrationRecord,
-  buildNovember2026StudentRecord,
-} from './data/november2026Students';
+  buildKesamaptaan2026AssessmentRecord,
+  buildKesamaptaan2026DefaultPii,
+  buildKesamaptaan2026RegistrationRecord,
+  buildKesamaptaan2026StudentRecord,
+  computeMissingKesamaptaan2026Plan,
+} from './data/kesamaptaan2026Dataset';
+import { buildNovember2026RegistrationId } from './data/november2026Students';
 import type { StudentBiodataUpdatePayload } from './components/StudentBiodataModal';
 import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
 import {
@@ -161,6 +162,7 @@ import {
   resolveRegistrationBranch,
   resolveStudentBranch,
 } from './lib/branches';
+import { isCompetencyCategory } from './lib/categories';
 import {
   getAssessmentRankGroupKey,
   recomputeAllAssessmentRankings,
@@ -1392,10 +1394,32 @@ function MainApp() {
 
     const existingAssessmentMap = new Map(assessments.map((a) => [a.id, a]));
     const existingTarget = existingAssessmentMap.get(normalizedPayload.id);
-    const targetGroupKey = getAssessmentRankGroupKey(
-      normalizedPayload,
-      studentMatch
-    );
+    const affectedGroupKeys = new Set<string>([
+      getAssessmentRankGroupKey(normalizedPayload, studentMatch),
+    ]);
+
+    const buildSyncedCompetency = (
+      comp: Assessment,
+      kesTotal: number,
+      actorUid: string
+    ): Assessment => {
+      const keb = Number(kesTotal.toFixed(2));
+      const skd =
+        comp.skdTotal ?? (comp.twk ?? 0) + (comp.tiu ?? 0) + (comp.tkp ?? 0);
+      const waw = comp.wawancara ?? 0;
+      const newFinal = Number(
+        (0.6 * ((skd * 100) / 550) + (0.15 * keb + 0.15 * waw)).toFixed(3)
+      );
+      return {
+        ...comp,
+        kebugaran: keb,
+        finalScore: newFinal,
+        totalNilai: newFinal,
+        updatedBy: actorUid,
+      };
+    };
+
+    const syncedCompMap = new Map<string, Assessment>();
 
     if (authMode === 'temp' && tempToken) {
       const actorUid = userAccount?.uid || 'temp-staff';
@@ -1405,11 +1429,31 @@ function MainApp() {
         createdBy: existingTarget?.createdBy || actorUid,
         updatedBy: actorUid,
       };
-      const mergedList = existingTarget
-        ? assessments.map((a) =>
-            a.id === normalizedPayload.id ? candidateItem : a
-          )
-        : [candidateItem, ...assessments];
+      if (normalizedPayload.category === 'KESAMAPTAAN') {
+        for (const a of assessments) {
+          if (
+            a.studentId === normalizedPayload.studentId &&
+            a.period === normalizedPayload.period &&
+            isCompetencyCategory(a.category)
+          ) {
+            const updatedComp = buildSyncedCompetency(
+              a,
+              normalizedPayload.totalNilai,
+              actorUid
+            );
+            syncedCompMap.set(updatedComp.id, updatedComp);
+            affectedGroupKeys.add(
+              getAssessmentRankGroupKey(updatedComp, studentMatch)
+            );
+          }
+        }
+      }
+      const mergedList = [
+        candidateItem,
+        ...assessments
+          .filter((a) => a.id !== normalizedPayload.id)
+          .map((a) => syncedCompMap.get(a.id) ?? a),
+      ];
       const rankedList = recomputeAllAssessmentRankings(
         mergedList,
         students,
@@ -1418,11 +1462,13 @@ function MainApp() {
       const savedTarget =
         rankedList.find((a) => a.id === normalizedPayload.id) || candidateItem;
       const itemsToPersist = rankedList.filter((item) => {
-        if (item.id === normalizedPayload.id) return true;
+        if (item.id === normalizedPayload.id || syncedCompMap.has(item.id)) {
+          return true;
+        }
         const prevItem = existingAssessmentMap.get(item.id);
         if (!prevItem) return false;
         const stu = studentByIdMap.get(item.studentId);
-        if (getAssessmentRankGroupKey(item, stu) !== targetGroupKey) {
+        if (!affectedGroupKeys.has(getAssessmentRankGroupKey(item, stu))) {
           return false;
         }
         return (
@@ -1436,7 +1482,9 @@ function MainApp() {
       await batchWorkspaceAssessments(tempToken, itemsToPersist);
       setAssessments(rankedList);
       showToast(
-        `Data nilai berhasil disimpan (Cabang #${savedTarget.branchRanking ?? savedTarget.ranking} · Keseluruhan #${savedTarget.ranking}).`,
+        syncedCompMap.size > 0
+          ? `Data nilai berhasil disimpan & kebugaran ${syncedCompMap.size} data seleksi ikut disinkronkan (Cabang #${savedTarget.branchRanking ?? savedTarget.ranking} · Keseluruhan #${savedTarget.ranking}).`
+          : `Data nilai berhasil disimpan (Cabang #${savedTarget.branchRanking ?? savedTarget.ranking} · Keseluruhan #${savedTarget.ranking}).`,
         'success'
       );
       return;
@@ -1459,11 +1507,31 @@ function MainApp() {
         createdBy: existingTarget?.createdBy || firebaseUser.uid,
         updatedBy: firebaseUser.uid,
       };
-      const mergedList = existingTarget
-        ? assessments.map((a) =>
-            a.id === normalizedPayload.id ? candidateItem : a
-          )
-        : [candidateItem, ...assessments];
+      if (normalizedPayload.category === 'KESAMAPTAAN') {
+        for (const a of assessments) {
+          if (
+            a.studentId === normalizedPayload.studentId &&
+            a.period === normalizedPayload.period &&
+            isCompetencyCategory(a.category)
+          ) {
+            const updatedComp = buildSyncedCompetency(
+              a,
+              normalizedPayload.totalNilai,
+              firebaseUser.uid
+            );
+            syncedCompMap.set(updatedComp.id, updatedComp);
+            affectedGroupKeys.add(
+              getAssessmentRankGroupKey(updatedComp, studentMatch)
+            );
+          }
+        }
+      }
+      const mergedList = [
+        candidateItem,
+        ...assessments
+          .filter((a) => a.id !== normalizedPayload.id)
+          .map((a) => syncedCompMap.get(a.id) ?? a),
+      ];
       const rankedList = recomputeAllAssessmentRankings(
         mergedList,
         students,
@@ -1473,11 +1541,13 @@ function MainApp() {
         rankedList.find((a) => a.id === normalizedPayload.id) || candidateItem;
 
       const changedPeers = rankedList.filter((item) => {
-        if (item.id === normalizedPayload.id) return false;
+        if (item.id === normalizedPayload.id || syncedCompMap.has(item.id)) {
+          return false;
+        }
         const prevItem = existingAssessmentMap.get(item.id);
         if (!prevItem) return false;
         const stu = studentByIdMap.get(item.studentId);
-        if (getAssessmentRankGroupKey(item, stu) !== targetGroupKey) {
+        if (!affectedGroupKeys.has(getAssessmentRankGroupKey(item, stu))) {
           return false;
         }
         return (
@@ -1502,8 +1572,12 @@ function MainApp() {
       );
 
       if (existing.exists()) {
+        const shouldClearKebugaran =
+          isCompetencyCategory(rankedTarget.category) &&
+          rankedTarget.kebugaran === undefined;
         batch.update(ref, {
           ...targetFields,
+          ...(shouldClearKebugaran ? { kebugaran: deleteField() } : {}),
           authorizedUids: authUids,
           updatedBy: firebaseUser.uid,
           updatedAt: serverTimestamp(),
@@ -1519,7 +1593,23 @@ function MainApp() {
         });
       }
 
-      for (const peer of changedPeers.slice(0, 350)) {
+      for (const compId of syncedCompMap.keys()) {
+        const rankedComp = rankedList.find((a) => a.id === compId);
+        if (!rankedComp) continue;
+        batch.update(doc(db, 'assessments', compId), {
+          kebugaran: rankedComp.kebugaran,
+          finalScore: rankedComp.finalScore ?? rankedComp.totalNilai,
+          totalNilai: rankedComp.totalNilai,
+          ranking: rankedComp.ranking,
+          branchRanking: rankedComp.branchRanking ?? rankedComp.ranking,
+          branchId: rankedComp.branchId || 'pusat',
+          branchName: rankedComp.branchName || 'Sekretariat Pusat',
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      for (const peer of changedPeers.slice(0, 340)) {
         batch.update(doc(db, 'assessments', peer.id), {
           ranking: peer.ranking,
           branchRanking: peer.branchRanking ?? peer.ranking,
@@ -1532,7 +1622,9 @@ function MainApp() {
 
       await batch.commit();
       showToast(
-        `Data nilai berhasil disimpan (Cabang #${rankedTarget.branchRanking ?? rankedTarget.ranking} · Keseluruhan #${rankedTarget.ranking}).`,
+        syncedCompMap.size > 0
+          ? `Data nilai berhasil disimpan & kebugaran ${syncedCompMap.size} data seleksi ikut disinkronkan (Cabang #${rankedTarget.branchRanking ?? rankedTarget.ranking} · Keseluruhan #${rankedTarget.ranking}).`
+          : `Data nilai berhasil disimpan (Cabang #${rankedTarget.branchRanking ?? rankedTarget.ranking} · Keseluruhan #${rankedTarget.ranking}).`,
         'success'
       );
     } catch (err) {
@@ -1658,24 +1750,84 @@ function MainApp() {
       )
     );
 
+    const importedKesByStudentPeriod = new Map<string, number>();
+    for (const p of sanitizedPayloads) {
+      if (p.category === 'KESAMAPTAAN') {
+        importedKesByStudentPeriod.set(`${p.studentId}::${p.period}`, p.totalNilai);
+      }
+    }
+
+    const buildSyncedCompFromKes = (
+      comp: Assessment,
+      kesTotal: number,
+      actorUid: string
+    ): Assessment => {
+      const keb = Number(kesTotal.toFixed(2));
+      const skd =
+        comp.skdTotal ?? (comp.twk ?? 0) + (comp.tiu ?? 0) + (comp.tkp ?? 0);
+      const waw = comp.wawancara ?? 0;
+      const newFinal = Number(
+        (0.6 * ((skd * 100) / 550) + (0.15 * keb + 0.15 * waw)).toFixed(3)
+      );
+      return {
+        ...comp,
+        kebugaran: keb,
+        finalScore: newFinal,
+        totalNilai: newFinal,
+        updatedBy: actorUid,
+      };
+    };
+
     if (authMode === 'temp' && tempToken) {
       const actorUid = userAccount?.uid || 'temp-staff';
       const payloadMap = new Map(
         sanitizedPayloads.map((p) => {
           const prev = existingAssessmentMap.get(p.id);
-          return [
-            p.id,
-            {
-              ...p,
-              authorizedUids: prev?.authorizedUids || [actorUid],
-              createdBy: prev?.createdBy || actorUid,
-              updatedBy: actorUid,
-            } as Assessment,
-          ];
+          const baseItem: Assessment = {
+            ...p,
+            authorizedUids: prev?.authorizedUids || [actorUid],
+            createdBy: prev?.createdBy || actorUid,
+            updatedBy: actorUid,
+          };
+          if (
+            isCompetencyCategory(baseItem.category) &&
+            baseItem.kebugaran === undefined
+          ) {
+            const matchedKesVal = importedKesByStudentPeriod.get(
+              `${baseItem.studentId}::${baseItem.period}`
+            );
+            if (matchedKesVal !== undefined) {
+              return [
+                p.id,
+                buildSyncedCompFromKes(baseItem, matchedKesVal, actorUid),
+              ] as const;
+            }
+          }
+          return [p.id, baseItem] as const;
         })
       );
+
+      const syncedExistingCompIds = new Set<string>();
+      const syncedExistingList = assessments
+        .filter((a) => !payloadMap.has(a.id))
+        .map((a) => {
+          if (isCompetencyCategory(a.category)) {
+            const matchedKesVal = importedKesByStudentPeriod.get(
+              `${a.studentId}::${a.period}`
+            );
+            if (matchedKesVal !== undefined) {
+              syncedExistingCompIds.add(a.id);
+              affectedGroupKeys.add(
+                getAssessmentRankGroupKey(a, studentByIdMap.get(a.studentId))
+              );
+              return buildSyncedCompFromKes(a, matchedKesVal, actorUid);
+            }
+          }
+          return a;
+        });
+
       const merged = [
-        ...assessments.filter((a) => !payloadMap.has(a.id)),
+        ...syncedExistingList,
         ...Array.from(payloadMap.values()),
       ];
       const rankedAll = recomputeAllAssessmentRankings(
@@ -1684,7 +1836,7 @@ function MainApp() {
         siteConfig
       );
       const itemsToSave = rankedAll.filter((a) => {
-        if (payloadMap.has(a.id)) return true;
+        if (payloadMap.has(a.id) || syncedExistingCompIds.has(a.id)) return true;
         const prev = existingAssessmentMap.get(a.id);
         if (!prev) return false;
         const stu = studentByIdMap.get(a.studentId);
@@ -1712,7 +1864,7 @@ function MainApp() {
       const payloadIds = new Set(sanitizedPayloads.map((p) => p.id));
       const previewItems: Assessment[] = sanitizedPayloads.map((p) => {
         const studentDoc = studentByIdMap.get(p.studentId);
-        return {
+        const baseItem: Assessment = {
           ...p,
           authorizedUids: Array.from(
             new Set([...(studentDoc?.authorizedUids || []), firebaseUser.uid])
@@ -1720,18 +1872,47 @@ function MainApp() {
           createdBy: firebaseUser.uid,
           updatedBy: firebaseUser.uid,
         };
+        if (
+          isCompetencyCategory(baseItem.category) &&
+          baseItem.kebugaran === undefined
+        ) {
+          const matchedKesVal = importedKesByStudentPeriod.get(
+            `${baseItem.studentId}::${baseItem.period}`
+          );
+          if (matchedKesVal !== undefined) {
+            return buildSyncedCompFromKes(baseItem, matchedKesVal, firebaseUser.uid);
+          }
+        }
+        return baseItem;
       });
+
+      const syncedExistingCompIds = new Set<string>();
+      const nonPayloadUpdated = assessments
+        .filter((a) => !payloadIds.has(a.id))
+        .map((a) => {
+          if (isCompetencyCategory(a.category)) {
+            const matchedKesVal = importedKesByStudentPeriod.get(
+              `${a.studentId}::${a.period}`
+            );
+            if (matchedKesVal !== undefined) {
+              syncedExistingCompIds.add(a.id);
+              affectedGroupKeys.add(
+                getAssessmentRankGroupKey(a, studentByIdMap.get(a.studentId))
+              );
+              return buildSyncedCompFromKes(a, matchedKesVal, firebaseUser.uid);
+            }
+          }
+          return a;
+        });
+
       const rankedList = recomputeAllAssessmentRankings(
-        [
-          ...assessments.filter((a) => !payloadIds.has(a.id)),
-          ...previewItems,
-        ],
+        [...nonPayloadUpdated, ...previewItems],
         students,
         siteConfig
       );
       const rankedMap = new Map(rankedList.map((a) => [a.id, a]));
       const changedPeers = rankedList.filter((a) => {
-        if (payloadIds.has(a.id)) return false;
+        if (payloadIds.has(a.id) || syncedExistingCompIds.has(a.id)) return false;
         const prev = existingAssessmentMap.get(a.id);
         if (!prev) return false;
         const stu = studentByIdMap.get(a.studentId);
@@ -1766,8 +1947,12 @@ function MainApp() {
           const docRef = doc(db, 'assessments', p.id);
           if (existsMap.get(p.id)) {
             const { createdBy: _c, createdAt: _ca, ...updateFields } = cleanRankedItem;
+            const shouldClearKebugaran =
+              isCompetencyCategory(rankedItem.category) &&
+              rankedItem.kebugaran === undefined;
             batch.update(docRef, {
               ...updateFields,
+              ...(shouldClearKebugaran ? { kebugaran: deleteField() } : {}),
               updatedBy: firebaseUser.uid,
               updatedAt: serverTimestamp(),
             });
@@ -1782,6 +1967,28 @@ function MainApp() {
           }
         }
         await batch.commit();
+      }
+
+      const syncedList = Array.from(syncedExistingCompIds)
+        .map((id) => rankedMap.get(id))
+        .filter((a): a is Assessment => Boolean(a));
+      for (let i = 0; i < syncedList.length; i += 350) {
+        const chunk = syncedList.slice(i, i + 350);
+        const syncBatch = writeBatch(db);
+        for (const comp of chunk) {
+          syncBatch.update(doc(db, 'assessments', comp.id), {
+            kebugaran: comp.kebugaran,
+            finalScore: comp.finalScore ?? comp.totalNilai,
+            totalNilai: comp.totalNilai,
+            ranking: comp.ranking,
+            branchRanking: comp.branchRanking ?? comp.ranking,
+            branchId: comp.branchId || 'pusat',
+            branchName: comp.branchName || 'Sekretariat Pusat',
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await syncBatch.commit();
       }
 
       for (let i = 0; i < changedPeers.length; i += 350) {
@@ -4270,7 +4477,7 @@ function MainApp() {
         })
       );
       showToast(
-        `${res.addedStudents} siswa baru, ${res.addedAssessments} nilai & ${res.addedRegistrations} biodata November 2026 berhasil dimasukkan.`,
+        `${res.addedStudents} siswa baru, ${res.addedAssessments} nilai & ${res.addedRegistrations} biodata Okt–Des 2026 berhasil dimasukkan.`,
         'success'
       );
       return;
@@ -4278,12 +4485,6 @@ function MainApp() {
 
     if (!firebaseUser) return;
     try {
-      const existingStudentIds = new Set(students.map((s) => s.id));
-      const existingAssessmentIds = new Set(assessments.map((a) => a.id));
-      const existingRegIds = new Set(registrations.map((r) => r.id));
-      const existingRegLinkedIds = new Set(
-        registrations.map((r) => r.linkedStudentId).filter(Boolean)
-      );
       const staffAuthUids = Array.from(
         new Set([
           firebaseUser.uid,
@@ -4299,49 +4500,114 @@ function MainApp() {
         ])
       ).slice(0, 50);
 
+      const plan = computeMissingKesamaptaan2026Plan({
+        students,
+        assessments,
+        registrations,
+      });
+
       const createOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
       const finalizeRegOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-      let addedStudents = 0;
-      let addedAssessments = 0;
-      let addedRegistrations = 0;
+      const newStudentsList: Student[] = [];
 
-      for (const row of NOVEMBER_2026_PARTICIPANTS) {
-        const stu = buildNovember2026StudentRecord(row, firebaseUser.uid);
-        const ass = buildNovember2026AssessmentRecord(row, firebaseUser.uid);
-        const reg = buildNovember2026RegistrationRecord(row, []);
-        const needStudent = !existingStudentIds.has(stu.id);
-        const needAssessment = !existingAssessmentIds.has(ass.id);
-        const needReg =
-          !existingRegIds.has(reg.id) && !existingRegLinkedIds.has(stu.id);
+      for (const meta of plan.studentsToCreate) {
+        const stu = buildKesamaptaan2026StudentRecord(meta, firebaseUser.uid);
+        const pii = buildKesamaptaan2026DefaultPii(meta);
+        const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
+          pii,
+          INSTITUTION_CRYPTO_SEED
+        );
+        newStudentsList.push(stu);
+        createOps.push((b) =>
+          b.set(doc(db, 'students', stu.id), {
+            ...stu,
+            authorizedUids: staffAuthUids,
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        createOps.push((b) =>
+          b.set(doc(db, 'students', stu.id, 'private', 'pii'), {
+            studentId: stu.id,
+            encryptedPayload: encrypted.encryptedPayload,
+            iv: encrypted.iv,
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
 
-        if (needStudent) {
-          const pii = buildNovember2026DefaultPii(row);
-          const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
-            pii,
-            INSTITUTION_CRYPTO_SEED
-          );
-          createOps.push((b) =>
-            b.set(doc(db, 'students', stu.id), {
-              ...stu,
-              authorizedUids: staffAuthUids,
-              createdBy: firebaseUser.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-          );
-          createOps.push((b) =>
-            b.set(doc(db, 'students', stu.id, 'private', 'pii'), {
-              studentId: stu.id,
-              encryptedPayload: encrypted.encryptedPayload,
-              iv: encrypted.iv,
-              updatedBy: firebaseUser.uid,
-              updatedAt: serverTimestamp(),
-            })
-          );
-          addedStudents += 1;
-        }
+      for (const regItem of plan.registrationsToCreate) {
+        const reg = buildKesamaptaan2026RegistrationRecord(regItem.meta, []);
+        const { adminNotes, linkedStudentId: _omitLinked, ...createPayload } = reg;
+        createOps.push((b) =>
+          b.set(doc(db, 'registrations', reg.id), {
+            ...createPayload,
+            status: 'BARU',
+            authorizedUids: [],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        finalizeRegOps.push((b) =>
+          b.update(doc(db, 'registrations', reg.id), {
+            status: 'DITERIMA',
+            linkedStudentId: regItem.linkedStudentId,
+            authorizedUids: staffAuthUids,
+            adminNotes: adminNotes || '',
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
 
-        if (needAssessment) {
+      const newAssessments = plan.assessmentsToCreate.map((item) => {
+        const built = buildKesamaptaan2026AssessmentRecord(
+          item.grade,
+          firebaseUser.uid,
+          item.resolvedStudent
+        );
+        return {
+          ...built,
+          authorizedUids: staffAuthUids,
+          createdBy: firebaseUser.uid,
+          updatedBy: firebaseUser.uid,
+        };
+      });
+      const newAssIdSet = new Set(newAssessments.map((a) => a.id));
+      const kesTotalByStuPeriod = new Map(
+        newAssessments.map((a) => [`${a.studentId}::${a.period}`, a.totalNilai])
+      );
+
+      const syncedExistingAssessments = assessments.map((a) => {
+        if (!isCompetencyCategory(a.category) || a.kebugaran !== undefined) return a;
+        const kesTotal = kesTotalByStuPeriod.get(`${a.studentId}::${a.period}`);
+        if (kesTotal === undefined) return a;
+        const keb = Number(kesTotal.toFixed(2));
+        const skd = a.skdTotal ?? (a.twk ?? 0) + (a.tiu ?? 0) + (a.tkp ?? 0);
+        const waw = a.wawancara ?? 0;
+        const newFinal = Number(
+          (0.6 * ((skd * 100) / 550) + (0.15 * keb + 0.15 * waw)).toFixed(3)
+        );
+        return {
+          ...a,
+          kebugaran: keb,
+          finalScore: newFinal,
+          totalNilai: newFinal,
+          updatedBy: firebaseUser.uid,
+        };
+      });
+
+      const rankedList = recomputeAllAssessmentRankings(
+        [...syncedExistingAssessments, ...newAssessments],
+        [...students, ...newStudentsList],
+        siteConfig
+      );
+      const prevAssById = new Map(assessments.map((a) => [a.id, a]));
+      const updateAssOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+      for (const ass of rankedList) {
+        if (newAssIdSet.has(ass.id)) {
           createOps.push((b) =>
             b.set(doc(db, 'assessments', ass.id), {
               ...ass,
@@ -4352,30 +4618,27 @@ function MainApp() {
               updatedAt: serverTimestamp(),
             })
           );
-          addedAssessments += 1;
+          continue;
         }
-
-        if (needReg) {
-          const { adminNotes, linkedStudentId: _omitLinked, ...createPayload } = reg;
-          createOps.push((b) =>
-            b.set(doc(db, 'registrations', reg.id), {
-              ...createPayload,
-              status: 'BARU',
-              authorizedUids: [],
-              createdAt: serverTimestamp(),
+        const prev = prevAssById.get(ass.id);
+        if (
+          prev &&
+          (prev.ranking !== ass.ranking ||
+            prev.branchRanking !== ass.branchRanking ||
+            prev.kebugaran !== ass.kebugaran ||
+            prev.totalNilai !== ass.totalNilai)
+        ) {
+          updateAssOps.push((b) =>
+            b.update(doc(db, 'assessments', ass.id), {
+              ranking: ass.ranking,
+              branchRanking: ass.branchRanking ?? ass.ranking,
+              ...(ass.kebugaran !== undefined ? { kebugaran: ass.kebugaran } : {}),
+              ...(ass.finalScore !== undefined ? { finalScore: ass.finalScore } : {}),
+              totalNilai: ass.totalNilai,
+              updatedBy: firebaseUser.uid,
               updatedAt: serverTimestamp(),
             })
           );
-          finalizeRegOps.push((b) =>
-            b.update(doc(db, 'registrations', reg.id), {
-              status: 'DITERIMA',
-              linkedStudentId: stu.id,
-              authorizedUids: staffAuthUids,
-              adminNotes: adminNotes || '',
-              updatedAt: serverTimestamp(),
-            })
-          );
-          addedRegistrations += 1;
         }
       }
 
@@ -4393,13 +4656,20 @@ function MainApp() {
         }
         await batch.commit();
       }
+      for (let i = 0; i < updateAssOps.length; i += 300) {
+        const batch = writeBatch(db);
+        for (const applyOp of updateAssOps.slice(i, i + 300)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
 
       showToast(
-        `${addedStudents} peserta, ${addedAssessments} nilai & ${addedRegistrations} biodata November 2026 berhasil dimasukkan ke cloud.`,
+        `${plan.studentsToCreate.length} peserta, ${plan.assessmentsToCreate.length} nilai & ${plan.registrationsToCreate.length} biodata Okt–Des 2026 berhasil dimasukkan ke cloud.`,
         'success'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'students/import-nov-2026');
+      handleFirestoreError(err, OperationType.WRITE, 'students/import-kesamaptaan-2026');
     }
   };
 
@@ -5272,6 +5542,7 @@ function MainApp() {
                   isCentralAdmin={isCentralAdmin}
                   canAdminEditBiodata={canAdminEditBiodata}
                   registrations={branchFilteredRegistrations}
+                  students={branchFilteredStudents}
                   siteConfig={siteConfig}
                   lockedBranchId={effectiveAdminBranchId}
                   activeBranchName={effectiveAdminBranchName}

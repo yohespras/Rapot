@@ -258,12 +258,12 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
     updateRow(rowKey, (row) => {
       const latestKes =
         !isKesamaptaan && !isPsikotes
-          ? [...assessments]
-              .filter(
-                (a) =>
-                  a.studentId === nextStudentId && a.category === 'KESAMAPTAAN'
-              )
-              .sort((a, b) => b.period.localeCompare(a.period))[0]
+          ? assessments.find(
+              (a) =>
+                a.studentId === nextStudentId &&
+                a.category === 'KESAMAPTAAN' &&
+                a.period === row.period
+            )
           : undefined;
 
       let nextKeb = row.kebugaran;
@@ -271,12 +271,13 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       if (
         !isKesamaptaan &&
         !isPsikotes &&
-        (row.kebugaranFromKesamaptaan || row.kebugaran === 0)
+        (row.kebugaranFromKesamaptaan || row.kebugaran === undefined)
       ) {
         if (latestKes) {
           nextKeb = Number(latestKes.totalNilai.toFixed(2));
           nextFromKes = true;
         } else {
+          nextKeb = undefined;
           nextFromKes = false;
         }
       }
@@ -287,7 +288,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
           : Number(
               (
                 0.6 * ((row.skdTotal * 100) / 550) +
-                (0.15 * nextKeb + 0.15 * row.wawancara)
+                (0.15 * (nextKeb ?? 0) + 0.15 * row.wawancara)
               ).toFixed(3)
             );
 
@@ -311,6 +312,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       | 'pushUp'
       | 'sitUp'
       | 'shuttleRun'
+      | 'bateraiA'
+      | 'bateraiB'
       | 'psikotesKecerdasan'
       | 'psikotesKepribadian'
       | 'psikotesKecermatan'
@@ -318,13 +321,19 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       | 'skdTotal'
       | 'kebugaran'
       | 'wawancara',
-    value: number
+    value: number | undefined
   ) => {
-    const safeVal = Number.isFinite(value) ? Math.max(0, value) : 0;
+    const safeVal =
+      value !== undefined && Number.isFinite(value) ? Math.max(0, value) : 0;
     updateRow(rowKey, (row) => {
       const updated: ParsedImportRow = {
         ...row,
-        [field]: safeVal,
+        [field]:
+          field === 'kebugaran'
+            ? value !== undefined && Number.isFinite(value)
+              ? Math.max(0, value)
+              : undefined
+            : safeVal,
         include: Boolean(row.matchedStudentId),
       };
       if (field === 'kebugaran') {
@@ -332,16 +341,24 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
       }
 
       if (isKesamaptaan) {
-        updated.bateraiA = updated.lari;
-        updated.bateraiB = Number(
-          (
-            (updated.pullUpOrChinning +
-              updated.pushUp +
-              updated.sitUp +
-              updated.shuttleRun) /
-            4
-          ).toFixed(2)
-        );
+        if (field === 'lari') {
+          updated.bateraiA = updated.lari;
+        } else if (
+          field === 'pullUpOrChinning' ||
+          field === 'pushUp' ||
+          field === 'sitUp' ||
+          field === 'shuttleRun'
+        ) {
+          updated.bateraiB = Number(
+            (
+              (updated.pullUpOrChinning +
+                updated.pushUp +
+                updated.sitUp +
+                updated.shuttleRun) /
+              4
+            ).toFixed(2)
+          );
+        }
         updated.totalNilai = Number(
           ((updated.bateraiA + updated.bateraiB) / 2).toFixed(3)
         );
@@ -368,7 +385,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
         updated.totalNilai = Number(
           (
             0.6 * ((updated.skdTotal * 100) / 550) +
-            (0.15 * updated.kebugaran + 0.15 * updated.wawancara)
+            (0.15 * (updated.kebugaran ?? 0) + 0.15 * updated.wawancara)
           ).toFixed(3)
         );
       }
@@ -490,7 +507,7 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             skdTotal: r.skdTotal,
             kesehatan: r.kesehatan.trim().slice(0, 20),
             psikotes: r.psikotes.trim().slice(0, 20),
-            kebugaran: r.kebugaran,
+            ...(r.kebugaran !== undefined ? { kebugaran: r.kebugaran } : {}),
             wawancara: r.wawancara,
             prestasi: 0,
             finalScore: r.totalNilai,
@@ -694,10 +711,10 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
             {isPsikotes
               ? 'Kolom Total Nilai (0–100) dan Keterangan dibiarkan kosong agar tinggal diisi nilai total langsung (mis. 67,6 atau 45,6) lalu diunggah kembali.'
               : !isKesamaptaan
-              ? 'Kolom Kebugaran otomatis terisi dari Samaptaan Kebugaran Kedinasan peserta terkait; Anda tinggal mengisi nilai lainnya.'
+              ? 'Kolom Kebugaran terisi otomatis bila Samaptaan Kebugaran Kedinasan periode tersebut sudah diinput; jika belum, biarkan kosong dan nilai akan menyusul otomatis saat Samaptaan diisi.'
               : kesamaptaanScope === 'KEDINASAN'
-              ? 'Khusus peserta Kedinasan, CPNS, PPPK & BUMN. Nilai Samaptaan yang disimpan di sini otomatis masuk ke Input & Template Excel masing-masing jalur.'
-              : 'Kolom nilai dibiarkan kosong agar tinggal diisi lalu diunggah kembali.'}
+              ? 'Tersedia kolom Lari, item Baterai B, serta kolom Baterai A & Baterai B langsung untuk peserta Kedinasan, CPNS, PPPK & BUMN.'
+              : 'Tersedia kolom Lari, Pull Up, Push Up, Sit Up, Shuttle Run, serta kolom input Baterai A & Baterai B agar tinggal diisi lalu diunggah kembali.'}
           </p>
         </div>
 
@@ -823,6 +840,8 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                         <th className="py-2.5 px-2 text-right">Push Up</th>
                         <th className="py-2.5 px-2 text-right">Sit Up</th>
                         <th className="py-2.5 px-2 text-right">Shuttle</th>
+                        <th className="py-2.5 px-2 text-right whitespace-nowrap">Baterai A</th>
+                        <th className="py-2.5 px-2 text-right whitespace-nowrap">Baterai B</th>
                       </>
                     ) : isPsikotes ? (
                       <>
@@ -964,6 +983,25 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                               />
                             </td>
                           ))}
+                          {(['bateraiA', 'bateraiB'] as const).map((field) => (
+                            <td key={field} className="py-2 px-1.5 text-right">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                max={100}
+                                value={row[field]}
+                                onChange={(e) =>
+                                  handleUpdateScoreField(
+                                    row.rowKey,
+                                    field,
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="w-16 px-1.5 py-1 text-right font-mono tabular-nums font-semibold bg-sky-50/70 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded"
+                              />
+                            </td>
+                          ))}
                         </>
                       ) : isPsikotes ? (
                         <>
@@ -1068,20 +1106,25 @@ export const GradeImportPanel: React.FC<GradeImportPanelProps> = ({
                               step="0.01"
                               min={0}
                               max={100}
-                              value={row.kebugaran}
+                              value={row.kebugaran ?? ''}
+                              placeholder="Kosong"
                               title={
                                 row.kebugaranFromKesamaptaan
                                   ? 'Otomatis dari nilai Kesamaptaan siswa'
+                                  : row.kebugaran === undefined
+                                  ? 'Menunggu input Kesamaptaan (kosong)'
                                   : 'Nilai Kebugaran'
                               }
                               onChange={(e) =>
                                 handleUpdateScoreField(
                                   row.rowKey,
                                   'kebugaran',
-                                  Number(e.target.value)
+                                  e.target.value.trim() === ''
+                                    ? undefined
+                                    : Number(e.target.value)
                                 )
                               }
-                              className={`w-16 px-1.5 py-1 text-right font-mono tabular-nums border rounded ${
+                              className={`w-20 px-1.5 py-1 text-right font-mono tabular-nums border rounded ${
                                 row.kebugaranFromKesamaptaan
                                   ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300'
                                   : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700'

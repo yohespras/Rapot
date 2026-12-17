@@ -53,7 +53,7 @@ export interface ParsedImportRow {
   skdTotal: number;
   kesehatan: string;
   psikotes: string;
-  kebugaran: number;
+  kebugaran?: number;
   kebugaranFromKesamaptaan: boolean;
   wawancara: number;
   statusKelulusan: GraduationStatus;
@@ -365,10 +365,22 @@ function classifyHeaderCell(cell: string): ColumnKey | null {
   if (norm.includes('shuttle')) {
     return 'shuttleRun';
   }
-  if (norm === 'baterai a' || norm === 'bat a') {
+  if (
+    norm === 'baterai a' ||
+    norm === 'bat a' ||
+    norm === 'batrai a' ||
+    norm.includes('baterai a') ||
+    norm.includes('batrai a')
+  ) {
     return 'bateraiA';
   }
-  if (norm === 'baterai b' || norm === 'bat b') {
+  if (
+    norm === 'baterai b' ||
+    norm === 'bat b' ||
+    norm === 'batrai b' ||
+    norm.includes('baterai b') ||
+    norm.includes('batrai b')
+  ) {
     return 'bateraiB';
   }
   if (
@@ -481,7 +493,7 @@ function buildParsedRow(
     fallbackLabel
   );
 
-  // Kesamaptaan score for this student (prefer same period, fallback to latest)
+  // Kesamaptaan score for this student matching the target period
   const studentKesList = matched.studentId
     ? [...assessments]
         .filter(
@@ -490,8 +502,7 @@ function buildParsedRow(
         )
         .sort((a, b) => b.period.localeCompare(a.period))
     : [];
-  const latestKes =
-    studentKesList.find((k) => k.period === period) || studentKesList[0];
+  const latestKes = studentKesList.find((k) => k.period === period);
 
   if (mode === 'KESAMAPTAAN') {
     const lariParsed = parseNumericCell(rawValues.lari);
@@ -516,20 +527,30 @@ function buildParsedRow(
 
     if (!hasAnyScore && matched.matchConfidence === 'unmatched') return null;
 
+    const hasAnyBatBItem =
+      pullParsed !== null ||
+      pushParsed !== null ||
+      sitParsed !== null ||
+      shuttleParsed !== null;
+
     const lari = lariParsed ?? batAParsed ?? 0;
-    const pullUpOrChinning = pullParsed ?? batBParsed ?? 0;
-    const pushUp = pushParsed ?? batBParsed ?? 0;
-    const sitUp = sitParsed ?? batBParsed ?? 0;
-    const shuttleRun = shuttleParsed ?? batBParsed ?? 0;
+    const pullUpOrChinning =
+      pullParsed ?? (hasAnyBatBItem ? 0 : batBParsed ?? 0);
+    const pushUp = pushParsed ?? (hasAnyBatBItem ? 0 : batBParsed ?? 0);
+    const sitUp = sitParsed ?? (hasAnyBatBItem ? 0 : batBParsed ?? 0);
+    const shuttleRun =
+      shuttleParsed ?? (hasAnyBatBItem ? 0 : batBParsed ?? 0);
     const bateraiA = batAParsed ?? lari;
     const bateraiB =
       batBParsed ??
       Number(((pullUpOrChinning + pushUp + sitUp + shuttleRun) / 4).toFixed(2));
+    const hasAOrBScore =
+      lariParsed !== null ||
+      batAParsed !== null ||
+      hasAnyBatBItem ||
+      batBParsed !== null;
     const totalNilai =
-      totalParsed !== null &&
-      lariParsed === null &&
-      pullParsed === null &&
-      pushParsed === null
+      totalParsed !== null && !hasAOrBScore
         ? totalParsed
         : Number(((bateraiA + bateraiB) / 2).toFixed(3));
 
@@ -561,7 +582,7 @@ function buildParsedRow(
       skdTotal: 0,
       kesehatan: '',
       psikotes: '',
-      kebugaran: 0,
+      kebugaran: undefined,
       kebugaranFromKesamaptaan: false,
       wawancara: 0,
       statusKelulusan: 'P/L',
@@ -650,7 +671,7 @@ function buildParsedRow(
       skdTotal: 0,
       kesehatan: '',
       psikotes,
-      kebugaran: 0,
+      kebugaran: undefined,
       kebugaranFromKesamaptaan: false,
       wawancara: 0,
       statusKelulusan,
@@ -692,22 +713,25 @@ function buildParsedRow(
       : skdParsed ?? 0;
 
   const kebugaranFromKesamaptaan = kebParsed === null && Boolean(latestKes);
-  const kebugaran =
+  const kebugaran: number | undefined =
     kebParsed !== null
       ? kebParsed
       : latestKes
       ? Number(latestKes.totalNilai.toFixed(2))
-      : 0;
+      : undefined;
   const wawancara = wawParsed ?? 0;
 
   const computedTotal = Number(
     (
       0.6 * ((skdTotal * 100) / 550) +
-      (0.15 * kebugaran + 0.15 * wawancara)
+      (0.15 * (kebugaran ?? 0) + 0.15 * wawancara)
     ).toFixed(3)
   );
   const totalNilai =
-    skdTotal === 0 && kebugaran === 0 && wawancara === 0 && totalParsed !== null
+    skdTotal === 0 &&
+    kebugaran === undefined &&
+    wawancara === 0 &&
+    totalParsed !== null
       ? totalParsed
       : computedTotal;
 
@@ -1400,6 +1424,8 @@ export async function downloadImportTemplate(
         'Push Up',
         'Sit Up',
         'Shuttle Run',
+        'Baterai A',
+        'Baterai B',
         'Catatan Pembina',
       ]
     : isPsi
@@ -1435,10 +1461,9 @@ export async function downloadImportTemplate(
       .filter((a) => a.studentId === studentId && a.category === 'KESAMAPTAAN')
       .sort((a, b) => b.period.localeCompare(a.period));
     if (list.length === 0) return '';
-    const match =
-      (defaultPeriodCode
-        ? list.find((k) => k.period === defaultPeriodCode)
-        : undefined) || list[0];
+    const match = defaultPeriodCode
+      ? list.find((k) => k.period === defaultPeriodCode)
+      : list[0];
     return match ? Number(match.totalNilai.toFixed(2)) : '';
   };
 
@@ -1746,6 +1771,8 @@ export async function downloadImportTemplate(
               s.program,
               branch.branchName,
               defaultPeriodLabel,
+              '',
+              '',
               '',
               '',
               '',

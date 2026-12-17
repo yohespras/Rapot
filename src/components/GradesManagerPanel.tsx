@@ -277,9 +277,9 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
   const [formPsiNotes, setFormPsiNotes] = useState('');
   // Kedinasan / CPNS / PPPK / BUMN fields
   const [formSkdTotal, setFormSkdTotal] = useState(464);
-  const [formKebugaran, setFormKebugaran] = useState(84);
+  const [formKebugaran, setFormKebugaran] = useState('');
   const [formKesamaptaanSourceId, setFormKesamaptaanSourceId] =
-    useState<string>('MANUAL');
+    useState<string>('PENDING');
   const [formKesehatan, setFormKesehatan] = useState('');
   const [kesehatanCustomMode, setKesehatanCustomMode] = useState(false);
   const [formPsikotes, setFormPsikotes] = useState('');
@@ -578,13 +578,18 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       return;
     }
     const kesList = getKesamaptaanForStudent(stu.id);
-    const matchingKes =
-      kesList.find((k) => k.period === formPeriod) || kesList[0];
-    if (!isKesamaptaanMode && !isPsikotesMode && matchingKes) {
-      setFormKesamaptaanSourceId(matchingKes.id);
-      setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
+    const matchingKes = kesList.find((k) => k.period === formPeriod);
+    if (!isKesamaptaanMode && !isPsikotesMode) {
+      if (matchingKes) {
+        setFormKesamaptaanSourceId(matchingKes.id);
+        setFormKebugaran(String(Number(matchingKes.totalNilai.toFixed(2))));
+      } else {
+        setFormKesamaptaanSourceId('PENDING');
+        setFormKebugaran('');
+      }
     } else {
-      setFormKesamaptaanSourceId('MANUAL');
+      setFormKesamaptaanSourceId('PENDING');
+      setFormKebugaran('');
     }
   };
 
@@ -606,12 +611,15 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       return;
     }
     if (!editing && !isKesamaptaanMode && !isPsikotesMode) {
-      const matched =
-        studentKesamaptaanList.find((k) => k.period === cleanPeriod) ||
-        studentKesamaptaanList[0];
+      const matched = studentKesamaptaanList.find(
+        (k) => k.period === cleanPeriod
+      );
       if (matched) {
         setFormKesamaptaanSourceId(matched.id);
-        setFormKebugaran(Number(matched.totalNilai.toFixed(2)));
+        setFormKebugaran(String(Number(matched.totalNilai.toFixed(2))));
+      } else {
+        setFormKesamaptaanSourceId('PENDING');
+        setFormKebugaran('');
       }
     }
   };
@@ -707,8 +715,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
 
   const openEditModal = (row: Assessment) => {
     const kesList = getKesamaptaanForStudent(row.studentId);
-    const matchingKes =
-      kesList.find((k) => k.period === row.period) || kesList[0];
+    const matchingKes = kesList.find((k) => k.period === row.period);
 
     setFormError('');
     setEditing(row);
@@ -767,12 +774,20 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setPsikotesCustomMode(
       existingPsi !== '' && !['MS', 'TMS', 'PROSES'].includes(existingPsi)
     );
-    if (!isKesamaptaanMode && !isPsikotesMode && matchingKes) {
-      setFormKesamaptaanSourceId(matchingKes.id);
-      setFormKebugaran(Number(matchingKes.totalNilai.toFixed(2)));
+    if (!isKesamaptaanMode && !isPsikotesMode) {
+      if (matchingKes) {
+        setFormKesamaptaanSourceId(matchingKes.id);
+        setFormKebugaran(String(Number(matchingKes.totalNilai.toFixed(2))));
+      } else if (row.kebugaran !== undefined) {
+        setFormKesamaptaanSourceId('MANUAL');
+        setFormKebugaran(String(row.kebugaran));
+      } else {
+        setFormKesamaptaanSourceId('PENDING');
+        setFormKebugaran('');
+      }
     } else {
-      setFormKesamaptaanSourceId('MANUAL');
-      setFormKebugaran(row.kebugaran ?? 78);
+      setFormKesamaptaanSourceId('PENDING');
+      setFormKebugaran('');
     }
     setFormWawancara(row.wawancara ?? 76);
     setFormStatus(row.statusKelulusan || 'P/L');
@@ -788,8 +803,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     const stuId = defaultStudentId;
     const stuObj = studentById.get(stuId);
     const kesList = getKesamaptaanForStudent(stuId);
-    const matchingPeriodKes =
-      kesList.find((k) => k.period === '2026-12') || kesList[0];
+    const matchingPeriodKes = kesList.find((k) => k.period === '2026-12');
 
     setFormStudentId(stuId);
     setStudentQuery(stuObj?.name || '');
@@ -822,10 +836,10 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
     setPsikotesCustomMode(false);
     if (!isKesamaptaanMode && !isPsikotesMode && matchingPeriodKes) {
       setFormKesamaptaanSourceId(matchingPeriodKes.id);
-      setFormKebugaran(Number(matchingPeriodKes.totalNilai.toFixed(2)));
+      setFormKebugaran(String(Number(matchingPeriodKes.totalNilai.toFixed(2))));
     } else {
-      setFormKesamaptaanSourceId('MANUAL');
-      setFormKebugaran(80);
+      setFormKesamaptaanSourceId('PENDING');
+      setFormKebugaran('');
     }
     setFormWawancara(80);
     setFormStatus(isPsikotesMode ? 'MS' : 'P/L');
@@ -936,24 +950,28 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
       }
     } else {
       const skdTotal = randInt(395, 515);
-      const latestKes = studentKesamaptaanList[0];
-      const keb = latestKes
-        ? Number(latestKes.totalNilai.toFixed(2))
-        : randInt(70, 92);
+      const latestKes = studentKesamaptaanList.find(
+        (k) => k.period === formPeriod
+      );
+      const keb = latestKes ? Number(latestKes.totalNilai.toFixed(2)) : undefined;
       const waw = randInt(72, 90);
       setFormSkdTotal(skdTotal);
       setFormKesehatan('MS');
       setKesehatanCustomMode(false);
       setFormPsikotes('MS');
       setPsikotesCustomMode(false);
-      setFormKesamaptaanSourceId(latestKes ? latestKes.id : 'MANUAL');
-      setFormKebugaran(keb);
+      setFormKesamaptaanSourceId(latestKes ? latestKes.id : 'PENDING');
+      setFormKebugaran(keb !== undefined ? String(keb) : '');
       setFormWawancara(waw);
-      setFormStatus(skdTotal >= 390 && keb >= 65 ? 'P/L' : 'TL');
+      setFormStatus(
+        skdTotal >= 390 && (keb === undefined || keb >= 65) ? 'P/L' : 'TL'
+      );
       setFormNotes(
-        `Simulasi Try Out ${modeLabel}: Total SKD (TWK+TIU+TKP) ${skdTotal}, Kebugaran ${keb} (${
-          latestKes ? `Kesamaptaan ${latestKes.periodLabel}` : 'Manual'
-        }), Wawancara ${waw}.`
+        `Simulasi Try Out ${modeLabel}: Total SKD (TWK+TIU+TKP) ${skdTotal}, ${
+          latestKes && keb !== undefined
+            ? `Kebugaran ${keb} (Kesamaptaan ${latestKes.periodLabel})`
+            : 'Kebugaran menunggu input Kesamaptaan'
+        }, Wawancara ${waw}.`
       );
     }
   };
@@ -1145,10 +1163,17 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
         });
       } else {
         const skdTotal = Number(formSkdTotal) || 0;
+        const kebTrim = formKebugaran.trim();
+        const kebugaranVal =
+          formKesamaptaanSourceId !== 'PENDING' &&
+          kebTrim !== '' &&
+          !Number.isNaN(Number(kebTrim))
+            ? Number(kebTrim)
+            : undefined;
         const finalScore = Number(
           (
             0.6 * ((skdTotal * 100) / 550) +
-            (0.15 * formKebugaran + 0.15 * formWawancara)
+            (0.15 * (kebugaranVal ?? 0) + 0.15 * formWawancara)
           ).toFixed(3)
         );
 
@@ -1169,7 +1194,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
           skdTotal,
           kesehatan: formKesehatan.trim().slice(0, 20),
           psikotes: formPsikotes.trim().slice(0, 20),
-          kebugaran: formKebugaran,
+          ...(kebugaranVal !== undefined ? { kebugaran: kebugaranVal } : {}),
           wawancara: formWawancara,
           prestasi: 0,
           finalScore,
@@ -2657,19 +2682,28 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                       onChange={(e) => {
                         const val = e.target.value;
                         setFormKesamaptaanSourceId(val);
-                        if (val !== 'MANUAL') {
+                        if (val === 'PENDING') {
+                          setFormKebugaran('');
+                        } else if (val !== 'MANUAL') {
                           const matched = studentKesamaptaanList.find(
                             (k) => k.id === val
                           );
                           if (matched) {
                             setFormKebugaran(
-                              Number(matched.totalNilai.toFixed(2))
+                              String(Number(matched.totalNilai.toFixed(2)))
                             );
                           }
                         }
                       }}
                       className="sm:w-72 px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-slate-800 dark:text-slate-100 rounded-lg"
                     >
+                      <option value="PENDING">
+                        {studentKesamaptaanList.some(
+                          (k) => k.period === formPeriod
+                        )
+                          ? 'Kosongkan Sementara (Tunggu Kesamaptaan)'
+                          : 'Belum Ada Kesamaptaan Periode Ini (Kosong)'}
+                      </option>
                       {studentKesamaptaanList.map((k) => (
                         <option key={k.id} value={k.id}>
                           Samaptaan {k.periodLabel} · Nilai:{' '}
@@ -2677,9 +2711,7 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                         </option>
                       ))}
                       <option value="MANUAL">
-                        {studentKesamaptaanList.length === 0
-                          ? 'Belum ada data Samaptaan (Input Manual)'
-                          : 'Input Manual / Override Kebugaran'}
+                        Input Manual / Override Kebugaran
                       </option>
                     </select>
                     {onOpenKebugaranInput && (
@@ -2694,35 +2726,47 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 pt-2 border-t border-sky-200/70 dark:border-sky-800/60 text-xs">
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Total SKD (TWK+TIU+TKP)
-                    </span>
-                    <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                      {formSkdTotal}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Kebugaran (Kesamaptaan)
-                    </span>
-                    <p className="font-mono tabular-nums font-semibold text-[#0F4C81] dark:text-sky-300 mt-0.5">
-                      {formKebugaran.toFixed(2)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Estimasi Hasil Akhir
-                    </span>
-                    <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
-                      {(
-                        0.6 * ((formSkdTotal * 100) / 550) +
-                        (0.15 * formKebugaran + 0.15 * formWawancara)
-                      ).toFixed(3)}
-                    </p>
-                  </div>
-                </div>
+                {(() => {
+                  const previewKeb =
+                    formKesamaptaanSourceId !== 'PENDING' &&
+                    formKebugaran.trim() !== '' &&
+                    !Number.isNaN(Number(formKebugaran))
+                      ? Number(formKebugaran)
+                      : undefined;
+                  return (
+                    <div className="grid grid-cols-3 gap-3 pt-2 border-t border-sky-200/70 dark:border-sky-800/60 text-xs">
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Total SKD (TWK+TIU+TKP)
+                        </span>
+                        <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                          {formSkdTotal}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Kebugaran (Kesamaptaan)
+                        </span>
+                        <p className="font-mono tabular-nums font-semibold text-[#0F4C81] dark:text-sky-300 mt-0.5">
+                          {previewKeb !== undefined
+                            ? previewKeb.toFixed(2)
+                            : '-'}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Estimasi Hasil Akhir
+                        </span>
+                        <p className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
+                          {(
+                            0.6 * ((formSkdTotal * 100) / 550) +
+                            (0.15 * (previewKeb ?? 0) + 0.15 * formWawancara)
+                          ).toFixed(3)}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -2750,10 +2794,13 @@ export const GradesManagerPanel: React.FC<GradesManagerPanelProps> = ({
                     min={0}
                     max={100}
                     value={formKebugaran}
+                    placeholder="Kosong (Menunggu Kesamaptaan)"
                     readOnly={formKesamaptaanSourceId !== 'MANUAL'}
-                    onChange={(e) => setFormKebugaran(Number(e.target.value))}
+                    onChange={(e) => setFormKebugaran(e.target.value)}
                     className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
-                      formKesamaptaanSourceId !== 'MANUAL'
+                      formKesamaptaanSourceId === 'PENDING'
+                        ? 'bg-slate-50 dark:bg-slate-800/60 border-dashed border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500'
+                        : formKesamaptaanSourceId !== 'MANUAL'
                         ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 font-semibold'
                         : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
                     }`}

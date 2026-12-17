@@ -74,7 +74,7 @@ import {
   parseRegistrationDate,
   sanitizeNidInput,
 } from '../lib/nid';
-import { NOVEMBER_2026_PARTICIPANTS } from '../data/november2026Students';
+import { computeMissingKesamaptaan2026Plan } from '../data/kesamaptaan2026Dataset';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import {
   StudentBiodataModal,
@@ -343,12 +343,22 @@ export const RapotView: React.FC<RapotViewProps> = ({
   const [multiPdfMode, setMultiPdfMode] = useState<MultiMonthDownloadMode>('merged');
   const [downloadingMultiPdf, setDownloadingMultiPdf] = useState(false);
 
-  const missingNov2026Count = useMemo(() => {
-    if (!canEditNotes) return 0;
-    const existingIds = new Set(students.map((s) => s.id));
-    return NOVEMBER_2026_PARTICIPANTS.filter((p) => !existingIds.has(p.studentId))
-      .length;
-  }, [canEditNotes, students]);
+  const missingRosterPlan = useMemo(() => {
+    if (!canEditNotes) return { missingStudents: 0, missingAssessments: 0 };
+    const plan = computeMissingKesamaptaan2026Plan({
+      students,
+      assessments,
+      registrations: [],
+    });
+    return {
+      missingStudents: plan.studentsToCreate.length,
+      missingAssessments: plan.assessmentsToCreate.length,
+    };
+  }, [canEditNotes, students, assessments]);
+
+  const hasMissingRoster2026 =
+    missingRosterPlan.missingStudents > 0 ||
+    missingRosterPlan.missingAssessments > 0;
 
   const handleRunNov2026Import = async () => {
     if (!onImportNovember2026Roster || importingNov2026) return;
@@ -359,7 +369,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
       onStatusToast(
         err instanceof Error
           ? err.message
-          : 'Gagal mengimpor peserta November 2026.',
+          : 'Gagal mengimpor nilai & biodata Okt–Des 2026.',
         'error'
       );
     } finally {
@@ -1217,7 +1227,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
     );
     setEditKesehatan(item.kesehatan || 'MS');
     setEditPsikotes(item.psikotes || 'MS');
-    setEditKebugaran(String(item.kebugaran ?? 0));
+    setEditKebugaran(item.kebugaran !== undefined ? String(item.kebugaran) : '');
     setEditWawancara(String(item.wawancara ?? 0));
     setEditStatusKelulusan(item.statusKelulusan || 'P/L');
     setEditNotes(item.teacherNotes || '');
@@ -1326,11 +1336,15 @@ export const RapotView: React.FC<RapotViewProps> = ({
         };
       } else {
         const skdTotal = Number(editSkdTotal) || 0;
-        const kebugaran = Number(editKebugaran) || 0;
+        const kebTrim = editKebugaran.trim();
+        const kebugaran =
+          kebTrim !== '' && !Number.isNaN(Number(kebTrim))
+            ? Number(kebTrim)
+            : undefined;
         const wawancara = Number(editWawancara) || 0;
         const skdWeighted = ((skdTotal * 100) / 550) * 0.6;
         const total = Number(
-          (skdWeighted + kebugaran * 0.15 + wawancara * 0.15).toFixed(3)
+          (skdWeighted + (kebugaran ?? 0) * 0.15 + wawancara * 0.15).toFixed(3)
         );
         updatedPayload = {
           ...updatedPayload,
@@ -1607,6 +1621,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
                     type="number"
                     step="0.01"
                     value={editKebugaran}
+                    placeholder="Kosong (Menunggu Kesamaptaan)"
                     onChange={(e) => setEditKebugaran(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
@@ -1890,7 +1905,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
             ? 'Belum ada data siswa aktif di workspace saat ini.'
             : 'Belum ada data siswa yang terhubung dengan akun ini. Hubungi Admin Bintang Cendekia untuk penautan NIS siswa.'}
         </p>
-        {canEditNotes && onImportNovember2026Roster && missingNov2026Count > 0 && (
+        {canEditNotes && onImportNovember2026Roster && hasMissingRoster2026 && (
           <button
             type="button"
             disabled={importingNov2026}
@@ -1900,8 +1915,8 @@ export const RapotView: React.FC<RapotViewProps> = ({
             <Users className="w-4 h-4" />
             <span>
               {importingNov2026
-                ? 'Mengimpor 112 Peserta...'
-                : `Impor ${missingNov2026Count} Peserta Tes November 2026`}
+                ? 'Mengimpor Nilai & Biodata...'
+                : `Impor ${missingRosterPlan.missingAssessments} Nilai & ${missingRosterPlan.missingStudents} Peserta (Okt–Des 2026)`}
             </span>
           </button>
         )}
@@ -1968,7 +1983,7 @@ export const RapotView: React.FC<RapotViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {canEditNotes &&
               onImportNovember2026Roster &&
-              missingNov2026Count > 0 && (
+              hasMissingRoster2026 && (
                 <button
                   type="button"
                   disabled={importingNov2026}
@@ -1979,7 +1994,9 @@ export const RapotView: React.FC<RapotViewProps> = ({
                   <span>
                     {importingNov2026
                       ? 'Mengimpor...'
-                      : `Impor ${missingNov2026Count} Peserta Nov 2026`}
+                      : missingRosterPlan.missingStudents > 0
+                      ? `Impor ${missingRosterPlan.missingStudents} Peserta & ${missingRosterPlan.missingAssessments} Nilai (Okt–Des 2026)`
+                      : `Impor ${missingRosterPlan.missingAssessments} Nilai Okt–Des 2026`}
                   </span>
                 </button>
               )}
