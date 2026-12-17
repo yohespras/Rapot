@@ -4,7 +4,7 @@ import type {
   Student,
   StudentRegistration,
   StudentSensitivePii,
-} from '../types';
+} from '../types.ts';
 import {
   NOVEMBER_2026_PARTICIPANTS,
   buildNovember2026AssessmentRecord,
@@ -12,7 +12,7 @@ import {
   buildNovember2026RegistrationId,
   buildNovember2026RegistrationRecord,
   buildNovember2026StudentRecord,
-} from './november2026Students';
+} from './november2026Students.ts';
 
 export interface Kesamaptaan2026ParticipantMeta {
   studentId: string;

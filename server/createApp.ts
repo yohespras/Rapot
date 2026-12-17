@@ -12,8 +12,8 @@ import {
   scryptSync,
   timingSafeEqual,
 } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { type CompatDatabase, openCompatDatabase } from './compatDb.ts';
 import type {
   Assessment,
   AttendanceRecord,
@@ -85,34 +85,34 @@ function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
 
 const FIREBASE_CONFIG = loadFirebaseAppletConfig();
 
-function openDatabase(): DatabaseSync {
-  const isServerless = Boolean(
-    process.env.VERCEL ||
-      process.env.VERCEL_ENV ||
-      process.env.AWS_LAMBDA_FUNCTION_NAME
-  );
-  const preferredDir = isServerless
-    ? path.join('/tmp', 'bintang_cendekia_data')
-    : path.resolve(process.cwd(), '.data');
+let sqlite: CompatDatabase;
+let SESSION_SECRET = '';
 
-  const candidateDirs = [preferredDir, path.join('/tmp', 'bintang_cendekia_data')];
-  for (const dir of candidateDirs) {
+function resolveSessionSecret(db: CompatDatabase): string {
+  const fromEnv = (process.env.TEMP_SESSION_SECRET || '').trim();
+  if (fromEnv) return fromEnv;
+  const existingRow = db
+    .prepare('SELECT value_json FROM app_kv WHERE key = ?')
+    .get('session_secret') as { value_json: string } | undefined;
+  if (existingRow?.value_json) {
     try {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+      const parsed = JSON.parse(existingRow.value_json);
+      if (typeof parsed === 'string' && parsed.length >= 32) {
+        return parsed;
       }
-      const db = new DatabaseSync(path.join(dir, 'bintang_cendekia.db'));
-      return db;
     } catch {
-      // Try next writable directory
+      // Regenerate below if corrupted
     }
   }
-  return new DatabaseSync(':memory:');
+  const generated = randomBytes(32).toString('hex');
+  db
+    .prepare('INSERT OR REPLACE INTO app_kv (key, value_json) VALUES (?, ?)')
+    .run('session_secret', JSON.stringify(generated));
+  return generated;
 }
 
-const sqlite = openDatabase();
-sqlite.exec(`
-  PRAGMA journal_mode = WAL;
+function initializeDatabaseSchema(db: CompatDatabase): void {
+  db.exec(`
   CREATE TABLE IF NOT EXISTS temp_accounts (
     id TEXT PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
@@ -164,31 +164,7 @@ sqlite.exec(`
     value_json TEXT NOT NULL
   );
 `);
-
-function resolveSessionSecret(): string {
-  const fromEnv = (process.env.TEMP_SESSION_SECRET || '').trim();
-  if (fromEnv) return fromEnv;
-  const existingRow = sqlite
-    .prepare('SELECT value_json FROM app_kv WHERE key = ?')
-    .get('session_secret') as { value_json: string } | undefined;
-  if (existingRow?.value_json) {
-    try {
-      const parsed = JSON.parse(existingRow.value_json);
-      if (typeof parsed === 'string' && parsed.length >= 32) {
-        return parsed;
-      }
-    } catch {
-      // Regenerate below if corrupted
-    }
-  }
-  const generated = randomBytes(32).toString('hex');
-  sqlite
-    .prepare('INSERT OR REPLACE INTO app_kv (key, value_json) VALUES (?, ?)')
-    .run('session_secret', JSON.stringify(generated));
-  return generated;
 }
-
-const SESSION_SECRET = resolveSessionSecret();
 
 function ensureWorkspaceTablesInitialized(): void {
   const launchZeroedRow = sqlite
@@ -461,7 +437,17 @@ function syncKesamaptaan2026IntoSqlite(actorUid: string): {
   };
 }
 
-ensureWorkspaceTablesInitialized();
+let serverDbInitialized = false;
+
+function ensureServerDatabaseReady(): void {
+  if (serverDbInitialized && sqlite) return;
+  const db = openCompatDatabase();
+  sqlite = db;
+  initializeDatabaseSchema(db);
+  SESSION_SECRET = resolveSessionSecret(db);
+  ensureWorkspaceTablesInitialized();
+  serverDbInitialized = true;
+}
 
 // --- Crypto & Auth Helpers ---
 const VALID_ROLES = new Set<UserRole>([
@@ -1269,10 +1255,20 @@ function formatNidServer(order: number, dateIso: string): string {
 }
 
 export function createApiApp(): Express {
+  ensureServerDatabaseReady();
   const app = express();
   app.use((req: Request & { _body?: boolean }, _res: Response, next: NextFunction) => {
     if (req.body !== undefined && req._body !== true) {
-      if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
+      if (Buffer.isBuffer(req.body)) {
+        const text = req.body.toString('utf8').trim();
+        if (text.startsWith('{') || text.startsWith('[')) {
+          try {
+            req.body = JSON.parse(text);
+          } catch {
+            // Let express.json handle malformed payloads
+          }
+        }
+      } else if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
         try {
           req.body = JSON.parse(req.body);
         } catch {
@@ -1284,6 +1280,10 @@ export function createApiApp(): Express {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, dbMode: sqlite.mode });
+  });
 
   // =========================================================================
   // 1. Temporary Auth Endpoints (Server-Side Scrypt Verification & Bootstrap)
@@ -4204,6 +4204,22 @@ export function createApiApp(): Express {
         .run(JSON.stringify(true));
 
       res.json({ ok: true, session: nextSession });
+    }
+  );
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  app.use(
+    (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      console.error('Unhandled API server error:', err);
+      if (res.headersSent) return;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Terjadi kesalahan internal pada API server.';
+      res.status(500).json({ error: message });
     }
   );
 

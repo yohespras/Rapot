@@ -1,6 +1,6 @@
-import { Assessment, SiteConfigData, Student } from '../types';
-import { resolveAssessmentBranch } from './branches';
-import { isCompetencyCategory, isTniOrPolriProgram } from './categories';
+import type { Assessment, SiteConfigData, Student } from '../types.ts';
+import { resolveAssessmentBranch } from './branches.ts';
+import { isCompetencyCategory, isTniOrPolriProgram } from './categories.ts';
 
 export interface AssessmentRankStats {
   overallRank: number;

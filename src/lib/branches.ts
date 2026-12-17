@@ -1,9 +1,9 @@
-import {
+import type {
   Assessment,
   SiteConfigData,
   Student,
   StudentRegistration,
-} from '../types';
+} from '../types.ts';
 
 export const PRIMARY_BRANCH_ID = 'pusat';
 export const PRIMARY_BRANCH_LABEL = 'Sekretariat Pusat';

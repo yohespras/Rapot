@@ -1,4 +1,4 @@
-import { AssessmentCategory, ProgramType } from '../types';
+import type { AssessmentCategory, ProgramType } from '../types.ts';
 
 export type CompetencyCategory = 'KEDINASAN' | 'CPNS' | 'PPPK' | 'BUMN';
 

@@ -4,7 +4,7 @@ import type {
   Student,
   StudentRegistration,
   StudentSensitivePii,
-} from '../types';
+} from '../types.ts';
 
 export interface November2026ParticipantRow {
   studentId: string;

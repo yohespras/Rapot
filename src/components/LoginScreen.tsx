@@ -115,11 +115,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetchTempAuthStatus()
+    const loadStatusWithRetry = async () => {
+      try {
+        return await fetchTempAuthStatus();
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        if (!active) return null;
+        return await fetchTempAuthStatus();
+      }
+    };
+
+    loadStatusWithRetry()
       .then((status) => {
-        if (!active) return;
+        if (!active || !status) return;
         setAuthStatus(status);
-        if (teamItOnly && allowTeamItBootstrap && !participantOnly && status.bootstrapRequired) {
+        if (
+          teamItOnly &&
+          allowTeamItBootstrap &&
+          !participantOnly &&
+          status.bootstrapRequired
+        ) {
           setShowBootstrapForm(true);
         }
       })
