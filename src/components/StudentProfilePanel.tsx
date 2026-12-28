@@ -534,6 +534,14 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
             </div>
             <div className="py-2.5 flex items-start justify-between gap-4">
               <dt className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                Tahu Bimbel Dari
+              </dt>
+              <dd className="font-medium text-slate-900 dark:text-slate-100 text-right max-w-xs">
+                {linkedRegistration?.referralSource || '-'}
+              </dd>
+            </div>
+            <div className="py-2.5 flex items-start justify-between gap-4">
+              <dt className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
                 Nama Orang Tua / Wali
               </dt>
               <dd className="font-medium text-slate-900 dark:text-slate-100 text-right">

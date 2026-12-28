@@ -363,6 +363,7 @@ export interface StudentRegistration {
   siblingNames: string;
   schoolStatus: SchoolStatusType;
   schoolDetail: string;
+  referralSource?: string;
   educationHistory: EducationHistoryRecord;
   courses: string[];
   achievements: string[];

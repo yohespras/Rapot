@@ -7,6 +7,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -42,7 +43,6 @@ import {
   initAuth,
   logout,
   OperationType,
-  subscribeAccessToken,
 } from './lib/firebase';
 import {
   decryptSensitiveJson,
@@ -64,7 +64,6 @@ import {
   AttendanceStatus,
   ConfirmDialogState,
   FinanceAccessLevel,
-  GraduationStatus,
   PaymentMethod,
   PaymentStatus,
   RoleInvite,
@@ -123,6 +122,7 @@ import {
   fetchTempAccountsExport,
   fetchTempSessionMe,
   fetchWorkspaceBootstrap,
+  importWorkspaceNovember2026,
   loginWithTempAccount,
   manualMarkWorkspaceAttendance,
   promoteWorkspaceRegistration,
@@ -145,6 +145,13 @@ import {
   updateWorkspaceStudentNid,
   verifyTempPin,
 } from './lib/tempAuthApi';
+import {
+  buildKesamaptaan2026AssessmentRecord,
+  buildKesamaptaan2026DefaultPii,
+  buildKesamaptaan2026RegistrationRecord,
+  buildKesamaptaan2026StudentRecord,
+  computeMissingKesamaptaan2026Plan,
+} from './data/kesamaptaan2026Dataset';
 import { buildNovember2026RegistrationId } from './data/november2026Students';
 import type { StudentBiodataUpdatePayload } from './components/StudentBiodataModal';
 import { backupAllWorkspaceDataToSheets } from './lib/workspaceApi';
@@ -490,10 +497,6 @@ function MainApp() {
       }
     );
 
-    const unsubToken = subscribeAccessToken((token) => {
-      setWorkspaceConnected(Boolean(token));
-    });
-
     const loadPublicConfig = async () => {
       try {
         const serverCfg = await fetchPublicSiteConfig();
@@ -543,10 +546,7 @@ function MainApp() {
     };
     void restoreTempSession();
 
-    return () => {
-      unsub();
-      unsubToken();
-    };
+    return () => unsub();
   }, []);
 
   // 2. Bootstrap user account & seed authentic Bintang Cendekia records on first admin login
@@ -721,16 +721,33 @@ function MainApp() {
             const launchSnap = await getDoc(launchMarkerRef);
 
             if (!launchSnap.exists()) {
-              await clearFirestoreOperationalData(uid, (op, path) => {
-                activeOp = op;
-                activePath = path;
-              });
-              activeOp = OperationType.CREATE;
-              activePath = 'registrationCounters/launch_v1';
-              await setDoc(launchMarkerRef, {
-                totalCount: 1,
-                updatedAt: serverTimestamp(),
-              });
+              // Protect deployed Firestore data: never wipe operational collections if any records already exist.
+              const [existingStuSnap, existingAssSnap, existingRegSnap] =
+                await Promise.all([
+                  getDocs(query(collection(db, 'students'), limit(1))),
+                  getDocs(query(collection(db, 'assessments'), limit(1))),
+                  getDocs(query(collection(db, 'registrations'), limit(1))),
+                ]);
+              if (
+                existingStuSnap.empty &&
+                existingAssSnap.empty &&
+                existingRegSnap.empty
+              ) {
+                activeOp = OperationType.CREATE;
+                activePath = 'registrationCounters/launch_v1';
+                await setDoc(launchMarkerRef, {
+                  totalCount: 1,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                activeOp = OperationType.CREATE;
+                activePath = 'registrationCounters/launch_v1';
+                await setDoc(launchMarkerRef, {
+                  totalCount: 1,
+                  preservedExistingData: true,
+                  updatedAt: serverTimestamp(),
+                });
+              }
             } else {
               const counterRef = doc(db, 'registrationCounters', 'global');
               activeOp = OperationType.GET;
@@ -777,25 +794,24 @@ function MainApp() {
     const isStaffOperational =
       isTeamIt || isViewAdmin || userAccount.role === 'pengajar';
 
-    const isLearnerAccount =
-      userAccount.role === 'murid' || userAccount.role === 'orang_tua';
     const userFinanceLevel =
       isTeamIt || isCentralAdminUser
         ? 'manage'
-        : isViewAdmin || isLearnerAccount
+        : isViewAdmin
         ? 'none'
         : userAccount.role === 'bendahara'
         ? userAccount.financeAccess || 'manage'
         : userAccount.financeAccess ??
           getDefaultFinanceAccessForRole(userAccount.role);
     const canReadPayments =
-      !isLearnerAccount &&
-      (isTeamIt ||
-        isCentralAdminUser ||
-        (!isViewAdmin &&
-          (userAccount.role === 'bendahara' ||
-            userFinanceLevel === 'view' ||
-            userFinanceLevel === 'manage')));
+      isTeamIt ||
+      isCentralAdminUser ||
+      (!isViewAdmin &&
+        userAccount.role !== 'murid' &&
+        userAccount.role !== 'orang_tua' &&
+        (userAccount.role === 'bendahara' ||
+          userFinanceLevel === 'view' ||
+          userFinanceLevel === 'manage'));
 
     const studentsQuery = hasFullReadScope
       ? collection(db, 'students')
@@ -1544,17 +1560,6 @@ function MainApp() {
       const rankedTarget =
         rankedList.find((a) => a.id === normalizedPayload.id) || candidateItem;
 
-      const isBranchRestrictedEditor =
-        userAccount?.role === 'admin' &&
-        !isCentralBranchId(userAccount.branchId);
-      const editorBranchId = isBranchRestrictedEditor
-        ? resolveBranchSelection(
-            siteConfig,
-            userAccount.branchId,
-            userAccount.branchName
-          ).branchId
-        : null;
-
       const changedPeers = rankedList.filter((item) => {
         if (item.id === normalizedPayload.id || syncedCompMap.has(item.id)) {
           return false;
@@ -1563,13 +1568,6 @@ function MainApp() {
         if (!prevItem) return false;
         const stu = studentByIdMap.get(item.studentId);
         if (!affectedGroupKeys.has(getAssessmentRankGroupKey(item, stu))) {
-          return false;
-        }
-        if (
-          editorBranchId &&
-          resolveAssessmentBranch(item, stu, siteConfig).branchId !==
-            editorBranchId
-        ) {
           return false;
         }
         return (
@@ -2126,35 +2124,6 @@ function MainApp() {
       const bateraiB = r[14] !== '' ? Number(r[14]) : undefined;
       const totalNilai = Number(r[15]) || 0;
       const teacherNotes = (r[16] || '').slice(0, 1500);
-      const twk = r[19] !== undefined && r[19] !== '' ? Number(r[19]) : undefined;
-      const tiu = r[20] !== undefined && r[20] !== '' ? Number(r[20]) : undefined;
-      const tkp = r[21] !== undefined && r[21] !== '' ? Number(r[21]) : undefined;
-      const skdTotalCol =
-        r[22] !== undefined && r[22] !== '' ? Number(r[22]) : undefined;
-      const kebugaran =
-        r[23] !== undefined && r[23] !== '' ? Number(r[23]) : undefined;
-      const kesehatan = (r[24] || '').trim().slice(0, 20);
-      const wawancara =
-        r[25] !== undefined && r[25] !== '' ? Number(r[25]) : undefined;
-      const rawStatus = (r[26] || '').trim().toUpperCase();
-      const statusKelulusan: GraduationStatus | undefined =
-        rawStatus === 'P/L' ||
-        rawStatus === 'TL' ||
-        rawStatus === 'MS' ||
-        rawStatus === 'PROSES'
-          ? rawStatus
-          : undefined;
-      const resolvedSkdTotal =
-        (twk !== undefined && !Number.isNaN(twk) ? twk : 0) +
-          (tiu !== undefined && !Number.isNaN(tiu) ? tiu : 0) +
-          (tkp !== undefined && !Number.isNaN(tkp) ? tkp : 0) >
-        0
-          ? (twk !== undefined && !Number.isNaN(twk) ? twk : 0) +
-            (tiu !== undefined && !Number.isNaN(tiu) ? tiu : 0) +
-            (tkp !== undefined && !Number.isNaN(tkp) ? tkp : 0)
-          : skdTotalCol !== undefined && !Number.isNaN(skdTotalCol)
-          ? skdTotalCol
-          : undefined;
       const stuBranch = resolveStudentBranch(stu, siteConfig);
 
       const authUids = Array.from(
@@ -2188,18 +2157,6 @@ function MainApp() {
           : {}),
         ...(bateraiA !== undefined && !Number.isNaN(bateraiA) ? { bateraiA } : {}),
         ...(bateraiB !== undefined && !Number.isNaN(bateraiB) ? { bateraiB } : {}),
-        ...(twk !== undefined && !Number.isNaN(twk) ? { twk } : {}),
-        ...(tiu !== undefined && !Number.isNaN(tiu) ? { tiu } : {}),
-        ...(tkp !== undefined && !Number.isNaN(tkp) ? { tkp } : {}),
-        ...(resolvedSkdTotal !== undefined ? { skdTotal: resolvedSkdTotal } : {}),
-        ...(kebugaran !== undefined && !Number.isNaN(kebugaran)
-          ? { kebugaran }
-          : {}),
-        ...(kesehatan ? { kesehatan } : {}),
-        ...(wawancara !== undefined && !Number.isNaN(wawancara)
-          ? { wawancara }
-          : {}),
-        ...(statusKelulusan ? { statusKelulusan } : {}),
         ...(teacherNotes ? { teacherNotes } : {}),
       });
     }
@@ -2489,7 +2446,7 @@ function MainApp() {
     const effectiveFinance =
       role === 'team_it' || role === 'bendahara'
         ? 'manage'
-        : role === 'admin' || role === 'murid' || role === 'orang_tua'
+        : role === 'admin'
         ? 'none'
         : targetUser?.financeAccess ?? getDefaultFinanceAccessForRole(role);
 
@@ -2573,13 +2530,6 @@ function MainApp() {
     const targetUser = usersList.find((u) => u.uid === uid);
     if (targetUser?.role === 'team_it') {
       showToast('Team IT selalu memiliki kontrol penuh modul biaya.', 'error');
-      return;
-    }
-    if (targetUser?.role === 'murid' || targetUser?.role === 'orang_tua') {
-      showToast(
-        'Menu pembayaran dinonaktifkan untuk akun Murid dan Orang Tua.',
-        'error'
-      );
       return;
     }
 
@@ -2917,15 +2867,9 @@ function MainApp() {
     actorUid: string
   ): string[] => {
     const stu = students.find((s) => s.id === studentId);
-    const learnerUidSet = new Set(
-      usersList
-        .filter((u) => u.role === 'murid' || u.role === 'orang_tua')
-        .map((u) => u.uid)
-    );
     const financeUsers = usersList
       .filter((u) => {
         if (u.status !== 'active') return false;
-        if (u.role === 'murid' || u.role === 'orang_tua') return false;
         if (
           u.role === 'team_it' ||
           u.role === 'admin' ||
@@ -2939,11 +2883,8 @@ function MainApp() {
         return u.linkedStudentIds.includes(studentId);
       })
       .map((u) => u.uid);
-    const nonLearnerStudentAuth = (stu?.authorizedUids || []).filter(
-      (uid) => !learnerUidSet.has(uid)
-    );
     return Array.from(
-      new Set([...nonLearnerStudentAuth, ...financeUsers, actorUid])
+      new Set([...(stu?.authorizedUids || []), ...financeUsers, actorUid])
     ).slice(0, 50);
   };
 
@@ -3166,9 +3107,20 @@ function MainApp() {
       return saved;
     }
 
+    const cleanReferralSource = (payload.referralSource || '').trim().slice(0, 160);
+    if (!cleanReferralSource) {
+      const msg = 'Kolom "Tahu bimbel ini dari mana?" wajib diisi.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    const sanitizedPayload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'> = {
+      ...payload,
+      referralSource: cleanReferralSource,
+    };
+
     try {
       const counterRef = doc(db, 'registrationCounters', 'global');
-      const regRef = doc(db, 'registrations', payload.id);
+      const regRef = doc(db, 'registrations', sanitizedPayload.id);
 
       const assigned = await runTransaction(db, async (tx) => {
         const counterSnap = await tx.get(counterRef);
@@ -3189,7 +3141,7 @@ function MainApp() {
 
         const assignedNid = formatNid(nextOrder, nowIso);
         tx.set(regRef, {
-          ...payload,
+          ...sanitizedPayload,
           nid: assignedNid,
           registrationOrder: nextOrder,
           registeredAtIso: nowIso,
@@ -3200,7 +3152,7 @@ function MainApp() {
       });
 
       const committedRecord: StudentRegistration = {
-        ...payload,
+        ...sanitizedPayload,
         nid: assigned.assignedNid,
         registrationOrder: assigned.nextOrder,
         registeredAtIso: nowIso,
@@ -3318,6 +3270,14 @@ function MainApp() {
   ) => {
     const currentReg = registrations.find((r) => r.id === id);
     const sanitizedUpdates: RegistrationUpdatePayload = { ...updates };
+    if (typeof updates.referralSource === 'string') {
+      const trimmedRef = updates.referralSource.trim().slice(0, 160);
+      if (trimmedRef) {
+        sanitizedUpdates.referralSource = trimmedRef;
+      } else {
+        delete sanitizedUpdates.referralSource;
+      }
+    }
     if (
       typeof updates.branchId === 'string' ||
       typeof updates.branchName === 'string'
@@ -4338,7 +4298,6 @@ function MainApp() {
         branchId: cleanBranchId,
         branchName: cleanBranchName,
         pii: payload.pii,
-        registration: payload.registration,
       });
       setStudents((prev) =>
         prev.map((s) => (s.id === studentId ? res.student : s))
@@ -4362,9 +4321,7 @@ function MainApp() {
       if (res.updatedRegistration) {
         const syncedReg = res.updatedRegistration;
         setRegistrations((prev) =>
-          prev.some((r) => r.id === syncedReg.id)
-            ? prev.map((r) => (r.id === syncedReg.id ? syncedReg : r))
-            : [syncedReg, ...prev]
+          prev.map((r) => (r.id === syncedReg.id ? syncedReg : r))
         );
       }
       showToast(`Biodata ${cleanName} berhasil diperbarui.`, 'success');
@@ -4448,47 +4405,21 @@ function MainApp() {
         ) {
           const nextRegProgram =
             payload.program !== 'TNI/POLRI' ? payload.program : linkedReg.program;
-          const regUpdate: Record<string, unknown> = {
-            fullName: cleanName,
-            nid: cleanNid,
-            gender: payload.gender,
-            program: nextRegProgram,
-            branchId: cleanBranchId,
-            branchName: cleanBranchName,
-            parentPhone: payload.pii.parentPhone.slice(0, 32),
-            address: payload.pii.address.slice(0, 400),
-            fatherName: (
-              payload.registration?.fatherName || payload.pii.parentName
-            ).slice(0, 120),
-            linkedStudentId: studentId,
-            updatedAt: serverTimestamp(),
-          };
-          if (userAccount?.role === 'team_it' && payload.registration) {
-            const r = payload.registration;
-            Object.assign(regUpdate, {
-              birthPlace: r.birthPlace.slice(0, 80),
-              birthDate: r.birthDate.slice(0, 20),
-              birthPlaceDate:
-                [r.birthPlace, r.birthDate].filter(Boolean).join(', ').slice(0, 120) ||
-                linkedReg.birthPlaceDate,
-              ethnicity: r.ethnicity.slice(0, 60),
-              religion: r.religion.slice(0, 40),
-              phone: r.phone.slice(0, 32),
-              email: r.email.slice(0, 160),
-              fatherJob: r.fatherJob.slice(0, 100),
-              motherName: r.motherName.slice(0, 120),
-              motherJob: r.motherJob.slice(0, 100),
-              siblingNames: r.siblingNames.slice(0, 400),
-              schoolStatus: r.schoolStatus,
-              schoolDetail: r.schoolDetail.slice(0, 160),
-              educationHistory: r.educationHistory,
-              courses: r.courses.slice(0, 10),
-              achievements: r.achievements.slice(0, 10),
-              photoDataUrl: r.photoDataUrl,
-              customFields: r.customFields,
-            });
-          }
-          ops.push((b) => b.update(doc(db, 'registrations', linkedReg.id), regUpdate));
+          ops.push((b) =>
+            b.update(doc(db, 'registrations', linkedReg.id), {
+              fullName: cleanName,
+              nid: cleanNid,
+              gender: payload.gender,
+              program: nextRegProgram,
+              branchId: cleanBranchId,
+              branchName: cleanBranchName,
+              parentPhone: payload.pii.parentPhone.slice(0, 32),
+              address: payload.pii.address.slice(0, 400),
+              fatherName: payload.pii.parentName.slice(0, 120),
+              linkedStudentId: studentId,
+              updatedAt: serverTimestamp(),
+            })
+          );
         } else {
           ops.push((b) =>
             b.update(doc(db, 'registrations', linkedReg.id), {
@@ -4539,6 +4470,245 @@ function MainApp() {
       showToast(`Biodata ${cleanName} berhasil diperbarui.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+    }
+  };
+
+  const handleImportNovember2026Roster = async () => {
+    if (authMode === 'temp' && tempToken) {
+      const res = await importWorkspaceNovember2026(tempToken);
+      const boot = await fetchWorkspaceBootstrap(tempToken);
+      const bootStudents = boot.students.map((s) => {
+        const resolved = resolveStudentBranch(
+          { branchId: s.branchId, branchName: s.branchName },
+          siteConfig
+        );
+        return {
+          ...s,
+          branchId: resolved.branchId,
+          branchName: resolved.branchName,
+        };
+      });
+      const bootStuMap = new Map(bootStudents.map((s) => [s.id, s]));
+      setStudents(bootStudents);
+      setPiiMap(boot.piiMap);
+      setAssessments(
+        boot.assessments.map((a) => {
+          const resolved = resolveAssessmentBranch(
+            a,
+            bootStuMap.get(a.studentId),
+            siteConfig
+          );
+          return {
+            ...a,
+            branchId: resolved.branchId,
+            branchName: resolved.branchName,
+          };
+        })
+      );
+      setRegistrations(
+        boot.registrations.map((r) => {
+          const resolved = resolveRegistrationBranch(r, siteConfig);
+          return {
+            ...r,
+            branchId: resolved.branchId,
+            branchName: resolved.branchName,
+          };
+        })
+      );
+      showToast(
+        `${res.addedStudents} siswa baru, ${res.addedAssessments} nilai & ${res.addedRegistrations} biodata Sep–Des 2026 berhasil dimasukkan.`,
+        'success'
+      );
+      return;
+    }
+
+    if (!firebaseUser) return;
+    try {
+      const staffAuthUids = Array.from(
+        new Set([
+          firebaseUser.uid,
+          ...usersList
+            .filter(
+              (u) =>
+                u.status === 'active' &&
+                (u.role === 'team_it' ||
+                  u.role === 'admin' ||
+                  u.role === 'pengajar')
+            )
+            .map((u) => u.uid),
+        ])
+      ).slice(0, 50);
+
+      const plan = computeMissingKesamaptaan2026Plan({
+        students,
+        assessments,
+        registrations,
+      });
+
+      const createOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      const finalizeRegOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      const newStudentsList: Student[] = [];
+
+      for (const meta of plan.studentsToCreate) {
+        const stu = buildKesamaptaan2026StudentRecord(meta, firebaseUser.uid);
+        const pii = buildKesamaptaan2026DefaultPii(meta);
+        const encrypted = await encryptSensitiveJson<StudentSensitivePii>(
+          pii,
+          INSTITUTION_CRYPTO_SEED
+        );
+        newStudentsList.push(stu);
+        createOps.push((b) =>
+          b.set(doc(db, 'students', stu.id), {
+            ...stu,
+            authorizedUids: staffAuthUids,
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        createOps.push((b) =>
+          b.set(doc(db, 'students', stu.id, 'private', 'pii'), {
+            studentId: stu.id,
+            encryptedPayload: encrypted.encryptedPayload,
+            iv: encrypted.iv,
+            updatedBy: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      for (const regItem of plan.registrationsToCreate) {
+        const reg = buildKesamaptaan2026RegistrationRecord(regItem.meta, []);
+        const { adminNotes, linkedStudentId: _omitLinked, ...createPayload } = reg;
+        createOps.push((b) =>
+          b.set(doc(db, 'registrations', reg.id), {
+            ...createPayload,
+            status: 'BARU',
+            authorizedUids: [],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        finalizeRegOps.push((b) =>
+          b.update(doc(db, 'registrations', reg.id), {
+            status: 'DITERIMA',
+            linkedStudentId: regItem.linkedStudentId,
+            authorizedUids: staffAuthUids,
+            adminNotes: adminNotes || '',
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      const newAssessments = plan.assessmentsToCreate.map((item) => {
+        const built = buildKesamaptaan2026AssessmentRecord(
+          item.grade,
+          firebaseUser.uid,
+          item.resolvedStudent
+        );
+        return {
+          ...built,
+          authorizedUids: staffAuthUids,
+          createdBy: firebaseUser.uid,
+          updatedBy: firebaseUser.uid,
+        };
+      });
+      const newAssIdSet = new Set(newAssessments.map((a) => a.id));
+      const kesTotalByStuPeriod = new Map(
+        newAssessments.map((a) => [`${a.studentId}::${a.period}`, a.totalNilai])
+      );
+
+      const syncedExistingAssessments = assessments.map((a) => {
+        if (!isCompetencyCategory(a.category) || a.kebugaran !== undefined) return a;
+        const kesTotal = kesTotalByStuPeriod.get(`${a.studentId}::${a.period}`);
+        if (kesTotal === undefined) return a;
+        const keb = Number(kesTotal.toFixed(2));
+        const skd = a.skdTotal ?? (a.twk ?? 0) + (a.tiu ?? 0) + (a.tkp ?? 0);
+        const waw = a.wawancara ?? 0;
+        const newFinal = Number(
+          (0.6 * ((skd * 100) / 550) + (0.15 * keb + 0.15 * waw)).toFixed(3)
+        );
+        return {
+          ...a,
+          kebugaran: keb,
+          finalScore: newFinal,
+          totalNilai: newFinal,
+          updatedBy: firebaseUser.uid,
+        };
+      });
+
+      const rankedList = recomputeAllAssessmentRankings(
+        [...syncedExistingAssessments, ...newAssessments],
+        [...students, ...newStudentsList],
+        siteConfig
+      );
+      const prevAssById = new Map(assessments.map((a) => [a.id, a]));
+      const updateAssOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+      for (const ass of rankedList) {
+        if (newAssIdSet.has(ass.id)) {
+          createOps.push((b) =>
+            b.set(doc(db, 'assessments', ass.id), {
+              ...ass,
+              authorizedUids: staffAuthUids,
+              createdBy: firebaseUser.uid,
+              updatedBy: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          continue;
+        }
+        const prev = prevAssById.get(ass.id);
+        if (
+          prev &&
+          (prev.ranking !== ass.ranking ||
+            prev.branchRanking !== ass.branchRanking ||
+            prev.kebugaran !== ass.kebugaran ||
+            prev.totalNilai !== ass.totalNilai)
+        ) {
+          updateAssOps.push((b) =>
+            b.update(doc(db, 'assessments', ass.id), {
+              ranking: ass.ranking,
+              branchRanking: ass.branchRanking ?? ass.ranking,
+              ...(ass.kebugaran !== undefined ? { kebugaran: ass.kebugaran } : {}),
+              ...(ass.finalScore !== undefined ? { finalScore: ass.finalScore } : {}),
+              totalNilai: ass.totalNilai,
+              updatedBy: firebaseUser.uid,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      }
+
+      for (let i = 0; i < createOps.length; i += 300) {
+        const batch = writeBatch(db);
+        for (const applyOp of createOps.slice(i, i + 300)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+      for (let i = 0; i < finalizeRegOps.length; i += 300) {
+        const batch = writeBatch(db);
+        for (const applyOp of finalizeRegOps.slice(i, i + 300)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+      for (let i = 0; i < updateAssOps.length; i += 300) {
+        const batch = writeBatch(db);
+        for (const applyOp of updateAssOps.slice(i, i + 300)) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+
+      showToast(
+        `${plan.studentsToCreate.length} peserta, ${plan.assessmentsToCreate.length} nilai & ${plan.registrationsToCreate.length} biodata Sep–Des 2026 berhasil dimasukkan ke cloud.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'students/import-kesamaptaan-2026');
     }
   };
 
@@ -4698,12 +4868,7 @@ function MainApp() {
   }, [attendanceRecords, effectiveAdminBranchId, branchStudentIdSet]);
 
   useEffect(() => {
-    if (
-      isInputNavTab(activeTab) &&
-      effectiveRoleView !== 'team_it' &&
-      !isCentralAdmin &&
-      !(effectiveRoleView === 'admin' && canAdminEditGrades)
-    ) {
+    if (isInputNavTab(activeTab) && effectiveRoleView !== 'team_it' && !isCentralAdmin) {
       setActiveTab('overview');
       return;
     }
@@ -4748,13 +4913,7 @@ function MainApp() {
     ) {
       setActiveTab('overview');
     }
-  }, [
-    activeTab,
-    effectiveRoleView,
-    isCentralAdmin,
-    canAdminEditGrades,
-    canViewFinance,
-  ]);
+  }, [activeTab, effectiveRoleView, isCentralAdmin, canViewFinance]);
 
   // Silent daily 00:00 WIB automatic full-data backup to Google Spreadsheets (no notification)
   useEffect(() => {
@@ -4916,14 +5075,14 @@ function MainApp() {
     if (nextRole === 'murid') {
       if (
         isInputNavTab(activeTab) ||
-        isFinanceTab ||
         activeTab === 'rekap-download' ||
         activeTab === 'registrations' ||
         activeTab === 'sheets' ||
         activeTab === 'settings-bimbel' ||
         activeTab === 'access' ||
         activeTab === 'branch-permissions' ||
-        activeTab === 'teamit-guide'
+        activeTab === 'teamit-guide' ||
+        isFinanceTab
       ) {
         setActiveTab('overview');
       }
@@ -5162,7 +5321,6 @@ function MainApp() {
         actualRole={userAccount.role}
         activeRoleView={effectiveRoleView}
         isCentralAdmin={isCentralAdmin}
-        canAdminEditGrades={canAdminEditGrades}
         canViewFinance={canViewFinance}
         activeBranchName={effectiveAdminBranchName}
         simulatedBranchId={simulatedAdminBranchId}
@@ -5174,7 +5332,11 @@ function MainApp() {
           userAccount.role === 'team_it' ? handleSwitchRoleView : undefined
         }
         authMode={authMode === 'temp' ? 'temp' : 'google'}
-        onOpenPinModal={authMode === 'temp' ? handleOpenPinModal : undefined}
+        onOpenPinModal={
+          authMode === 'temp' && userAccount.role === 'team_it'
+            ? handleOpenPinModal
+            : undefined
+        }
         displayName={userAccount.displayName}
         email={firebaseUser?.email || tempUsername}
         onLogout={handleLogout}
@@ -5273,7 +5435,6 @@ function MainApp() {
               <OverviewDashboard
                 roleView={effectiveRoleView}
                 isCentralAdmin={isCentralAdmin}
-                canAdminEditGrades={canAdminEditGrades}
                 students={branchFilteredStudents}
                 assessments={branchFilteredAssessments}
                 siteConfig={siteConfig}
@@ -5391,6 +5552,7 @@ function MainApp() {
                     ? handleDeleteAssessment
                     : undefined
                 }
+                onImportNovember2026Roster={handleImportNovember2026Roster}
                 onRequestConfirm={setConfirmDialog}
                 onStatusToast={showToast}
                 isDark={isDark}
@@ -5429,6 +5591,7 @@ function MainApp() {
                   onUpdateRegistration={handleUpdateRegistration}
                   onDeleteRegistration={handleDeleteRegistration}
                   onPromoteToStudent={handlePromoteToStudent}
+                  onImportNovember2026Roster={handleImportNovember2026Roster}
                   onSaveSiteConfig={handleSaveSiteConfig}
                   onStatusToast={showToast}
                   isDark={isDark}
@@ -5436,9 +5599,7 @@ function MainApp() {
               )}
 
             {activeInputMode &&
-              (effectiveRoleView === 'team_it' ||
-                isCentralAdmin ||
-                (effectiveRoleView === 'admin' && canAdminEditGrades)) && (
+              (effectiveRoleView === 'team_it' || isCentralAdmin) && (
                 <GradesManagerPanel
                   key={`${activeInputMode}-${activeKesamaptaanScope}`}
                   mode={activeInputMode}
@@ -5446,7 +5607,6 @@ function MainApp() {
                   students={branchFilteredStudents}
                   assessments={branchFilteredAssessments}
                   siteConfig={siteConfig}
-                  lockedBranchId={effectiveAdminBranchId}
                   readOnly={false}
                   onOpenRapot={(sid, section = 'top') =>
                     handleNavigate('rapot', sid, section)
@@ -5458,11 +5618,7 @@ function MainApp() {
                       : undefined
                   }
                   onSaveAssessment={handleSaveAssessment}
-                  onDeleteAssessment={
-                    userAccount.role === 'team_it' || isCentralAdmin
-                      ? handleDeleteAssessment
-                      : undefined
-                  }
+                  onDeleteAssessment={handleDeleteAssessment}
                   onRequestConfirm={setConfirmDialog}
                   onImportAssessmentsBatch={handleImportAssessmentsBatch}
                 />
@@ -5484,7 +5640,6 @@ function MainApp() {
                   workspaceConnected={workspaceConnected}
                   onSaveSyncConfig={handleSaveSyncConfig}
                   onPullRowsFromSheet={handlePullRowsFromSheet}
-                  onWorkspaceConnected={() => setWorkspaceConnected(true)}
                   onRequestConfirm={setConfirmDialog}
                   onStatusToast={showToast}
                 />

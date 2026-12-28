@@ -52,6 +52,10 @@ import {
 } from '../lib/branches';
 import { formatBirthPlaceDate, splitBirthPlaceDate } from '../lib/birthInfo';
 import { computeMissingKesamaptaan2026Plan } from '../data/kesamaptaan2026Dataset';
+import {
+  REFERRAL_SOURCE_MAX_LENGTH,
+  REFERRAL_SOURCE_OPTIONS,
+} from '../data/siteDefaults';
 import type { Student } from '../types';
 
 export type RegistrationUpdatePayload = Partial<
@@ -190,6 +194,7 @@ export const RegistrationsDashboardPanel: React.FC<
   const [editSchoolStatus, setEditSchoolStatus] =
     useState<SchoolStatusType>('LULUS');
   const [editSchoolDetail, setEditSchoolDetail] = useState('');
+  const [editReferralSource, setEditReferralSource] = useState('');
   const [editEducation, setEditEducation] = useState<EducationHistoryRecord>({
     sd: '',
     sdYear: '',
@@ -284,6 +289,7 @@ export const RegistrationsDashboardPanel: React.FC<
         reg.phone.toLowerCase().includes(q) ||
         reg.parentPhone.toLowerCase().includes(q) ||
         reg.schoolDetail.toLowerCase().includes(q) ||
+        (reg.referralSource || '').toLowerCase().includes(q) ||
         regBranch.toLowerCase().includes(q) ||
         reg.id.toLowerCase().includes(q)
       );
@@ -478,6 +484,7 @@ export const RegistrationsDashboardPanel: React.FC<
     setEditSiblingNames(reg.siblingNames || '');
     setEditSchoolStatus(reg.schoolStatus || '');
     setEditSchoolDetail(reg.schoolDetail || '');
+    setEditReferralSource(reg.referralSource || '');
     setEditEducation({
       sd: reg.educationHistory?.sd || '',
       sdYear: reg.educationHistory?.sdYear || '',
@@ -653,6 +660,9 @@ export const RegistrationsDashboardPanel: React.FC<
       siblingNames: editSiblingNames.trim().slice(0, 400),
       schoolStatus: editSchoolStatus,
       schoolDetail: editSchoolDetail.trim().slice(0, 160),
+      ...(editReferralSource.trim()
+        ? { referralSource: editReferralSource.trim().slice(0, REFERRAL_SOURCE_MAX_LENGTH) }
+        : {}),
       educationHistory: cleanEducation,
       courses: cleanCourses,
       achievements: cleanAchievements,
@@ -746,6 +756,7 @@ export const RegistrationsDashboardPanel: React.FC<
               ? 'Masih Sekolah'
               : '-',
           'Asal Sekolah / Kelas': r.schoolDetail,
+          'Tahu Bimbel Dari': r.referralSource || '-',
           SD: `${r.educationHistory.sd} (${r.educationHistory.sdYear})`,
           SMP: `${r.educationHistory.smp} (${r.educationHistory.smpYear})`,
           SMA: `${r.educationHistory.sma} (${r.educationHistory.smaYear})`,
@@ -795,6 +806,7 @@ export const RegistrationsDashboardPanel: React.FC<
 
   // Form Settings Handlers
   const toggleFieldEnabled = (key: string) => {
+    if (key === 'referralSource') return;
     setFieldsDraft((prev) =>
       prev.map((f) => {
         if (f.key !== key) return f;
@@ -809,6 +821,7 @@ export const RegistrationsDashboardPanel: React.FC<
   };
 
   const toggleFieldRequired = (key: string) => {
+    if (key === 'referralSource') return;
     setFieldsDraft((prev) =>
       prev.map((f) => {
         if (f.key !== key) return f;
@@ -1330,6 +1343,7 @@ export const RegistrationsDashboardPanel: React.FC<
                       <th className="px-4 py-3">Program &amp; Gender</th>
                       <th className="px-4 py-3">Kontak Siswa / Orang Tua</th>
                       <th className="px-4 py-3">Status Sekolah</th>
+                      <th className="px-4 py-3">Sumber Info</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3 text-right">Aksi</th>
                     </tr>
@@ -1413,6 +1427,11 @@ export const RegistrationsDashboardPanel: React.FC<
                           </p>
                           <p className="text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
                             {reg.schoolDetail || '-'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <p className="font-medium text-slate-800 dark:text-slate-200 max-w-[170px] truncate" title={reg.referralSource || '-'}>
+                            {reg.referralSource || '-'}
                           </p>
                         </td>
                         <td className="px-4 py-3 text-xs font-semibold">
@@ -1555,19 +1574,20 @@ export const RegistrationsDashboardPanel: React.FC<
                         <td className="px-3 py-2.5 text-center">
                           <input
                             type="checkbox"
-                            checked={field.enabled}
+                            checked={field.key === 'referralSource' ? true : field.enabled}
+                            disabled={field.key === 'referralSource'}
                             onChange={() => toggleFieldEnabled(field.key)}
-                            className="w-4 h-4 accent-[#0F4C81] cursor-pointer"
+                            className="w-4 h-4 accent-[#0F4C81] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                             aria-label={`Tampilkan ${field.label}`}
                           />
                         </td>
                         <td className="px-3 py-2.5 text-center">
                           <input
                             type="checkbox"
-                            checked={field.required}
-                            disabled={!field.enabled}
+                            checked={field.key === 'referralSource' ? true : field.required}
+                            disabled={!field.enabled || field.key === 'referralSource'}
                             onChange={() => toggleFieldRequired(field.key)}
-                            className="w-4 h-4 accent-rose-600 cursor-pointer disabled:opacity-40"
+                            className="w-4 h-4 accent-rose-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                             aria-label={`Wajib isi ${field.label}`}
                           />
                         </td>
@@ -2012,6 +2032,25 @@ export const RegistrationsDashboardPanel: React.FC<
                         className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                       />
                     </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Tahu Bimbel Ini dari Mana?
+                      </label>
+                      <input
+                        type="text"
+                        list="referral-source-edit-options"
+                        maxLength={REFERRAL_SOURCE_MAX_LENGTH}
+                        value={editReferralSource}
+                        onChange={(e) => setEditReferralSource(e.target.value)}
+                        placeholder="Pilih atau ketik sumber informasi (mis. Instagram, Teman / Keluarga)"
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                      <datalist id="referral-source-edit-options">
+                        {REFERRAL_SOURCE_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt} />
+                        ))}
+                      </datalist>
+                    </div>
                   </div>
                 </div>
 
@@ -2277,6 +2316,14 @@ export const RegistrationsDashboardPanel: React.FC<
                           ? 'Masih Sekolah'
                           : '-'}{' '}
                         {selectedReg.schoolDetail ? `(${selectedReg.schoolDetail})` : ''}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Tahu Bimbel Ini dari Mana?
+                      </p>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">
+                        {selectedReg.referralSource || '-'}
                       </p>
                     </div>
                     {(() => {

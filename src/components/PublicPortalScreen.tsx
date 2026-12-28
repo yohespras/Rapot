@@ -45,7 +45,11 @@ import {
   TrainingGalleryCategory,
   TrainingGalleryItem,
 } from '../types';
-import { resolveSiteImageUrl } from '../data/siteDefaults';
+import {
+  REFERRAL_SOURCE_MAX_LENGTH,
+  REFERRAL_SOURCE_OPTIONS,
+  resolveSiteImageUrl,
+} from '../data/siteDefaults';
 import {
   checkRedBackgroundPhoto,
   compressImageFile,
@@ -145,6 +149,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [redCheck, setRedCheck] = useState<RedBackgroundCheckResult | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [referralSource, setReferralSource] = useState('');
+  const [referralOther, setReferralOther] = useState('');
   const [customValues, setCustomValues] = useState<Record<string, string>>({});
 
   const [submitting, setSubmitting] = useState(false);
@@ -352,6 +358,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
     setAchievements(['', '', '']);
     setPhotoDataUrl('');
     setRedCheck(null);
+    setReferralSource('');
+    setReferralOther('');
     setCustomValues({});
     setFormErrors([]);
     setSubmittedRecord(null);
@@ -413,6 +421,14 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
       errors.push('Pas Photo 4x6 Background Merah wajib diunggah.');
     }
 
+    const cleanReferralChoice = referralSource.trim();
+    const cleanReferralOther = referralOther.trim();
+    if (!cleanReferralChoice) {
+      errors.push(`${getFieldLabel('referralSource', 'Tahu Bimbel Ini dari Mana?')} wajib dipilih.`);
+    } else if (cleanReferralChoice === 'Lainnya' && !cleanReferralOther) {
+      errors.push('Sebutkan sumber informasi lainnya pada kolom "Tahu Bimbel Ini dari Mana?".');
+    }
+
     customFields.forEach((cf) => {
       const val = (customValues[cf.key] || '').trim();
       if (cf.required && !val) {
@@ -467,6 +483,13 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
       siblingNames: siblingNames.trim().slice(0, 400),
       schoolStatus: isFieldEnabled('schoolStatus') ? schoolStatus : '',
       schoolDetail: schoolDetail.trim().slice(0, 160),
+      referralSource: (
+        cleanReferralChoice === 'Lainnya'
+          ? `Lainnya: ${cleanReferralOther}`
+          : cleanReferralChoice
+      )
+        .trim()
+        .slice(0, REFERRAL_SOURCE_MAX_LENGTH),
       educationHistory: {
         sd: educationHistory.sd.trim().slice(0, 160),
         sdYear: educationHistory.sdYear.trim().slice(0, 20),
@@ -1479,6 +1502,14 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                       {submittedRecord.schoolDetail ? `(${submittedRecord.schoolDetail})` : ''}
                     </p>
                   </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Tahu Bimbel Ini dari Mana?
+                    </p>
+                    <p className="font-medium text-slate-800 dark:text-slate-200">
+                      {submittedRecord.referralSource || '-'}
+                    </p>
+                  </div>
                 </div>
 
                 {(() => {
@@ -1493,6 +1524,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                       `NID: ${submittedRecord.nid || '-'}`,
                       `Cabang: ${submittedRecord.branchName || 'Sekretariat Pusat'}`,
                       `Program: ${submittedRecord.program} (${submittedRecord.gender})`,
+                      `Sumber Info: ${submittedRecord.referralSource || '-'}`,
                       `No. WA Siswa: ${submittedRecord.phone || '-'}`,
                       `No. WA Orang Tua: ${submittedRecord.parentPhone || '-'}`,
                       'Mohon konfirmasi untuk penerbitan username dan password portal. Terima kasih.',
@@ -2197,6 +2229,73 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                 </div>
               )}
 
+              {/* Mandatory Referral Source Field ("Tahu bimbel ini dari mana?") */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                <div className="p-4 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/80 space-y-3">
+                  <div>
+                    <label
+                      htmlFor="referral-source-select"
+                      className="block text-xs font-semibold text-slate-800 dark:text-slate-100 mb-1.5"
+                    >
+                      {getFieldLabel('referralSource', 'Tahu Bimbel Ini dari Mana?')}{' '}
+                      <span className="text-rose-600 dark:text-rose-400 font-bold">*</span>
+                      <span className="ml-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        (Wajib Diisi)
+                      </span>
+                    </label>
+                    <select
+                      id="referral-source-select"
+                      required
+                      value={referralSource}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setReferralSource(nextVal);
+                        if (nextVal !== 'Lainnya') setReferralOther('');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                    >
+                      <option value="">-- Pilih sumber informasi --</option>
+                      {(() => {
+                        const configuredOptions = fieldMap.get('referralSource')?.options;
+                        const opts =
+                          configuredOptions && configuredOptions.length > 0
+                            ? configuredOptions.includes('Lainnya')
+                              ? configuredOptions
+                              : [...configuredOptions, 'Lainnya']
+                            : [...REFERRAL_SOURCE_OPTIONS];
+                        return opts.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ));
+                      })()}
+                    </select>
+                  </div>
+
+                  {referralSource === 'Lainnya' && (
+                    <div>
+                      <label
+                        htmlFor="referral-source-other"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        Sebutkan dari mana Anda mengetahui {profile.name}{' '}
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">*</span>
+                      </label>
+                      <input
+                        id="referral-source-other"
+                        type="text"
+                        required
+                        maxLength={REFERRAL_SOURCE_MAX_LENGTH - 10}
+                        value={referralOther}
+                        onChange={(e) => setReferralOther(e.target.value)}
+                        placeholder="Contoh: Rekomendasi Kakak / Event Tryout / Grup WhatsApp"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {/* Validation Errors */}
               {formErrors.length > 0 && (
                 <div className="p-4 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-200 space-y-1">
@@ -2236,18 +2335,11 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
 
       {/* Footer */}
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-8">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-center text-center gap-4 text-xs text-slate-500 dark:text-slate-400">
           <p>
             © {new Date().getFullYear()} {profile.name} · Izin {profile.nomorIzin} · SK{' '}
             {profile.skKemenkumham}
           </p>
-          <button
-            type="button"
-            onClick={onGoToLogin}
-            className="font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
-          >
-            Masuk Portal Admin / Pembina / Siswa
-          </button>
         </div>
       </footer>
 

@@ -1,5 +1,6 @@
 import React, { useSyncExternalStore } from 'react';
 import {
+  DEFAULT_LOGO_DATA_URI,
   getActiveBrandLogoUrl,
   sanitizeLogoUrl,
   subscribeBrandLogo,
@@ -21,7 +22,8 @@ export const BintangCendekiaLogo: React.FC<LogoProps> = ({
     getActiveBrandLogoUrl,
     getActiveBrandLogoUrl
   );
-  const resolvedLogoUrl = sanitizeLogoUrl(logoUrl) || globalLogoUrl;
+  const resolvedLogoUrl =
+    sanitizeLogoUrl(logoUrl) || globalLogoUrl || DEFAULT_LOGO_DATA_URI;
 
   const dimensions =
     size === 'sm' ? 'w-10 h-10' : size === 'lg' ? 'w-24 h-24' : 'w-14 h-14';

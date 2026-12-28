@@ -144,6 +144,9 @@ export async function renderLogoPng(
       img = await loadImageForCanvas(customLogo);
     }
     if (!img) {
+      img = await loadImageForCanvas('/brand-logo.png');
+    }
+    if (!img) {
       objectUrl = buildDefaultSvgUrl();
       img = await loadImageForCanvas(objectUrl);
     }
@@ -169,9 +172,7 @@ export async function renderLogoPng(
       if (!workCtx) return null;
       workCtx.clearRect(0, 0, sizePx, sizePx);
       workCtx.drawImage(img, offsetX, offsetY, drawW, drawH);
-      if (customLogo) {
-        stripOuterWhiteBackdrop(workCtx, sizePx, sizePx);
-      }
+      stripOuterWhiteBackdrop(workCtx, sizePx, sizePx);
 
       const outCanvas = document.createElement('canvas');
       outCanvas.width = sizePx;
@@ -1105,6 +1106,7 @@ async function appendStudentReportToDoc(
               'TKP',
               'Total SKD',
               'Kesehatan',
+              'Psikotes',
               'Kebugaran',
               'Wawancara',
               'Nilai Akhir',
@@ -1130,11 +1132,12 @@ async function appendStudentReportToDoc(
             return [
               row.periodLabel,
               `Cabang #${row.branchRanking ?? row.ranking}\nSemua #${row.ranking}`,
-              row.twk !== undefined ? String(row.twk) : '-',
-              row.tiu !== undefined ? String(row.tiu) : '-',
-              row.tkp !== undefined ? String(row.tkp) : '-',
+              row.twk !== undefined && row.twk > 0 ? String(row.twk) : '-',
+              row.tiu !== undefined && row.tiu > 0 ? String(row.tiu) : '-',
+              row.tkp !== undefined && row.tkp > 0 ? String(row.tkp) : '-',
               totalSkd !== undefined ? String(totalSkd) : '-',
               row.kesehatan || '-',
+              row.psikotes || '-',
               row.kebugaran !== undefined ? row.kebugaran.toFixed(2) : '-',
               row.wawancara !== undefined ? row.wawancara.toFixed(2) : '-',
               (row.finalScore ?? row.totalNilai).toFixed(3),
@@ -1143,8 +1146,8 @@ async function appendStudentReportToDoc(
           }),
       theme: 'grid',
       styles: {
-        fontSize: isLearnerSide ? 8.8 : 7.4,
-        cellPadding: isLearnerSide ? 2.4 : 1.9,
+        fontSize: isLearnerSide ? 8.8 : 7.8,
+        cellPadding: isLearnerSide ? 2.4 : 2.0,
         halign: 'center',
         valign: 'middle',
         lineColor: [226, 232, 240],
@@ -1164,7 +1167,7 @@ async function appendStudentReportToDoc(
         : {
             0: { halign: 'left', fontStyle: 'bold' },
             1: { fontSize: 6.8, fontStyle: 'bold', textColor: [15, 76, 129] },
-            9: { fontStyle: 'bold', textColor: [15, 76, 129] },
+            7: { fontStyle: 'bold', textColor: [15, 76, 129] },
           },
       headStyles: {
         fillColor: [13, 148, 136],
@@ -1889,6 +1892,7 @@ export async function generateRegistrationBiodataPdf(
         `${reg.motherName || '-'} (${reg.motherJob || '-'})`,
       ],
         ['Nama Saudara', reg.siblingNames || '-'],
+        ['Tahu Bimbel Dari', reg.referralSource || '-'],
       ];
     })(),
     didDrawPage: (data) => {

@@ -466,7 +466,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
         <div className="space-y-1.5">
-          {authMode === 'temp' && onOpenPinModal && (
+          {authMode === 'temp' && actualRole === 'team_it' && onOpenPinModal && (
             <button
               type="button"
               onClick={() => {

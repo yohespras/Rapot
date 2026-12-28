@@ -214,6 +214,7 @@
         "siblingNames": { "type": "string", "maxLength": 400 },
         "schoolStatus": { "type": "string", "enum": ["LULUS", "MASIH_SEKOLAH", ""] },
         "schoolDetail": { "type": "string", "maxLength": 160 },
+        "referralSource": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Sumber informasi pendaftar mengetahui bimbel (wajib diisi saat pendaftaran baru)." },
         "educationHistory": { "type": "object" },
         "courses": { "type": "array" },
         "achievements": { "type": "array" },

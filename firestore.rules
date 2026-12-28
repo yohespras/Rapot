@@ -353,7 +353,7 @@ service cloud.firestore {
           'program', 'gender', 'fullName',
           'birthPlace', 'birthDate', 'birthPlaceDate', 'ethnicity', 'religion', 'address', 'phone', 'parentPhone', 'email',
           'fatherName', 'fatherJob', 'motherName', 'motherJob', 'siblingNames', 'schoolStatus',
-          'schoolDetail', 'educationHistory', 'courses', 'achievements', 'photoDataUrl', 'customFields',
+          'schoolDetail', 'referralSource', 'educationHistory', 'courses', 'achievements', 'photoDataUrl', 'customFields',
           'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -381,6 +381,7 @@ service cloud.firestore {
         data.siblingNames is string && data.siblingNames.size() <= 400 &&
         data.schoolStatus in ['LULUS', 'MASIH_SEKOLAH', ''] &&
         data.schoolDetail is string && data.schoolDetail.size() <= 160 &&
+        (!('referralSource' in data) || (data.referralSource is string && data.referralSource.size() >= 1 && data.referralSource.size() <= 160)) &&
         isValidEducationHistory(data.educationHistory) &&
         isValidStringArray(data.courses, 10) &&
         isValidStringArray(data.achievements, 10) &&
@@ -808,6 +809,10 @@ service cloud.firestore {
         incoming().authorizedUids.size() == 0 &&
         !('adminNotes' in incoming()) &&
         !('linkedStudentId' in incoming()) &&
+        'referralSource' in incoming() &&
+        incoming().referralSource is string &&
+        incoming().referralSource.size() >= 1 &&
+        incoming().referralSource.size() <= 160 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(registrationId) &&
@@ -819,7 +824,7 @@ service cloud.firestore {
         (
           isTeamIt() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'nid', 'branchId', 'branchName', 'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'updatedAt'
+            'nid', 'branchId', 'branchName', 'referralSource', 'status', 'adminNotes', 'linkedStudentId', 'authorizedUids', 'updatedAt'
           ])
         );
       allow delete: if isValidId(registrationId) && (isTeamIt() || isCentralAdmin());

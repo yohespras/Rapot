@@ -60,6 +60,18 @@ export function suggestStudentPairUsernames(
   return { studentUsername, parentUsername };
 }
 
+export function generateEasyStudentPassword(
+  student: MinimalCredentialStudent | null | undefined,
+  role: 'murid' | 'orang_tua',
+  fallbackIndex = 0
+): string {
+  const seq = student
+    ? resolveSequenceCode(student, fallbackIndex)
+    : String(Math.max(1, fallbackIndex + 1)).padStart(3, '0');
+  const prefix = role === 'orang_tua' ? 'ortu' : 'siswa';
+  return `${prefix}${seq}`;
+}
+
 export function generateCryptoTempPassword(length = 8): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
   const safeLen = Math.max(6, Math.min(24, length));

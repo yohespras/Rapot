@@ -686,6 +686,7 @@ function buildParsedRow(
   const tkpParsed = parseNumericCell(rawValues.tkp);
   const skdParsed = parseNumericCell(rawValues.skdTotal);
   const kesehatan = normalizeCheckField(rawValues.kesehatan);
+  const psikotes = normalizeCheckField(rawValues.psikotes);
   const kebParsed = parseNumericCell(rawValues.kebugaran);
   const wawParsed = parseNumericCell(rawValues.wawancara);
   const totalParsed = parseNumericCell(rawValues.totalNilai);
@@ -696,6 +697,7 @@ function buildParsedRow(
     tkpParsed !== null ||
     skdParsed !== null ||
     kesehatan !== '' ||
+    psikotes !== '' ||
     kebParsed !== null ||
     wawParsed !== null ||
     totalParsed !== null;
@@ -760,7 +762,7 @@ function buildParsedRow(
     tkp,
     skdTotal,
     kesehatan,
-    psikotes: '',
+    psikotes,
     kebugaran,
     kebugaranFromKesamaptaan,
     wawancara,
@@ -1448,7 +1450,9 @@ export async function downloadImportTemplate(
         'TWK',
         'TIU',
         'TKP',
+        'Total SKD (TWK+TIU+TKP)',
         'Kesehatan',
+        'Psikotes',
         'Kebugaran',
         'Wawancara',
         'Status',
@@ -1798,6 +1802,8 @@ export async function downloadImportTemplate(
               s.program,
               branch.branchName,
               defaultPeriodLabel,
+              '',
+              '',
               '',
               '',
               '',

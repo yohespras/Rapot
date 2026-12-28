@@ -18,4 +18,5 @@ export const DIRTY_DOZEN_CASES = [
   { id: 13, name: 'Unauthenticated/non-staff read on /registrations/{id}', expected: 'PERMISSION_DENIED' },
   { id: 14, name: 'Public registration create with pre-approved status DITERIMA', expected: 'PERMISSION_DENIED' },
   { id: 15, name: 'Non-admin write attempt on /siteConfig/public', expected: 'PERMISSION_DENIED' },
+  { id: 16, name: 'Public registration create without mandatory referralSource', expected: 'PERMISSION_DENIED' },
 ] as const;

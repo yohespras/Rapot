@@ -20,9 +20,7 @@ export const DEFAULT_LOGO_SVG_SOURCE = `
 </svg>
 `.trim();
 
-export const DEFAULT_LOGO_DATA_URI = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
-  DEFAULT_LOGO_SVG_SOURCE
-)}`;
+export const DEFAULT_LOGO_DATA_URI = '/brand-logo.png';
 
 export function sanitizeLogoUrl(raw?: string | null): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;

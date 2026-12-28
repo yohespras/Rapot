@@ -256,7 +256,44 @@ export const DEFAULT_FORM_FIELDS: RegistrationFieldConfig[] = [
     isCustom: false,
     helperText: 'Wajib unggah pas photo resmi ukuran 4x6 dengan latar belakang merah.',
   },
+  {
+    key: 'referralSource',
+    label: 'Tahu Bimbel Ini dari Mana?',
+    type: 'select',
+    section: 'identitas',
+    enabled: true,
+    required: true,
+    isCustom: false,
+    placeholder: 'Pilih sumber informasi mengetahui Bintang Cendekia',
+    options: [
+      'Instagram',
+      'TikTok',
+      'Facebook',
+      'YouTube',
+      'Google / Website',
+      'Teman / Keluarga',
+      'Alumni Bintang Cendekia',
+      'Sekolah / Guru BK',
+      'Brosur / Spanduk / Event',
+      'Lainnya',
+    ],
+  },
 ];
+
+export const REFERRAL_SOURCE_MAX_LENGTH = 160;
+
+export const REFERRAL_SOURCE_OPTIONS = [
+  'Instagram',
+  'TikTok',
+  'Facebook',
+  'YouTube',
+  'Google / Website',
+  'Teman / Keluarga',
+  'Alumni Bintang Cendekia',
+  'Sekolah / Guru BK',
+  'Brosur / Spanduk / Event',
+  'Lainnya',
+] as const;
 
 export const DEFAULT_SITE_CONFIG: SiteConfigData = {
   id: 'public',
@@ -449,6 +486,15 @@ export function mergeSiteConfig(raw?: Partial<SiteConfigData> | null): SiteConfi
   const mergedBuiltins = DEFAULT_FORM_FIELDS.map((def) => {
     const override = savedMap.get(def.key);
     if (override) {
+      if (def.key === 'referralSource') {
+        return {
+          ...def,
+          ...override,
+          enabled: true,
+          required: true,
+          isCustom: false,
+        };
+      }
       return { ...def, ...override, isCustom: false };
     }
     if (
