@@ -241,6 +241,7 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
           siteConfig={siteConfig}
           lockedBranchId={lockedBranchId}
           lockAdminFields={authMode === 'firebase' && canLearnerSelfEdit && !canStaffEditProfile}
+          lockNidNis={canLearnerSelfEdit && !canStaffEditProfile}
           onClose={() => setEditingModalOpen(false)}
           onSave={onUpdateStudentBiodata}
         />

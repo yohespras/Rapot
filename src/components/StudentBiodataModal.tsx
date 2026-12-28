@@ -46,6 +46,7 @@ interface StudentBiodataModalProps {
   siteConfig?: SiteConfigData;
   lockedBranchId?: string;
   lockAdminFields?: boolean;
+  lockNidNis?: boolean;
   onClose: () => void;
   onSave: (studentId: string, payload: StudentBiodataUpdatePayload) => Promise<void>;
 }
@@ -89,9 +90,11 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
   siteConfig,
   lockedBranchId,
   lockAdminFields = false,
+  lockNidNis = false,
   onClose,
   onSave,
 }) => {
+  const nidNisLocked = lockNidNis || lockAdminFields;
   const showFullRegistration = registration !== undefined;
 
   const branchOptions = useMemo(() => {
@@ -239,7 +242,12 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
       setErrorMsg('Nama lengkap siswa wajib diisi.');
       return;
     }
-    if (!cleanNid) {
+    const lockedBaseNid = sanitizeNidInput(getStudentNid(student));
+    const effectiveNid = nidNisLocked ? lockedBaseNid : cleanNid;
+    const effectiveNis = nidNisLocked
+      ? (student.nis || lockedBaseNid).trim().slice(0, 40)
+      : cleanNis;
+    if (!effectiveNid) {
       setActiveTab('identitas');
       setErrorMsg('NID hanya boleh berisi huruf, angka, atau tanda hubung.');
       return;
@@ -305,8 +313,8 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
     try {
       await onSave(student.id, {
         name: cleanName,
-        nid: cleanNid,
-        nis: cleanNis,
+        nid: effectiveNid,
+        nis: effectiveNis,
         gender,
         program,
         batch: batch.trim().slice(0, 40) || 'Gelombang I 2026',
@@ -492,10 +500,10 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                       required
                       maxLength={40}
                       value={nid}
-                      disabled={lockAdminFields}
+                      disabled={nidNisLocked}
                       onChange={(e) => setNid(e.target.value)}
                       placeholder="001-11-2026"
-                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60"
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
 
@@ -507,11 +515,16 @@ export const StudentBiodataModal: React.FC<StudentBiodataModalProps> = ({
                       type="text"
                       maxLength={40}
                       value={nis}
-                      disabled={lockAdminFields}
+                      disabled={nidNisLocked}
                       onChange={(e) => setNis(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60"
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81] disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
+                  {nidNisLocked && (
+                    <p className="sm:col-span-2 text-[11px] text-amber-700 dark:text-amber-300 -mt-1.5">
+                      NID &amp; NIS hanya dapat diubah oleh Team IT atau Admin.
+                    </p>
+                  )}
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">

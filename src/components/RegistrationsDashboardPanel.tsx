@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
+import QRCode from 'qrcode';
 import {
   ResponsiveContainer,
   BarChart,
@@ -28,6 +29,9 @@ import {
   ArrowDown,
   BarChart2,
   Building2,
+  QrCode,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   EducationHistoryRecord,
@@ -165,6 +169,58 @@ export const RegistrationsDashboardPanel: React.FC<
       setBranchFilter('ALL');
     }
   }, [lockedBranchId]);
+
+  // Registration Barcode / QR modal states
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrBranchId, setQrBranchId] = useState<string>(lockedBranchId || 'ALL');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrGenerating, setQrGenerating] = useState(false);
+  const [qrCopied, setQrCopied] = useState(false);
+
+  const registrationQrUrl = useMemo(() => {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : '';
+    if (qrBranchId && qrBranchId !== 'ALL') {
+      return `${origin}/?view=register&branch=${encodeURIComponent(qrBranchId)}`;
+    }
+    return `${origin}/?view=register`;
+  }, [qrBranchId]);
+
+  useEffect(() => {
+    if (!qrModalOpen) return;
+    let active = true;
+    setQrGenerating(true);
+    QRCode.toDataURL(registrationQrUrl, {
+      width: 360,
+      margin: 2,
+      color: { dark: '#0F172A', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      })
+      .finally(() => {
+        if (active) setQrGenerating(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrModalOpen, registrationQrUrl]);
+
+  const handleCopyQrLink = async () => {
+    try {
+      await navigator.clipboard.writeText(registrationQrUrl);
+      setQrCopied(true);
+      onStatusToast('Link pendaftaran berhasil disalin.');
+      window.setTimeout(() => setQrCopied(false), 2000);
+    } catch {
+      onStatusToast('Gagal menyalin link pendaftaran.', 'error');
+    }
+  };
 
   // Detail & Biodata Edit modal states
   const [selectedReg, setSelectedReg] = useState<StudentRegistration | null>(null);
@@ -958,6 +1014,18 @@ export const RegistrationsDashboardPanel: React.FC<
           >
             <Users className="w-4 h-4" />
             <span>Daftar Pendaftar ({registrations.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setQrBranchId(lockedBranchId || 'ALL');
+              setQrModalOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+          >
+            <QrCode className="w-4 h-4 text-[#0F4C81] dark:text-sky-400" />
+            <span>Barcode Pendaftaran</span>
           </button>
 
           {canManageForm && (
@@ -2595,6 +2663,156 @@ export const RegistrationsDashboardPanel: React.FC<
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Barcode / QR Code Pendaftaran */}
+      {qrModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="qr-registration-modal-title"
+          onClick={() => setQrModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-[#0F4C81] dark:text-sky-300 shrink-0">
+                  <QrCode className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2
+                    id="qr-registration-modal-title"
+                    className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100"
+                  >
+                    Barcode / QR Code Pendaftaran
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Scan untuk langsung membuka formulir siswa baru
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="Tutup modal barcode pendaftaran"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {!lockedBranchId && branchOptions.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Target Cabang di Formulir
+                  </label>
+                  <select
+                    value={qrBranchId}
+                    onChange={(e) => setQrBranchId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
+                  >
+                    <option value="ALL">Semua Cabang (Pilih di Form)</option>
+                    {branchOptions.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-5">
+                {qrGenerating ? (
+                  <div className="w-56 h-56 flex items-center justify-center text-xs text-slate-500">
+                    Membuat barcode...
+                  </div>
+                ) : qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt="QR Code Pendaftaran Siswa Baru"
+                    className="w-56 h-56 object-contain"
+                  />
+                ) : (
+                  <div className="w-56 h-56 flex items-center justify-center text-xs text-rose-600 text-center">
+                    Gagal membuat barcode pendaftaran.
+                  </div>
+                )}
+                <p className="text-xs font-semibold text-slate-900 mt-2 text-center">
+                  {siteConfig.profile.name}
+                </p>
+                <p className="text-[11px] text-slate-500 text-center">
+                  {qrBranchId && qrBranchId !== 'ALL'
+                    ? branchOptions.find((b) => b.id === qrBranchId)?.name || qrBranchId
+                    : 'Formulir Pendaftaran Siswa Baru'}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Link Tujuan Barcode
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={registrationQrUrl}
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyQrLink}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                  >
+                    {qrCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                        <span>Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Salin</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/70 rounded-lg px-3 py-2">
+                Setelah pendaftar mengirim formulir dari barcode ini, halaman otomatis diarahkan ke <strong>Login Peserta</strong>.
+              </p>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {qrDataUrl && (
+                  <a
+                    href={qrDataUrl}
+                    download={
+                      qrBranchId && qrBranchId !== 'ALL'
+                        ? `barcode-pendaftaran-${qrBranchId}.png`
+                        : 'barcode-pendaftaran.png'
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Unduh PNG</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

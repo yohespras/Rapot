@@ -308,7 +308,7 @@ function MainApp() {
   const [pinModalNew, setPinModalNew] = useState('');
   const [pinModalConfirm, setPinModalConfirm] = useState('');
   const [pinModalSaving, setPinModalSaving] = useState(false);
-  const [isParticipantLink] = useState<boolean>(() => {
+  const [isParticipantLink, setIsParticipantLink] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const akses = (params.get('akses') || '').toLowerCase();
@@ -5131,6 +5131,18 @@ function MainApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleGoToParticipantLogin = () => {
+    setPendingPinChallenge(null);
+    setIsParticipantLink(true);
+    setPreAuthView('login');
+    try {
+      window.history.replaceState(null, '', '/?portal=peserta');
+    } catch {
+      // Ignore history API error
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   if (!firebaseUser && authMode !== 'temp') {
     if (preAuthView === 'login') {
       return (
@@ -5149,9 +5161,23 @@ function MainApp() {
           onLogout={handleLogout}
           onBackToPublic={() => {
             setPendingPinChallenge(null);
+            setIsParticipantLink(false);
+            try {
+              window.history.replaceState(null, '', '/');
+            } catch {
+              // Ignore history API error
+            }
             openPreAuthView('profile');
           }}
-          onGoToRegister={() => openPreAuthView('register')}
+          onGoToRegister={() => {
+            setIsParticipantLink(false);
+            try {
+              window.history.replaceState(null, '', '/?view=register');
+            } catch {
+              // Ignore history API error
+            }
+            openPreAuthView('register');
+          }}
           isDark={isDark}
           onToggleTheme={toggleTheme}
           logoUrl={siteConfig.profile.logoUrl}
@@ -5169,6 +5195,7 @@ function MainApp() {
           viewMode={preAuthView}
           onChangeViewMode={(mode) => openPreAuthView(mode)}
           onGoToLogin={() => openPreAuthView('login')}
+          onGoToParticipantLogin={handleGoToParticipantLogin}
           onSubmitRegistration={handleSubmitRegistration}
           isDark={isDark}
           onToggleTheme={toggleTheme}
