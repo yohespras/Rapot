@@ -324,7 +324,7 @@ function MainApp() {
       return false;
     }
   });
-  const [isTeamItLink] = useState<boolean>(() => {
+  const [isTeamItLink, setIsTeamItLink] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const akses = (params.get('akses') || '').toLowerCase();
@@ -341,7 +341,7 @@ function MainApp() {
       return false;
     }
   });
-  const [allowTeamItBootstrap] = useState<boolean>(() => {
+  const [allowTeamItBootstrap, setAllowTeamItBootstrap] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const akses = (params.get('akses') || '').toLowerCase();
@@ -1223,11 +1223,7 @@ function MainApp() {
     setLoginError(null);
     const activePortal =
       portal ??
-      (isTeamItLink && !isParticipantLink
-        ? 'teamit'
-        : isParticipantLink
-        ? 'peserta'
-        : undefined);
+      (isTeamItLink && !isParticipantLink ? 'teamit' : 'peserta');
     const res = await loginWithTempAccount(username, password, activePortal);
     if ('requiresPin' in res && res.requiresPin) {
       setPendingPinChallenge(res);
@@ -5131,18 +5127,6 @@ function MainApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleGoToParticipantLogin = () => {
-    setPendingPinChallenge(null);
-    setIsParticipantLink(true);
-    setPreAuthView('login');
-    try {
-      window.history.replaceState(null, '', '/?portal=peserta');
-    } catch {
-      // Ignore history API error
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   if (!firebaseUser && authMode !== 'temp') {
     if (preAuthView === 'login') {
       return (
@@ -5162,6 +5146,8 @@ function MainApp() {
           onBackToPublic={() => {
             setPendingPinChallenge(null);
             setIsParticipantLink(false);
+            setIsTeamItLink(false);
+            setAllowTeamItBootstrap(false);
             try {
               window.history.replaceState(null, '', '/');
             } catch {
@@ -5171,6 +5157,8 @@ function MainApp() {
           }}
           onGoToRegister={() => {
             setIsParticipantLink(false);
+            setIsTeamItLink(false);
+            setAllowTeamItBootstrap(false);
             try {
               window.history.replaceState(null, '', '/?view=register');
             } catch {
@@ -5183,7 +5171,7 @@ function MainApp() {
           logoUrl={siteConfig.profile.logoUrl}
           participantOnly={isParticipantLink}
           teamItOnly={isTeamItLink && !isParticipantLink}
-          allowTeamItBootstrap={!isParticipantLink}
+          allowTeamItBootstrap={allowTeamItBootstrap && isTeamItLink && !isParticipantLink}
         />
       );
     }
@@ -5194,8 +5182,11 @@ function MainApp() {
           siteConfig={siteConfig}
           viewMode={preAuthView}
           onChangeViewMode={(mode) => openPreAuthView(mode)}
-          onGoToLogin={() => openPreAuthView('login')}
-          onGoToParticipantLogin={handleGoToParticipantLogin}
+          onGoToLogin={() => {
+            setIsTeamItLink(false);
+            setAllowTeamItBootstrap(false);
+            openPreAuthView('login');
+          }}
           onSubmitRegistration={handleSubmitRegistration}
           isDark={isDark}
           onToggleTheme={toggleTheme}

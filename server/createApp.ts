@@ -1271,8 +1271,8 @@ export function createApiApp(): Express {
   // =========================================================================
   app.get('/api/temp-auth/status', (_req: Request, res: Response) => {
     const envConfigured = Boolean(getEnvTeamItCreds());
-    const bootstrapRequired = !envConfigured && !hasActiveTeamItAccount();
     const hasTeamItAccount = hasAnyTeamItAccount();
+    const bootstrapRequired = !envConfigured && !hasTeamItAccount;
     res.json({ bootstrapRequired, envConfigured, hasTeamItAccount });
   });
 
@@ -1390,6 +1390,13 @@ export function createApiApp(): Express {
       safeEqualStrings(username, envCreds.username) &&
       safeEqualStrings(password, envCreds.passcode)
     ) {
+      if (portal === 'peserta') {
+        res.status(403).json({
+          error:
+            'Akun Team IT tidak masuk melalui portal ini. Gunakan link khusus Team IT (/?akses=teamit).',
+        });
+        return;
+      }
       const limitStatus = checkPinRateLimit(`${getClientIp(req)}:${envCreds.username}`);
       if (!limitStatus.allowed) {
         res.status(429).json({
@@ -1428,10 +1435,10 @@ export function createApiApp(): Express {
       .get(username) as TempAccountRow | undefined;
 
     if (!row) {
-      if (!envCreds && !hasActiveTeamItAccount()) {
+      if (portal === 'teamit' && !envCreds && !hasAnyTeamItAccount()) {
         res.status(401).json({
           error:
-            'Belum ada akun Team IT aktif di server ini. Klik "Aktivasi akun pertama Team IT" untuk mengaktifkan akun.',
+            'Belum ada akun Team IT di server ini. Gunakan form aktivasi akun pertama Team IT (1x saja).',
         });
         return;
       }
@@ -1466,6 +1473,13 @@ export function createApiApp(): Express {
     if (portal === 'teamit' && row.role !== 'team_it') {
       res.status(403).json({
         error: 'Link ini khusus untuk akun Team IT.',
+      });
+      return;
+    }
+    if (portal === 'peserta' && row.role === 'team_it') {
+      res.status(403).json({
+        error:
+          'Akun Team IT tidak masuk melalui portal ini. Gunakan link khusus Team IT (/?akses=teamit).',
       });
       return;
     }

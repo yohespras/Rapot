@@ -129,18 +129,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       .then((status) => {
         if (!active || !status) return;
         setAuthStatus(status);
-        if (
+        const canBootstrapNow =
           teamItOnly &&
           allowTeamItBootstrap &&
           !participantOnly &&
-          status.bootstrapRequired
-        ) {
+          status.bootstrapRequired &&
+          !status.hasTeamItAccount &&
+          !status.envConfigured;
+        if (canBootstrapNow) {
           setShowBootstrapForm(true);
+        } else {
+          setShowBootstrapForm(false);
         }
       })
       .catch((err) => {
         if (!active) return;
-        setAuthStatus({ bootstrapRequired: false, envConfigured: false });
+        setAuthStatus({
+          bootstrapRequired: false,
+          envConfigured: false,
+          hasTeamItAccount: false,
+        });
         setShowBootstrapForm(false);
         setLocalError(
           err instanceof Error
@@ -153,6 +161,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     };
   }, [allowTeamItBootstrap, participantOnly, teamItOnly]);
 
+  const canShowTeamItBootstrap = Boolean(
+    teamItOnly &&
+      allowTeamItBootstrap &&
+      !participantOnly &&
+      authStatus?.bootstrapRequired &&
+      !authStatus?.hasTeamItAccount &&
+      !authStatus?.envConfigured
+  );
+
   const handleTempLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
@@ -164,7 +181,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return;
     }
 
-    if (authStatus?.bootstrapRequired && allowTeamItBootstrap && !participantOnly) {
+    if (canShowTeamItBootstrap) {
       setBootUsername(cleanUser);
       setBootPassword(cleanPass);
       setShowBootstrapForm(true);
@@ -172,7 +189,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         setLocalError('Password minimal 6 karakter untuk mengaktifkan akun pertama Team IT.');
       } else {
         setInfoNotice(
-          'Server baru belum memiliki akun Team IT. Periksa data di bawah lalu klik "Aktifkan & Masuk Team IT".'
+          'Belum ada akun Team IT di server ini. Periksa data di bawah lalu klik "Aktifkan & Masuk Team IT" (1x saja).'
         );
       }
       return;
@@ -180,11 +197,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     setSubmitting(true);
     try {
-      const portal = teamItOnly
-        ? 'teamit'
-        : participantOnly
-        ? 'peserta'
-        : undefined;
+      const portal: 'teamit' | 'peserta' =
+        teamItOnly && !participantOnly ? 'teamit' : 'peserta';
       await onTempLogin(cleanUser, cleanPass, portal);
     } catch (err) {
       setLocalError(
@@ -456,9 +470,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         ) : (
           <div className="space-y-4">
             {teamItOnly && !participantOnly && (
-              <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs font-semibold text-[#0F4C81] dark:text-sky-300">
-                <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                <span>Login Khusus Team IT</span>
+              <div className="rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 px-3 py-2 text-center space-y-0.5">
+                <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[#0F4C81] dark:text-sky-300">
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>Login Khusus Team IT</span>
+                </div>
+                {authStatus && (authStatus.hasTeamItAccount || authStatus.envConfigured) ? (
+                  <p className="text-[11px] text-teal-700 dark:text-teal-300">
+                    Akun Team IT sudah terdaftar (1x). Silakan masuk dengan username, password &amp; PIN 6 angka.
+                  </p>
+                ) : canShowTeamItBootstrap ? (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Belum ada akun Team IT di server ini. Aktifkan 1x saja di bawah ini.
+                  </p>
+                ) : null}
               </div>
             )}
 
@@ -589,10 +614,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   Kembali / Ganti Akun
                 </button>
               </form>
-            ) : allowTeamItBootstrap &&
-            !participantOnly &&
-            authStatus?.bootstrapRequired &&
-            showBootstrapForm ? (
+            ) : canShowTeamItBootstrap && showBootstrapForm ? (
               <form
                 onSubmit={handleBootstrapSubmit}
                 className="space-y-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3.5 sm:p-4"
@@ -878,9 +900,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
-                {allowTeamItBootstrap &&
-                  !participantOnly &&
-                  authStatus?.bootstrapRequired && (
+                {canShowTeamItBootstrap && (
                     <button
                       type="button"
                       onClick={() => {
@@ -890,7 +910,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       }}
                       className="w-full text-center text-xs font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline pt-1"
                     >
-                      Aktivasi akun pertama Team IT
+                      Aktivasi akun pertama Team IT (1x saja)
                     </button>
                   )}
               </form>
