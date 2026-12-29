@@ -77,6 +77,7 @@ interface SidebarProps {
   onSwitchRoleView?: (role: UserRole) => void;
   authMode?: 'google' | 'temp';
   onOpenPinModal?: () => void;
+  onOpenCredentialsModal?: () => void;
   displayName: string;
   email: string;
   onLogout: () => void;
@@ -118,6 +119,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSwitchRoleView,
   authMode = 'google',
   onOpenPinModal,
+  onOpenCredentialsModal,
   displayName,
   email,
   onLogout,
@@ -477,6 +479,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <KeyRound className="w-3.5 h-3.5" />
               <span>Ubah PIN 6 Angka</span>
+            </button>
+          )}
+          {authMode === 'temp' && actualRole !== 'team_it' && onOpenCredentialsModal && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenCredentialsModal();
+                onCloseMobile();
+              }}
+              className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-[#0F4C81] dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-100/80 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Atur Akun &amp; Password</span>
             </button>
           )}
           <button

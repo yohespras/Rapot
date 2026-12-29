@@ -219,7 +219,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const cleanPin = bootPin.replace(/\D/g, '').slice(0, 6);
     if (cleanUser.length < 3) {
       setLocalError(
-        'Username minimal 3 karakter (huruf kecil, angka, titik, -, _).'
+        'Username minimal 3 karakter (hanya huruf kecil dan angka, tanpa simbol).'
       );
       return;
     }

@@ -14,6 +14,7 @@ import {
   Users,
   Award,
   Calendar,
+  KeyRound,
 } from 'lucide-react';
 import {
   SiteConfigData,
@@ -45,6 +46,8 @@ interface StudentProfilePanelProps {
   isCentralAdmin?: boolean;
   canAdminEditBiodata?: boolean;
   initialStudentId?: string;
+  authUsername?: string;
+  onOpenCredentialsModal?: () => void;
   onUpdateStudentBiodata?: (
     studentId: string,
     payload: StudentBiodataUpdatePayload
@@ -79,6 +82,8 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
   isCentralAdmin = false,
   canAdminEditBiodata = false,
   initialStudentId,
+  authUsername,
+  onOpenCredentialsModal,
   onUpdateStudentBiodata,
   onNavigate,
 }) => {
@@ -274,6 +279,16 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
                 <span>Edit Profil &amp; Biodata</span>
               </button>
             )}
+            {isLearnerSide && authMode === 'temp' && onOpenCredentialsModal && (
+              <button
+                type="button"
+                onClick={onOpenCredentialsModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[#0F4C81] dark:text-sky-300 rounded-lg hover:bg-sky-100/80 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Atur Akun &amp; Password</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('rapot', selectedStudent.id, 'top')}
@@ -331,6 +346,24 @@ export const StudentProfilePanel: React.FC<StudentProfilePanelProps> = ({
       </div>
 
       {/* Active Self-Edit Permission Banner for Students/Parents */}
+      {isLearnerSide && authMode === 'temp' && onOpenCredentialsModal && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-slate-700 dark:text-slate-200">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <KeyRound className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <strong>Akun Login Aktif{authUsername ? ` (${authUsername})` : ''}:</strong> Anda dapat tetap menggunakan username &amp; password ini, atau menggantinya sendiri kapan saja (huruf &amp; angka tanpa simbol).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCredentialsModal}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] dark:text-sky-300 bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-700 rounded-lg hover:bg-sky-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <span>Ganti / Tetap Akun</span>
+          </button>
+        </div>
+      )}
+
       {canLearnerSelfEdit && (
         <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-200">
           <UserCog className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />

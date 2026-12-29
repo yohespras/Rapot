@@ -45,7 +45,7 @@ export function sanitizeUsernameInput(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '')
+    .replace(/[^a-z0-9]+/g, '')
     .slice(0, 40);
 }
 
@@ -55,8 +55,8 @@ export function suggestStudentPairUsernames(
 ): { studentUsername: string; parentUsername: string } {
   const slug = slugifyFirstWord(student.name);
   const seq = resolveSequenceCode(student, fallbackIndex);
-  const studentUsername = sanitizeUsernameInput(`${slug}.${seq}`) || `siswa.${seq}`;
-  const parentUsername = sanitizeUsernameInput(`ortu.${studentUsername}`);
+  const studentUsername = sanitizeUsernameInput(`${slug}${seq}`) || `siswa${seq}`;
+  const parentUsername = sanitizeUsernameInput(`ortu${studentUsername}`);
   return { studentUsername, parentUsername };
 }
 

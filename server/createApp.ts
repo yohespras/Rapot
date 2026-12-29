@@ -430,6 +430,25 @@ function ensureServerDatabaseReady(): void {
   initializeDatabaseSchema(db);
   SESSION_SECRET = resolveSessionSecret(db);
   ensureWorkspaceTablesInitialized();
+  try {
+    normalizeExistingAccountUsernamesWithoutSymbols();
+  } catch {
+    // Non-fatal normalization guard
+  }
+  const bulkFlag = db
+    .prepare(
+      "SELECT value_json FROM app_kv WHERE key = 'student_accounts_alphanumeric_v1'"
+    )
+    .get() as { value_json: string } | undefined;
+  if (!bulkFlag) {
+    setImmediate(() => {
+      try {
+        ensureAllRegisteredStudentAccounts('auto-migration');
+      } catch {
+        // Non-fatal auto-provisioning guard
+      }
+    });
+  }
   serverDbInitialized = true;
 }
 
@@ -454,8 +473,241 @@ function sanitizeUsername(raw: unknown): string {
   return raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '')
+    .replace(/[^a-z0-9]+/g, '')
     .slice(0, 40);
+}
+
+const STRICT_USERNAME_REGEX = /^[a-z0-9]{3,40}$/;
+
+function generateAlphanumericTempPassword(length = 8): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const safeLen = Math.max(6, Math.min(24, length));
+  const bytes = randomBytes(safeLen);
+  let out = '';
+  for (let i = 0; i < safeLen; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function resolveStudentSequenceForAccount(
+  student: Student,
+  fallbackIndex: number
+): string {
+  if (
+    typeof student.registrationOrder === 'number' &&
+    Number.isFinite(student.registrationOrder) &&
+    student.registrationOrder > 0
+  ) {
+    return String(Math.floor(student.registrationOrder)).padStart(3, '0');
+  }
+  const rawNid = String(student.nid || student.nis || '').trim();
+  const m = rawNid.match(/^(\d{1,4})/);
+  if (m) return m[1].padStart(3, '0');
+  return String(fallbackIndex + 1).padStart(3, '0');
+}
+
+function buildUniqueAlphanumericUsername(
+  base: string,
+  usedUsernames: Set<string>,
+  fallbackPrefix: string
+): string {
+  const cleanBase = sanitizeUsername(base) || fallbackPrefix;
+  const trimmedBase = cleanBase.length >= 3 ? cleanBase.slice(0, 36) : `${cleanBase}001`;
+  let candidate = trimmedBase;
+  let counter = 2;
+  while (usedUsernames.has(candidate)) {
+    const suffix = String(counter);
+    candidate = `${trimmedBase.slice(0, Math.max(3, 40 - suffix.length))}${suffix}`;
+    counter += 1;
+  }
+  usedUsernames.add(candidate);
+  return candidate;
+}
+
+function normalizeExistingAccountUsernamesWithoutSymbols(): number {
+  const rows = sqlite
+    .prepare('SELECT id, username, role FROM temp_accounts ORDER BY created_at ASC')
+    .all() as Array<{ id: string; username: string; role: UserRole }>;
+  const used = new Set<string>();
+  let normalizedCount = 0;
+
+  // Reserve already-clean usernames first so they never get renamed
+  for (const r of rows) {
+    if (STRICT_USERNAME_REGEX.test(r.username)) {
+      used.add(r.username);
+    }
+  }
+
+  for (const r of rows) {
+    if (STRICT_USERNAME_REGEX.test(r.username)) continue;
+    const fallback = r.role === 'orang_tua' ? 'ortu' : r.role === 'murid' ? 'siswa' : 'akun';
+    const nextUsername = buildUniqueAlphanumericUsername(
+      sanitizeUsername(r.username) || fallback,
+      used,
+      fallback
+    );
+    sqlite
+      .prepare('UPDATE temp_accounts SET username = ? WHERE id = ?')
+      .run(nextUsername, r.id);
+    normalizedCount += 1;
+  }
+  return normalizedCount;
+}
+
+function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
+  createdCount: number;
+  normalizedCount: number;
+  skippedCount: number;
+  totalStudents: number;
+} {
+  const normalizedCount = normalizeExistingAccountUsernamesWithoutSymbols();
+  const studentRows = sqlite
+    .prepare('SELECT id, data_json FROM students')
+    .all() as Array<{ id: string; data_json: string }>;
+
+  const students: Student[] = [];
+  for (const sr of studentRows) {
+    try {
+      const parsed = JSON.parse(sr.data_json) as Student;
+      if (parsed && parsed.id) {
+        students.push(parsed);
+      }
+    } catch {
+      // Ignore malformed student record
+    }
+  }
+
+  students.sort((a, b) => {
+    const ao = typeof a.registrationOrder === 'number' ? a.registrationOrder : 999999;
+    const bo = typeof b.registrationOrder === 'number' ? b.registrationOrder : 999999;
+    if (ao !== bo) return ao - bo;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+
+  const existingAccounts = sqlite
+    .prepare('SELECT id, username, role, linked_student_ids FROM temp_accounts')
+    .all() as Array<{
+    id: string;
+    username: string;
+    role: UserRole;
+    linked_student_ids: string;
+  }>;
+
+  const usedUsernames = new Set<string>();
+  const existingPairs = new Set<string>();
+  for (const acc of existingAccounts) {
+    usedUsernames.add(String(acc.username || '').toLowerCase());
+    if (acc.role === 'murid' || acc.role === 'orang_tua') {
+      try {
+        const linked = JSON.parse(acc.linked_student_ids || '[]') as string[];
+        if (Array.isArray(linked)) {
+          for (const sid of linked) {
+            existingPairs.add(`${acc.role}:${sid}`);
+          }
+        }
+      } catch {
+        // Ignore malformed linked_student_ids
+      }
+    }
+  }
+
+  const siteCfg = getSiteConfigFromDb();
+  const insertStmt = sqlite.prepare(
+    `INSERT INTO temp_accounts (
+      id, username, password_hash, encrypted_password, display_name, role, finance_access,
+      linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, 'active', NULL, ?, ?, NULL)`
+  );
+
+  let createdCount = 0;
+  let skippedCount = 0;
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < students.length; i += 1) {
+    const stu = students[i];
+    const firstWord =
+      String(stu.name || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)[0] || 'siswa';
+    const slug = firstWord.slice(0, 10);
+    const seq = resolveStudentSequenceForAccount(stu, i);
+    const branch = resolveBranchSelection(siteCfg, stu.branchId, stu.branchName);
+    const linkedJson = JSON.stringify([stu.id]);
+
+    const needMurid = !existingPairs.has(`murid:${stu.id}`);
+    const needOrtu = !existingPairs.has(`orang_tua:${stu.id}`);
+
+    if (!needMurid) skippedCount += 1;
+    if (!needOrtu) skippedCount += 1;
+
+    let studentBaseUsername = sanitizeUsername(`${slug}${seq}`) || `siswa${seq}`;
+    if (needMurid) {
+      const uname = buildUniqueAlphanumericUsername(
+        studentBaseUsername,
+        usedUsernames,
+        `siswa${seq}`
+      );
+      studentBaseUsername = uname;
+      const plainPass = generateAlphanumericTempPassword(8);
+      insertStmt.run(
+        `tmp-murid-${randomBytes(5).toString('hex')}`,
+        uname,
+        hashPassword(plainPass),
+        encryptTempPassword(plainPass),
+        String(stu.name || uname).slice(0, 120),
+        'murid',
+        linkedJson,
+        branch.branchId,
+        branch.branchName,
+        createdBy,
+        nowIso
+      );
+      existingPairs.add(`murid:${stu.id}`);
+      createdCount += 1;
+    }
+
+    if (needOrtu) {
+      const ortuBase = sanitizeUsername(`ortu${studentBaseUsername}`) || `ortusiswa${seq}`;
+      const uname = buildUniqueAlphanumericUsername(
+        ortuBase,
+        usedUsernames,
+        `ortusiswa${seq}`
+      );
+      const plainPass = generateAlphanumericTempPassword(8);
+      insertStmt.run(
+        `tmp-orang_tua-${randomBytes(5).toString('hex')}`,
+        uname,
+        hashPassword(plainPass),
+        encryptTempPassword(plainPass),
+        `Wali ${stu.name || uname}`.slice(0, 120),
+        'orang_tua',
+        linkedJson,
+        branch.branchId,
+        branch.branchName,
+        createdBy,
+        nowIso
+      );
+      existingPairs.add(`orang_tua:${stu.id}`);
+      createdCount += 1;
+    }
+  }
+
+  sqlite
+    .prepare(
+      "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('student_accounts_alphanumeric_v1', ?)"
+    )
+    .run(JSON.stringify({ ranAt: nowIso, createdCount, normalizedCount }));
+
+  return {
+    createdCount,
+    normalizedCount,
+    skippedCount,
+    totalStudents: students.length,
+  };
 }
 
 function hashPassword(password: string): string {
@@ -1301,7 +1553,7 @@ export function createApiApp(): Express {
     if (username.length < 3) {
       res.status(400).json({
         error:
-          'Username minimal 3 karakter (hanya huruf kecil, angka, titik, garis bawah, atau tanda hubung).',
+          'Username minimal 3 karakter (hanya huruf kecil dan angka, tanpa simbol).',
       });
       return;
     }
@@ -1706,6 +1958,130 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
+  app.post(
+    '/api/temp-auth/credentials',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.authType !== 'temp') {
+        res.status(400).json({
+          error:
+            'Perubahan username & password mandiri hanya tersedia untuk akun peserta dan staf lokal.',
+        });
+        return;
+      }
+
+      const row = sqlite
+        .prepare('SELECT * FROM temp_accounts WHERE id = ?')
+        .get(actor.uid) as TempAccountRow | undefined;
+      if (!row || row.status !== 'active') {
+        res.status(404).json({ error: 'Akun tidak ditemukan atau tidak aktif.' });
+        return;
+      }
+
+      const body = req.body as Record<string, unknown>;
+      if (body.keepCurrent === true) {
+        const session = issueTempAccountSession(row);
+        res.json({ ok: true, unchanged: true, ...session });
+        return;
+      }
+
+      const rawNewUsername =
+        typeof body.newUsername === 'string'
+          ? body.newUsername.trim().toLowerCase()
+          : '';
+      const rawNewPassword =
+        typeof body.newPassword === 'string' ? body.newPassword.trim() : '';
+      const currentPassword =
+        typeof body.currentPassword === 'string' ? body.currentPassword.trim() : '';
+
+      const wantsUsernameChange =
+        Boolean(rawNewUsername) && rawNewUsername !== row.username;
+      const wantsPasswordChange = Boolean(rawNewPassword);
+
+      if (!wantsUsernameChange && !wantsPasswordChange) {
+        const session = issueTempAccountSession(row);
+        res.json({ ok: true, unchanged: true, ...session });
+        return;
+      }
+
+      const rateKey = `cred:${getClientIp(req)}:${row.id}`;
+      const limitStatus = checkPinRateLimit(rateKey);
+      if (!limitStatus.allowed) {
+        res.status(429).json({
+          error: `Terlalu banyak percobaan salah. Silakan coba lagi dalam ${Math.ceil(
+            limitStatus.retryAfterSec / 60
+          )} menit.`,
+        });
+        return;
+      }
+
+      if (!currentPassword || !verifyPasswordHash(currentPassword, row.password_hash)) {
+        recordPinFailure(rateKey);
+        res.status(401).json({
+          error: 'Password saat ini tidak sesuai.',
+        });
+        return;
+      }
+      clearPinFailures(rateKey);
+
+      let nextUsername = row.username;
+      if (wantsUsernameChange) {
+        if (!STRICT_USERNAME_REGEX.test(rawNewUsername)) {
+          res.status(400).json({
+            error:
+              'Username baru minimal 3 karakter dan hanya boleh huruf kecil serta angka tanpa simbol atau spasi.',
+          });
+          return;
+        }
+        const dup = sqlite
+          .prepare('SELECT id FROM temp_accounts WHERE username = ? AND id != ?')
+          .get(rawNewUsername, row.id) as { id: string } | undefined;
+        if (dup) {
+          res.status(409).json({
+            error: `Username "${rawNewUsername}" sudah dipakai akun lain.`,
+          });
+          return;
+        }
+        nextUsername = rawNewUsername;
+      }
+
+      let nextPasswordHash = row.password_hash;
+      let nextEncryptedPassword = row.encrypted_password;
+      if (wantsPasswordChange) {
+        if (rawNewPassword.length < 6 || rawNewPassword.length > 128) {
+          res.status(400).json({
+            error: 'Password baru minimal 6 karakter.',
+          });
+          return;
+        }
+        if (/[^a-zA-Z0-9]/.test(rawNewPassword)) {
+          res.status(400).json({
+            error:
+              'Password baru hanya boleh berisi huruf dan angka tanpa simbol atau spasi.',
+          });
+          return;
+        }
+        nextPasswordHash = hashPassword(rawNewPassword);
+        nextEncryptedPassword = encryptTempPassword(rawNewPassword);
+      }
+
+      sqlite
+        .prepare(
+          `UPDATE temp_accounts
+           SET username = ?, password_hash = ?, encrypted_password = ?
+           WHERE id = ?`
+        )
+        .run(nextUsername, nextPasswordHash, nextEncryptedPassword, row.id);
+
+      const updatedRow = sqlite
+        .prepare('SELECT * FROM temp_accounts WHERE id = ?')
+        .get(row.id) as unknown as TempAccountRow;
+      const session = issueTempAccountSession(updatedRow);
+      res.json({ ok: true, unchanged: false, ...session });
+    }
+  );
+
   app.get('/api/temp-auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
     res.json({ user: req.actor });
   });
@@ -1762,7 +2138,7 @@ export function createApiApp(): Express {
 
       if (username.length < 3) {
         res.status(400).json({
-          error: 'Username minimal 3 karakter (huruf, angka, titik, -, _).',
+          error: 'Username minimal 3 karakter (hanya huruf kecil dan angka, tanpa simbol).',
         });
         return;
       }
@@ -2182,6 +2558,23 @@ export function createApiApp(): Express {
       );
 
       res.status(201).json({ studentAccount: studentAcc, parentAccount: parentAcc });
+    }
+  );
+
+  app.post(
+    '/api/temp-accounts/generate-all-students',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.actor!;
+      if (actor.role !== 'team_it') {
+        res.status(403).json({
+          error:
+            'Hanya Team IT yang dapat membuat akun massal untuk seluruh peserta.',
+        });
+        return;
+      }
+      const result = ensureAllRegisteredStudentAccounts(actor.uid);
+      res.json({ ok: true, ...result });
     }
   );
 

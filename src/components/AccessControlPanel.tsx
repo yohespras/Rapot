@@ -107,6 +107,12 @@ interface AccessControlPanelProps {
     studentAccount: TemporaryAccount;
     parentAccount: TemporaryAccount;
   }>;
+  onGenerateAllStudentAccounts?: () => Promise<{
+    createdCount: number;
+    normalizedCount: number;
+    skippedCount: number;
+    totalStudents: number;
+  }>;
   onUpdateTempAccount: (
     id: string,
     patch: {
@@ -213,6 +219,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   onFetchTempAccountCredentials,
   onCreateTempAccount,
   onCreateTempStudentPair,
+  onGenerateAllStudentAccounts,
   onUpdateTempAccount,
   onDeleteTempAccount,
   onCreateInvite,
@@ -227,7 +234,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const firstStudent = students[0] || null;
   const initialPair = firstStudent
     ? suggestStudentPairUsernames(firstStudent, 0)
-    : { studentUsername: 'siswa.001', parentUsername: 'ortu.siswa.001' };
+    : { studentUsername: 'siswa001', parentUsername: 'ortusiswa001' };
 
   const [tempRole, setTempRole] = useState<TempTargetRole>('murid_ortu');
   const [tempStudentId, setTempStudentId] = useState(firstStudent?.id || '');
@@ -270,6 +277,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     TemporaryAccountCredentialExport[]
   >([]);
   const [loadingCredTable, setLoadingCredTable] = useState(false);
+  const [bulkGenerating, setBulkGenerating] = useState(false);
   const [showCredPasswords, setShowCredPasswords] = useState(true);
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null);
   const [exportingCreds, setExportingCreds] = useState<string | null>(null);
@@ -2444,7 +2452,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               <span>Tabel Salin Username &amp; Password</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Salin langsung username, password, atau paket lengkap per peserta dan staf. Seluruh akun berlaku tanpa batas waktu.
+              Salin langsung username, password, atau paket lengkap per peserta dan staf. Seluruh akun otomatis dibuat tanpa simbol (huruf &amp; angka) dan berlaku tanpa batas waktu.
             </p>
           </div>
 
@@ -2475,6 +2483,41 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
 
             {!readOnly && (
               <>
+                {onGenerateAllStudentAccounts && (
+                  <button
+                    type="button"
+                    disabled={bulkGenerating}
+                    onClick={() => {
+                      setBulkGenerating(true);
+                      void onGenerateAllStudentAccounts()
+                        .then(async (res) => {
+                          onStatusToast(
+                            `Selesai: ${res.createdCount} akun baru dibuat, ${res.normalizedCount} akun dirapikan tanpa simbol (${res.totalStudents} peserta terdaftar).`,
+                            'success'
+                          );
+                          await loadCredentialTable();
+                        })
+                        .catch((err) => {
+                          onStatusToast(
+                            err instanceof Error
+                              ? err.message
+                              : 'Gagal membuat akun massal peserta.',
+                            'error'
+                          );
+                        })
+                        .finally(() => setBulkGenerating(false));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>
+                      {bulkGenerating
+                        ? 'Membuat Akun...'
+                        : 'Buat Akun Semua Peserta'}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setShowCredPasswords((prev) => !prev)}

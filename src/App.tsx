@@ -138,6 +138,8 @@ import {
   TempPinChallengeResponse,
   TempSessionUser,
   toggleWorkspaceStudentSelfEdit,
+  generateAllStudentAccounts,
+  updateOwnTempCredentials,
   updateOwnTempPin,
   updateTempAccount,
   updateWorkspaceRegistration,
@@ -189,6 +191,7 @@ import { PaymentsPanel } from './components/PaymentsPanel';
 import { AttendancePanel } from './components/AttendancePanel';
 import { StudentProfilePanel } from './components/StudentProfilePanel';
 import { TeamItGuidePanel } from './components/TeamItGuidePanel';
+import { AccountCredentialsModal } from './components/AccountCredentialsModal';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const INSTITUTION_CRYPTO_SEED = 'BINTANG-CENDEKIA-2026-SECURE-KEY';
@@ -308,6 +311,8 @@ function MainApp() {
   const [pinModalNew, setPinModalNew] = useState('');
   const [pinModalConfirm, setPinModalConfirm] = useState('');
   const [pinModalSaving, setPinModalSaving] = useState(false);
+  const [credentialsModalOpen, setCredentialsModalOpen] = useState(false);
+  const [accountNoticeDismissed, setAccountNoticeDismissed] = useState(false);
   const [isParticipantLink, setIsParticipantLink] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -1136,7 +1141,8 @@ function MainApp() {
     setFirebaseUser(null);
     setWorkspaceConnected(false);
     setPendingPinChallenge(null);
-    setTempUsername(`@${user.username}`);
+    setTempUsername(user.username);
+    setAccountNoticeDismissed(false);
     setPreAuthView('profile');
     setUserAccount({
       uid: user.uid,
@@ -2336,6 +2342,14 @@ function MainApp() {
       `Paket akun ${payload.studentName} berhasil dibuat.`,
       'success'
     );
+    return res;
+  };
+
+  const handleGenerateAllStudentAccounts = async () => {
+    const token = await getActiveBearerToken();
+    const res = await generateAllStudentAccounts(token);
+    const refreshed = await fetchTempAccounts(token);
+    setTempAccounts(refreshed);
     return res;
   };
 
@@ -5350,6 +5364,47 @@ function MainApp() {
     }
   };
 
+  const handleSaveOwnCredentials = async (payload: {
+    currentPassword: string;
+    newUsername: string;
+    newPassword: string;
+  }) => {
+    if (!tempToken) {
+      throw new Error('Sesi login tidak aktif. Silakan masuk ulang.');
+    }
+    const res = await updateOwnTempCredentials(tempToken, payload);
+    setTempToken(res.token);
+    try {
+      sessionStorage.setItem('bc_temp_session_token_v1', res.token);
+    } catch {
+      // Ignore storage error
+    }
+    setTempUsername(res.user.username);
+    setUserAccount((prev) =>
+      prev
+        ? {
+            ...prev,
+            displayName: res.user.displayName,
+            role: res.user.role,
+          }
+        : prev
+    );
+    setCredentialsModalOpen(false);
+    setAccountNoticeDismissed(true);
+    showToast(
+      res.unchanged
+        ? 'Username dan password saat ini tetap digunakan.'
+        : `Akun berhasil diperbarui. Username aktif: ${res.user.username}`,
+      'success'
+    );
+  };
+
+  const handleKeepOwnCredentials = () => {
+    setCredentialsModalOpen(false);
+    setAccountNoticeDismissed(true);
+    showToast('Username dan password saat ini tetap digunakan.', 'success');
+  };
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex transition-colors">
       <Sidebar
@@ -5372,6 +5427,11 @@ function MainApp() {
         onOpenPinModal={
           authMode === 'temp' && userAccount.role === 'team_it'
             ? handleOpenPinModal
+            : undefined
+        }
+        onOpenCredentialsModal={
+          authMode === 'temp' && userAccount.role !== 'team_it'
+            ? () => setCredentialsModalOpen(true)
             : undefined
         }
         displayName={userAccount.displayName}
@@ -5468,6 +5528,41 @@ function MainApp() {
         {/* Scrollable Workspace Content */}
         <main className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 xl:p-8">
           <div className="max-w-7xl mx-auto">
+            {activeTab === 'overview' &&
+              authMode === 'temp' &&
+              (effectiveRoleView === 'murid' ||
+                effectiveRoleView === 'orang_tua') &&
+              !accountNoticeDismissed && (
+                <div className="mb-4 sm:mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <KeyRound className="w-4 h-4 text-[#0F4C81] dark:text-sky-400 shrink-0 mt-0.5" />
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                      Akun login Anda aktif (
+                      <strong className="font-mono text-[#0F4C81] dark:text-sky-300">
+                        {tempUsername.replace(/^@/, '')}
+                      </strong>
+                      ). Anda dapat tetap menggunakan akun ini atau mengganti username &amp; password sendiri.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setCredentialsModalOpen(true)}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F4C81] rounded-lg hover:bg-[#0c3d68] whitespace-nowrap"
+                    >
+                      Ganti Akun
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleKeepOwnCredentials}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap"
+                    >
+                      Tetap Pakai
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {activeTab === 'overview' && (
               <OverviewDashboard
                 roleView={effectiveRoleView}
@@ -5552,6 +5647,12 @@ function MainApp() {
                   isCentralAdmin={isCentralAdmin}
                   canAdminEditBiodata={canAdminEditBiodata}
                   initialStudentId={rapotFocusStudentId}
+                  authUsername={tempUsername.replace(/^@/, '')}
+                  onOpenCredentialsModal={
+                    authMode === 'temp' && userAccount.role !== 'team_it'
+                      ? () => setCredentialsModalOpen(true)
+                      : undefined
+                  }
                   onUpdateStudentBiodata={handleUpdateStudentBiodata}
                   onNavigate={handleNavigate}
                 />
@@ -5723,6 +5824,7 @@ function MainApp() {
                 readOnly={false}
                 onCreateTempAccount={handleCreateTempAccount}
                 onCreateTempStudentPair={handleCreateTempStudentPair}
+                onGenerateAllStudentAccounts={handleGenerateAllStudentAccounts}
                 onUpdateTempAccount={handleUpdateTempAccount}
                 onDeleteTempAccount={handleDeleteTempAccount}
                 onFetchTempAccountCredentials={async (branchId?: string) => {
@@ -5943,6 +6045,24 @@ function MainApp() {
             </div>
           </form>
         </div>
+      )}
+
+      {authMode === 'temp' && userAccount.role !== 'team_it' && (
+        <AccountCredentialsModal
+          open={credentialsModalOpen}
+          currentUsername={tempUsername.replace(/^@/, '')}
+          displayName={userAccount.displayName}
+          roleLabel={
+            userAccount.role === 'murid'
+              ? 'Peserta Didik'
+              : userAccount.role === 'orang_tua'
+              ? 'Orang Tua / Wali'
+              : undefined
+          }
+          onClose={() => setCredentialsModalOpen(false)}
+          onKeepCurrent={handleKeepOwnCredentials}
+          onSave={handleSaveOwnCredentials}
+        />
       )}
 
       {/* Non-intrusive Toast Notification */}

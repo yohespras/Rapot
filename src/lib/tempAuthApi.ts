@@ -154,6 +154,35 @@ export async function updateOwnTempPin(
   );
 }
 
+export async function updateOwnTempCredentials(
+  bearerToken: string,
+  payload: {
+    currentPassword?: string;
+    newUsername?: string;
+    newPassword?: string;
+    keepCurrent?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  unchanged: boolean;
+  token: string;
+  user: TempSessionUser;
+}> {
+  return apiJson<{
+    ok: boolean;
+    unchanged: boolean;
+    token: string;
+    user: TempSessionUser;
+  }>(
+    '/api/temp-auth/credentials',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    bearerToken
+  );
+}
+
 export async function fetchTempSessionMe(
   bearerToken: string
 ): Promise<{ user: TempSessionUser }> {
@@ -245,6 +274,30 @@ export async function createTempStudentPair(
     {
       method: 'POST',
       body: JSON.stringify(payload),
+    },
+    bearerToken
+  );
+}
+
+export async function generateAllStudentAccounts(
+  bearerToken: string
+): Promise<{
+  ok: boolean;
+  createdCount: number;
+  normalizedCount: number;
+  skippedCount: number;
+  totalStudents: number;
+}> {
+  return apiJson<{
+    ok: boolean;
+    createdCount: number;
+    normalizedCount: number;
+    skippedCount: number;
+    totalStudents: number;
+  }>(
+    '/api/temp-accounts/generate-all-students',
+    {
+      method: 'POST',
     },
     bearerToken
   );
