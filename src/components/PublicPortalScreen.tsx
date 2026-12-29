@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LogIn,
   Sun,
@@ -29,6 +29,7 @@ import {
   CalendarClock,
   Building2,
   MessageCircle,
+  Pause,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap, LatLngPoint } from './BimbelLocationMap';
@@ -73,6 +74,7 @@ interface PublicPortalScreenProps {
   onChangeViewMode: (mode: 'profile' | 'register') => void;
   onGoToLogin: () => void;
   onGoToTeamItLogin?: () => void;
+  onGoToParticipantLogin?: () => void;
   onSubmitRegistration: (
     payload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'>
   ) => Promise<StudentRegistration>;
@@ -105,6 +107,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   onChangeViewMode,
   onGoToLogin,
   onGoToTeamItLogin,
+  onGoToParticipantLogin,
   onSubmitRegistration,
   isDark,
   onToggleTheme,
@@ -158,6 +161,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [submittedRecord, setSubmittedRecord] = useState<StudentRegistration | null>(null);
+  const [redirectSeconds, setRedirectSeconds] = useState(5);
+  const [redirectPaused, setRedirectPaused] = useState(false);
 
   // GPS, Multi-Branch & Visitor Location State
   const [visitorCoords, setVisitorCoords] = useState<LatLngPoint | null>(null);
@@ -215,6 +220,40 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
     () => getBranchOptions(siteConfig),
     [siteConfig]
   );
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qBranch = (params.get('branch') || '').trim();
+      if (qBranch && branchOptions.some((b) => b.id === qBranch)) {
+        setSelectedBranchId(qBranch);
+        setSelectedLocationId(qBranch);
+      }
+    } catch {
+      // Ignore URL parse error
+    }
+  }, [branchOptions]);
+
+  const navigateToParticipantLogin = () => {
+    if (onGoToParticipantLogin) {
+      onGoToParticipantLogin();
+    } else {
+      onGoToLogin();
+    }
+  };
+
+  useEffect(() => {
+    if (!submittedRecord || redirectPaused) return;
+    if (redirectSeconds <= 0) {
+      navigateToParticipantLogin();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRedirectSeconds((prev) => prev - 1);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [submittedRecord, redirectPaused, redirectSeconds]);
 
   const selectedBranchOption = useMemo(
     () =>
@@ -365,6 +404,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
     setCustomValues({});
     setFormErrors([]);
     setSubmittedRecord(null);
+    setRedirectSeconds(5);
+    setRedirectPaused(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -512,6 +553,8 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
 
     try {
       const saved = await onSubmitRegistration(payload);
+      setRedirectSeconds(5);
+      setRedirectPaused(false);
       setSubmittedRecord(saved);
     } catch (err) {
       setFormErrors([
@@ -1383,15 +1426,18 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
               <div className="flex flex-wrap gap-2 print:hidden">
                 <button
                   type="button"
-                  onClick={() => onChangeViewMode('profile')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                  onClick={navigateToParticipantLogin}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Kembali ke Profil</span>
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Masuk Login Peserta</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    setRedirectPaused(true);
+                    window.print();
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -1399,10 +1445,48 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={resetRegistrationForm}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                  onClick={() => {
+                    setRedirectPaused(true);
+                    resetRegistrationForm();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
                 >
                   <span>Daftar Siswa Lain</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="print:hidden p-4 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-sky-950 dark:text-sky-100">
+                {redirectPaused ? (
+                  <span>
+                    Pengalihan otomatis dijeda. Anda dapat mencetak bukti atau lanjut ke <strong>Login Peserta</strong>.
+                  </span>
+                ) : (
+                  <span>
+                    Mengarahkan otomatis ke <strong>Login Peserta</strong> dalam{' '}
+                    <span className="font-mono font-bold tabular-nums">{redirectSeconds}</span> detik...
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2 shrink-0">
+                {!redirectPaused && (
+                  <button
+                    type="button"
+                    onClick={() => setRedirectPaused(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-800 border border-sky-200 dark:border-sky-700 text-sky-900 dark:text-sky-200 rounded-lg hover:bg-sky-100 dark:hover:bg-slate-700"
+                  >
+                    <Pause className="w-3.5 h-3.5" />
+                    <span>Tahan</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={navigateToParticipantLogin}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                >
+                  <span>Lanjut ke Login Peserta</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1554,6 +1638,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                           href={waConfirmUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={() => setRedirectPaused(true)}
                           className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />

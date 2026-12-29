@@ -55,6 +55,11 @@ import {
   resolveRegistrationBranch,
 } from '../lib/branches';
 import { formatBirthPlaceDate, splitBirthPlaceDate } from '../lib/birthInfo';
+import {
+  DEFAULT_LOGO_DATA_URI,
+  getActiveBrandLogoUrl,
+  sanitizeLogoUrl,
+} from '../lib/brandLogo';
 import { computeMissingKesamaptaan2026Plan } from '../data/kesamaptaan2026Dataset';
 import {
   REFERRAL_SOURCE_MAX_LENGTH,
@@ -174,6 +179,7 @@ export const RegistrationsDashboardPanel: React.FC<
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrBranchId, setQrBranchId] = useState<string>(lockedBranchId || 'ALL');
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrPosterUrl, setQrPosterUrl] = useState('');
   const [qrGenerating, setQrGenerating] = useState(false);
   const [qrCopied, setQrCopied] = useState(false);
 
@@ -187,29 +193,6 @@ export const RegistrationsDashboardPanel: React.FC<
     }
     return `${origin}/?view=register`;
   }, [qrBranchId]);
-
-  useEffect(() => {
-    if (!qrModalOpen) return;
-    let active = true;
-    setQrGenerating(true);
-    QRCode.toDataURL(registrationQrUrl, {
-      width: 360,
-      margin: 2,
-      color: { dark: '#0F172A', light: '#FFFFFF' },
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (active) setQrDataUrl('');
-      })
-      .finally(() => {
-        if (active) setQrGenerating(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [qrModalOpen, registrationQrUrl]);
 
   const handleCopyQrLink = async () => {
     try {
@@ -307,6 +290,203 @@ export const RegistrationsDashboardPanel: React.FC<
     () => buildBranchFilterOptions(siteConfig, registrations),
     [siteConfig, registrations]
   );
+
+  const qrBranchLabel = useMemo(() => {
+    if (qrBranchId && qrBranchId !== 'ALL') {
+      return (
+        branchOptions.find((b) => b.id === qrBranchId)?.name || qrBranchId
+      );
+    }
+    return 'Formulir Pendaftaran Siswa Baru';
+  }, [qrBranchId, branchOptions]);
+
+  useEffect(() => {
+    if (!qrModalOpen) return;
+    let active = true;
+    setQrGenerating(true);
+
+    const loadImage = (src: string): Promise<HTMLImageElement> =>
+      new Promise((resolve, reject) => {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Image load failed'));
+        image.src = src;
+      });
+
+    const drawRoundedRect = (
+      ctx: CanvasRenderingContext2D,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      r: number
+    ) => {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    };
+
+    const resolvedLogoSrc =
+      sanitizeLogoUrl(siteConfig.profile.logoUrl) ||
+      getActiveBrandLogoUrl() ||
+      DEFAULT_LOGO_DATA_URI;
+
+    QRCode.toDataURL(registrationQrUrl, {
+      width: 600,
+      margin: 2,
+      errorCorrectionLevel: 'H',
+      color: { dark: '#0F172A', light: '#FFFFFF' },
+    })
+      .then(async (rawQrUrl) => {
+        if (!active) return;
+
+        // Composite centered logo onto the QR code itself
+        let finalQrUrl = rawQrUrl;
+        const qrImg = await loadImage(rawQrUrl);
+        let logoImg: HTMLImageElement | null = null;
+        try {
+          logoImg = await loadImage(resolvedLogoSrc);
+        } catch {
+          if (resolvedLogoSrc !== DEFAULT_LOGO_DATA_URI) {
+            try {
+              logoImg = await loadImage(DEFAULT_LOGO_DATA_URI);
+            } catch {
+              logoImg = null;
+            }
+          }
+        }
+
+        const qrCanvas = document.createElement('canvas');
+        qrCanvas.width = 600;
+        qrCanvas.height = 600;
+        const qCtx = qrCanvas.getContext('2d');
+        if (qCtx) {
+          qCtx.fillStyle = '#FFFFFF';
+          qCtx.fillRect(0, 0, 600, 600);
+          qCtx.drawImage(qrImg, 0, 0, 600, 600);
+
+          if (logoImg) {
+            const badgeSize = 136; // ~22.6% of QR width (safe for errorCorrectionLevel H)
+            const badgeX = (600 - badgeSize) / 2;
+            const badgeY = (600 - badgeSize) / 2;
+
+            drawRoundedRect(qCtx, badgeX, badgeY, badgeSize, badgeSize, 22);
+            qCtx.fillStyle = '#FFFFFF';
+            qCtx.fill();
+            qCtx.lineWidth = 4;
+            qCtx.strokeStyle = '#E2E8F0';
+            qCtx.stroke();
+
+            const maxLogo = badgeSize - 20;
+            const natW = logoImg.naturalWidth || 1;
+            const natH = logoImg.naturalHeight || 1;
+            const scale = Math.min(maxLogo / natW, maxLogo / natH);
+            const drawW = natW * scale;
+            const drawH = natH * scale;
+            qCtx.drawImage(
+              logoImg,
+              (600 - drawW) / 2,
+              (600 - drawH) / 2,
+              drawW,
+              drawH
+            );
+          }
+
+          finalQrUrl = qrCanvas.toDataURL('image/png');
+        }
+
+        if (!active) return;
+        setQrDataUrl(finalQrUrl);
+
+        // Build printable branded poster PNG with the logo-centered QR
+        const posterCanvas = document.createElement('canvas');
+        posterCanvas.width = 760;
+        posterCanvas.height = 980;
+        const ctx = posterCanvas.getContext('2d');
+        if (!ctx) return;
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, posterCanvas.width, posterCanvas.height);
+
+        // Top brand banner
+        ctx.fillStyle = '#0F4C81';
+        ctx.fillRect(0, 0, posterCanvas.width, 175);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
+        ctx.fillText(siteConfig.profile.name.slice(0, 32), posterCanvas.width / 2, 78);
+
+        ctx.fillStyle = '#BAE6FD';
+        ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+        ctx.fillText('SCAN UNTUK PENDAFTARAN PESERTA', posterCanvas.width / 2, 126);
+
+        // QR border frame
+        drawRoundedRect(ctx, 110, 215, 540, 540, 20);
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.drawImage(qrCanvas, 120, 225, 520, 520);
+
+        // Branch / caption
+        ctx.fillStyle = '#0F172A';
+        ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+        ctx.fillText(qrBranchLabel.slice(0, 38), posterCanvas.width / 2, 815);
+
+        ctx.fillStyle = '#475569';
+        ctx.font = '20px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          'Arahkan kamera HP / Google Lens ke barcode di atas',
+          posterCanvas.width / 2,
+          858
+        );
+
+        ctx.fillStyle = '#0F4C81';
+        ctx.font = '16px monospace';
+        const shortUrl =
+          registrationQrUrl.length > 62
+            ? `${registrationQrUrl.slice(0, 59)}...`
+            : registrationQrUrl;
+        ctx.fillText(shortUrl, posterCanvas.width / 2, 910);
+
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '15px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          'Setelah mendaftar, peserta otomatis diarahkan ke halaman Login Peserta',
+          posterCanvas.width / 2,
+          946
+        );
+
+        setQrPosterUrl(posterCanvas.toDataURL('image/png'));
+      })
+      .catch(() => {
+        if (active) {
+          setQrDataUrl('');
+          setQrPosterUrl('');
+        }
+      })
+      .finally(() => {
+        if (active) setQrGenerating(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    qrModalOpen,
+    registrationQrUrl,
+    qrBranchLabel,
+    siteConfig.profile.name,
+    siteConfig.profile.logoUrl,
+  ]);
 
   const branchCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -2790,6 +2970,20 @@ export const RegistrationsDashboardPanel: React.FC<
               </p>
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {qrPosterUrl && (
+                  <a
+                    href={qrPosterUrl}
+                    download={
+                      qrBranchId && qrBranchId !== 'ALL'
+                        ? `poster-pendaftaran-${qrBranchId}.png`
+                        : 'poster-pendaftaran.png'
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Unduh Poster PNG</span>
+                  </a>
+                )}
                 {qrDataUrl && (
                   <a
                     href={qrDataUrl}
@@ -2798,10 +2992,10 @@ export const RegistrationsDashboardPanel: React.FC<
                         ? `barcode-pendaftaran-${qrBranchId}.png`
                         : 'barcode-pendaftaran.png'
                     }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68]"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Unduh PNG</span>
+                    <span>QR Polos</span>
                   </a>
                 )}
                 <button

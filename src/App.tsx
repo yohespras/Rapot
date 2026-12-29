@@ -5194,6 +5194,18 @@ function MainApp() {
             setAllowTeamItBootstrap(true);
             openPreAuthView('login');
           }}
+          onGoToParticipantLogin={() => {
+            setPendingPinChallenge(null);
+            setIsTeamItLink(false);
+            setAllowTeamItBootstrap(false);
+            setIsParticipantLink(true);
+            try {
+              window.history.replaceState(null, '', '/?akses=peserta');
+            } catch {
+              // Ignore history API error
+            }
+            openPreAuthView('login');
+          }}
           onSubmitRegistration={handleSubmitRegistration}
           isDark={isDark}
           onToggleTheme={toggleTheme}

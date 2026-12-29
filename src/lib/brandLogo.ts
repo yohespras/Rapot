@@ -78,7 +78,7 @@ export function applyWebsiteFavicon(logoUrl?: string): void {
 
   upsertLink('icon');
   upsertLink('shortcut icon');
-  if (safeUrl && !safeUrl.startsWith('data:image/svg+xml')) {
+  if (!href.startsWith('data:image/svg+xml')) {
     upsertLink('apple-touch-icon');
   }
 }

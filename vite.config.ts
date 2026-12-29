@@ -15,6 +15,7 @@ export default defineConfig(() => {
         includeAssets: [
           'brand-logo.png',
           'favicon.png',
+          'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -27,7 +28,7 @@ export default defineConfig(() => {
           description:
             'Portal Rapot Digital Bintang Cendekia untuk Admin, Pengajar, Murid, dan Orang Tua.',
           theme_color: '#0F4C81',
-          background_color: '#F8FAFC',
+          background_color: '#FFFFFF',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
