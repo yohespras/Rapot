@@ -1391,9 +1391,8 @@ export function createApiApp(): Express {
       safeEqualStrings(password, envCreds.passcode)
     ) {
       if (portal === 'peserta') {
-        res.status(403).json({
-          error:
-            'Akun Team IT tidak masuk melalui portal ini. Gunakan link khusus Team IT (/?akses=teamit).',
+        res.status(401).json({
+          error: 'Username atau password salah.',
         });
         return;
       }
@@ -1435,13 +1434,6 @@ export function createApiApp(): Express {
       .get(username) as TempAccountRow | undefined;
 
     if (!row) {
-      if (portal === 'teamit' && !envCreds && !hasAnyTeamItAccount()) {
-        res.status(401).json({
-          error:
-            'Belum ada akun Team IT di server ini. Gunakan form aktivasi akun pertama Team IT (1x saja).',
-        });
-        return;
-      }
       res.status(401).json({
         error: 'Username atau password salah.',
       });
@@ -1471,15 +1463,14 @@ export function createApiApp(): Express {
     }
 
     if (portal === 'teamit' && row.role !== 'team_it') {
-      res.status(403).json({
-        error: 'Link ini khusus untuk akun Team IT.',
+      res.status(401).json({
+        error: 'Username atau password salah.',
       });
       return;
     }
     if (portal === 'peserta' && row.role === 'team_it') {
-      res.status(403).json({
-        error:
-          'Akun Team IT tidak masuk melalui portal ini. Gunakan link khusus Team IT (/?akses=teamit).',
+      res.status(401).json({
+        error: 'Username atau password salah.',
       });
       return;
     }

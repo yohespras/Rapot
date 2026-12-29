@@ -72,6 +72,7 @@ interface PublicPortalScreenProps {
   viewMode: 'profile' | 'register';
   onChangeViewMode: (mode: 'profile' | 'register') => void;
   onGoToLogin: () => void;
+  onGoToTeamItLogin?: () => void;
   onSubmitRegistration: (
     payload: Omit<StudentRegistration, 'createdAt' | 'updatedAt'>
   ) => Promise<StudentRegistration>;
@@ -103,6 +104,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   viewMode,
   onChangeViewMode,
   onGoToLogin,
+  onGoToTeamItLogin,
   onSubmitRegistration,
   isDark,
   onToggleTheme,
@@ -2337,7 +2339,15 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-8">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-center text-center gap-4 text-xs text-slate-500 dark:text-slate-400">
           <p>
-            © {new Date().getFullYear()} {profile.name} · Izin {profile.nomorIzin} · SK{' '}
+            <button
+              type="button"
+              onClick={onGoToTeamItLogin}
+              tabIndex={-1}
+              className="inline p-1 -m-1 select-none cursor-default bg-transparent border-0 text-inherit leading-none align-baseline focus:outline-none"
+            >
+              ©
+            </button>{' '}
+            {new Date().getFullYear()} {profile.name} · Izin {profile.nomorIzin} · SK{' '}
             {profile.skKemenkumham}
           </p>
         </div>

@@ -5187,6 +5187,13 @@ function MainApp() {
             setAllowTeamItBootstrap(false);
             openPreAuthView('login');
           }}
+          onGoToTeamItLogin={() => {
+            setPendingPinChallenge(null);
+            setIsParticipantLink(false);
+            setIsTeamItLink(true);
+            setAllowTeamItBootstrap(true);
+            openPreAuthView('login');
+          }}
           onSubmitRegistration={handleSubmitRegistration}
           isDark={isDark}
           onToggleTheme={toggleTheme}
