@@ -184,10 +184,7 @@ export const RegistrationsDashboardPanel: React.FC<
   const [qrCopied, setQrCopied] = useState(false);
 
   const registrationQrUrl = useMemo(() => {
-    const origin =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : '';
+    const origin = 'https://rapot-ten.vercel.app';
     if (qrBranchId && qrBranchId !== 'ALL') {
       return `${origin}/?view=register&branch=${encodeURIComponent(qrBranchId)}`;
     }
