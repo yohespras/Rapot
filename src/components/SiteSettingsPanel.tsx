@@ -104,8 +104,8 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
   const [bPhone, setBPhone] = useState('');
   const [bWhatsapp, setBWhatsapp] = useState('');
   const [bHours, setBHours] = useState('Senin – Sabtu · 08.00 – 17.30 WIB');
-  const [bLat, setBLat] = useState<number>(siteConfig.profile.latitude ?? 0.507068);
-  const [bLng, setBLng] = useState<number>(siteConfig.profile.longitude ?? 101.447779);
+  const [bLat, setBLat] = useState<number>(siteConfig.profile.latitude ?? -7.67925);
+  const [bLng, setBLng] = useState<number>(siteConfig.profile.longitude ?? 111.9272);
 
   // Schedule item editor
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -331,8 +331,8 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
     setBPhone('');
     setBWhatsapp('');
     setBHours('Senin – Sabtu · 08.00 – 17.30 WIB');
-    setBLat(draft.profile.latitude ?? 0.507068);
-    setBLng(draft.profile.longitude ?? 101.447779);
+    setBLat(draft.profile.latitude ?? -7.67925);
+    setBLng(draft.profile.longitude ?? 111.9272);
   };
 
   const handleSaveBranchItem = (e: React.FormEvent) => {
@@ -345,8 +345,8 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
       id: editingBranchId || `cabang-${Date.now()}`,
       name: bName.trim().slice(0, 120),
       address: bAddress.trim().slice(0, 400),
-      latitude: Number.isFinite(bLat) ? Number(bLat.toFixed(6)) : 0.507068,
-      longitude: Number.isFinite(bLng) ? Number(bLng.toFixed(6)) : 101.447779,
+      latitude: Number.isFinite(bLat) ? Number(bLat.toFixed(6)) : -7.67925,
+      longitude: Number.isFinite(bLng) ? Number(bLng.toFixed(6)) : 111.9272,
       locationNotes: bNotes.trim().slice(0, 300),
       phone: bPhone.trim().slice(0, 40),
       whatsapp: bWhatsapp.trim().slice(0, 40),
@@ -692,7 +692,7 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
                     <input
                       type="number"
                       step="0.000001"
-                      value={draft.profile.latitude ?? 0.507068}
+                      value={draft.profile.latitude ?? -7.67925}
                       onChange={(e) => {
                         const val = parseFloat(e.target.value);
                         setDraft((prev) => ({
@@ -713,7 +713,7 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
                     <input
                       type="number"
                       step="0.000001"
-                      value={draft.profile.longitude ?? 101.447779}
+                      value={draft.profile.longitude ?? 111.9272}
                       onChange={(e) => {
                         const val = parseFloat(e.target.value);
                         setDraft((prev) => ({
@@ -740,14 +740,15 @@ export const SiteSettingsPanel: React.FC<SiteSettingsPanelProps> = ({
                       typeof draft.profile.latitude === 'number' &&
                       Number.isFinite(draft.profile.latitude)
                         ? draft.profile.latitude
-                        : 0.507068
+                        : -7.67925
                     }
                     longitude={
                       typeof draft.profile.longitude === 'number' &&
                       Number.isFinite(draft.profile.longitude)
                         ? draft.profile.longitude
-                        : 101.447779
+                        : 111.9272
                     }
+                    mapsUrl={draft.profile.mapsUrl}
                     editable
                     heightClass="h-[280px]"
                     onSelectLocation={({ lat, lng, formattedAddress }) => {

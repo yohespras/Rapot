@@ -4389,12 +4389,12 @@ export function createApiApp(): Express {
         typeof siteCfg?.profile?.latitude === 'number' &&
         Number.isFinite(siteCfg.profile.latitude)
           ? siteCfg.profile.latitude
-          : 0.507068;
+          : -7.67925;
       let targetLng =
         typeof siteCfg?.profile?.longitude === 'number' &&
         Number.isFinite(siteCfg.profile.longitude)
           ? siteCfg.profile.longitude
-          : 101.447779;
+          : 111.9272;
       let targetLabel = 'Sekretariat Pusat';
 
       if (

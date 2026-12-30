@@ -41,6 +41,7 @@ interface BimbelLocationMapProps {
   address: string;
   latitude: number;
   longitude: number;
+  mapsUrl?: string;
   locations?: MapBranchLocation[];
   activeLocationId?: string;
   onSelectMarker?: (id: string) => void;
@@ -242,10 +243,15 @@ const FallbackLocationCard: React.FC<{
   address: string;
   latitude: number;
   longitude: number;
+  mapsUrl?: string;
   heightClass: string;
   reason?: string;
-}> = ({ name, address, latitude, longitude, heightClass, reason }) => {
-  const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
+}> = ({ name, address, latitude, longitude, mapsUrl, heightClass, reason }) => {
+  const safeDirectUrl =
+    mapsUrl && /^https?:\/\//i.test(mapsUrl.trim()) ? mapsUrl.trim() : '';
+  const resolvedMapsUrl =
+    safeDirectUrl ||
+    `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
   return (
     <div
       className={`${heightClass} rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 p-6 flex flex-col items-center justify-center text-center gap-3`}
@@ -270,7 +276,7 @@ const FallbackLocationCard: React.FC<{
         )}
       </div>
       <a
-        href={mapsUrl}
+        href={resolvedMapsUrl}
         target="_blank"
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F4C81] text-white rounded-lg hover:bg-[#0c3d68] transition-colors"
@@ -543,6 +549,7 @@ export const BimbelLocationMap: React.FC<BimbelLocationMapProps> = (props) => {
         address={props.address}
         latitude={props.latitude}
         longitude={props.longitude}
+        mapsUrl={props.mapsUrl}
         heightClass={heightClass}
         reason="Kunci Google Maps API belum aktif di environment."
       />

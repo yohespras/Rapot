@@ -223,6 +223,7 @@ export interface BimbelProfileConfig {
   address: string;
   latitude?: number;
   longitude?: number;
+  mapsUrl?: string;
   locationNotes?: string;
   phone: string;
   whatsapp: string;

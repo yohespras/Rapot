@@ -174,11 +174,11 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   const campusLat =
     typeof profile.latitude === 'number' && Number.isFinite(profile.latitude)
       ? profile.latitude
-      : 0.507068;
+      : -7.67925;
   const campusLng =
     typeof profile.longitude === 'number' && Number.isFinite(profile.longitude)
       ? profile.longitude
-      : 101.447779;
+      : 111.9272;
 
   const allLocations = useMemo(() => {
     const primary = {
@@ -188,6 +188,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
       address: profile.address,
       latitude: campusLat,
       longitude: campusLng,
+      mapsUrl: profile.mapsUrl || 'https://maps.app.goo.gl/5vbP8k4FhDkeW5qf9',
       locationNotes: profile.locationNotes,
       phone: profile.phone,
       whatsapp: profile.whatsapp,
@@ -207,6 +208,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
         typeof b.longitude === 'number' && Number.isFinite(b.longitude)
           ? b.longitude
           : campusLng,
+      mapsUrl: '',
       locationNotes: b.locationNotes,
       phone: b.phone || profile.phone,
       whatsapp: b.whatsapp || profile.whatsapp,
@@ -1338,6 +1340,9 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                   href={
                     visitorCoords
                       ? `https://www.google.com/maps/dir/?api=1&origin=${visitorCoords.lat},${visitorCoords.lng}&destination=${activeLocation.latitude},${activeLocation.longitude}`
+                      : activeLocation.mapsUrl &&
+                        /^https?:\/\//i.test(activeLocation.mapsUrl)
+                      ? activeLocation.mapsUrl
                       : `https://www.google.com/maps/search/?api=1&query=${activeLocation.latitude},${activeLocation.longitude}`
                   }
                   target="_blank"
@@ -1361,6 +1366,7 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
                 address={activeLocation.address}
                 latitude={activeLocation.latitude}
                 longitude={activeLocation.longitude}
+                mapsUrl={activeLocation.mapsUrl}
                 locations={allLocations}
                 activeLocationId={activeLocation.id}
                 onSelectMarker={(id) => setSelectedLocationId(id)}

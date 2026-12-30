@@ -327,11 +327,13 @@ export const DEFAULT_SITE_CONFIG: SiteConfigData = {
       'Bintang Cendekia mendampingi calon taruna, praja kedinasan, dan peserta seleksi ASN/BUMN melalui kurikulum terstruktur: pembinaan jasmani kesamaptaan terukur, kelas SKD & akademik berbasis CAT, simulasi psikotes-wawancara, serta rapot evaluasi digital yang transparan bagi siswa dan orang tua.',
     nomorIzin: '170123003720',
     skKemenkumham: 'AHU-0030069-AH.01.16',
-    address: 'Jl. Pendidikan Terpadu No. 19, Kota Pekanbaru, Riau',
-    latitude: 0.507068,
-    longitude: 101.447779,
+    address:
+      'Jl. Srigading, RT 3, RW 4, Ds. Pacekulon, Kec. Pace, Kabupaten Nganjuk, Jawa Timur 64472',
+    latitude: -7.67925,
+    longitude: 111.9272,
+    mapsUrl: 'https://maps.app.goo.gl/5vbP8k4FhDkeW5qf9',
     locationNotes:
-      'Sekretariat utama & lapangan pembinaan kesamaptaan Bintang Cendekia. Mudah diakses dari pusat Kota Pekanbaru.',
+      'Sekretariat pusat & tempat pembinaan Bintang Cendekia (Bimbingan Belajar TNI, POLRI & Kedinasan) — Jl. Srigading, RT 3, RW 4, Ds. Pacekulon, Kec. Pace, Kabupaten Nganjuk, Jawa Timur 64472.',
     phone: '(0761) 841-9200',
     whatsapp: '6281270001920',
     email: 'bintangcendikia19@gmail.com',
@@ -591,18 +593,45 @@ export function mergeSiteConfig(raw?: Partial<SiteConfigData> | null): SiteConfi
         : DEFAULT_SITE_CONFIG.branches[0]?.longitude ?? 111.999002,
   }));
 
+  const rawAddress = String(raw.profile?.address || '');
+  const isLegacyPrimaryCoords =
+    typeof rawLat === 'number' &&
+    typeof rawLng === 'number' &&
+    Math.abs(rawLat - 0.507068) < 0.001 &&
+    Math.abs(rawLng - 101.447779) < 0.001;
+  const isLegacyPrimaryAddress =
+    /pekanbaru|pendidikan terpadu no\.\s*19/i.test(rawAddress);
+  const useDefaultPrimaryLocation =
+    isLegacyPrimaryCoords || isLegacyPrimaryAddress;
+
+  const rawMapsUrl =
+    typeof raw.profile?.mapsUrl === 'string' ? raw.profile.mapsUrl.trim() : '';
+  const safeMapsUrl =
+    rawMapsUrl && /^https?:\/\//i.test(rawMapsUrl)
+      ? rawMapsUrl
+      : DEFAULT_SITE_CONFIG.profile.mapsUrl;
+
   return {
     id: 'public',
     profile: {
       ...DEFAULT_SITE_CONFIG.profile,
       ...(raw.profile || {}),
       logoUrl: sanitizeLogoUrl(raw.profile?.logoUrl) || '',
-      latitude: validLat,
-      longitude: validLng,
+      address:
+        useDefaultPrimaryLocation || !rawAddress.trim()
+          ? DEFAULT_SITE_CONFIG.profile.address
+          : raw.profile?.address || DEFAULT_SITE_CONFIG.profile.address,
+      latitude: useDefaultPrimaryLocation
+        ? DEFAULT_SITE_CONFIG.profile.latitude
+        : validLat,
+      longitude: useDefaultPrimaryLocation
+        ? DEFAULT_SITE_CONFIG.profile.longitude
+        : validLng,
+      mapsUrl: safeMapsUrl,
       locationNotes:
-        typeof raw.profile?.locationNotes === 'string'
-          ? raw.profile.locationNotes
-          : DEFAULT_SITE_CONFIG.profile.locationNotes,
+        useDefaultPrimaryLocation || typeof raw.profile?.locationNotes !== 'string'
+          ? DEFAULT_SITE_CONFIG.profile.locationNotes
+          : raw.profile.locationNotes,
       programs:
         raw.profile?.programs && raw.profile.programs.length > 0
           ? raw.profile.programs

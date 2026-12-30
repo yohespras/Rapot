@@ -473,12 +473,12 @@ export function resolveAttendanceTargetPoint(
     typeof siteConfig?.profile?.latitude === 'number' &&
     Number.isFinite(siteConfig.profile.latitude)
       ? siteConfig.profile.latitude
-      : 0.507068;
+      : -7.67925;
   const pusatLng =
     typeof siteConfig?.profile?.longitude === 'number' &&
     Number.isFinite(siteConfig.profile.longitude)
       ? siteConfig.profile.longitude
-      : 101.447779;
+      : 111.9272;
 
   const resolvedBranch = resolveStudentBranch(student, siteConfig);
   if (resolvedBranch.branchId !== PRIMARY_BRANCH_ID) {

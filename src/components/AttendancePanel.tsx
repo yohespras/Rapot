@@ -1307,11 +1307,11 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                             onClick={() => {
                               setLocationLabelInput('Sekretariat Pusat');
                               setTargetLatInput(
-                                String(siteConfig.profile.latitude ?? 0.507068)
+                                String(siteConfig.profile.latitude ?? -7.67925)
                               );
                               setTargetLngInput(
                                 String(
-                                  siteConfig.profile.longitude ?? 101.447779
+                                  siteConfig.profile.longitude ?? 111.9272
                                 )
                               );
                               setStaffGpsError(null);
@@ -1387,12 +1387,12 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
                             latitude={
                               Number.isFinite(Number(targetLatInput)) && targetLatInput.trim() !== ''
                                 ? Number(targetLatInput)
-                                : siteConfig?.profile.latitude ?? 0.507068
+                                : siteConfig?.profile.latitude ?? -7.67925
                             }
                             longitude={
                               Number.isFinite(Number(targetLngInput)) && targetLngInput.trim() !== ''
                                 ? Number(targetLngInput)
-                                : siteConfig?.profile.longitude ?? 101.447779
+                                : siteConfig?.profile.longitude ?? 111.9272
                             }
                             editable
                             heightClass="h-[240px]"
