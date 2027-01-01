@@ -2452,7 +2452,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               <span>Tabel Salin Username &amp; Password</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Salin langsung username, password, atau paket lengkap per peserta dan staf. Seluruh akun otomatis dibuat tanpa simbol (huruf &amp; angka) dan berlaku tanpa batas waktu.
+              Salin langsung username, password, atau paket lengkap per peserta dan staf. Format bawaan: <span className="font-mono">nama001</span> / <span className="font-mono">siswa001</span> (Murid) &amp; <span className="font-mono">ortunama001</span> / <span className="font-mono">ortu001</span> (Ortu), tanpa simbol dan berlaku tanpa batas waktu.
             </p>
           </div>
 

@@ -435,14 +435,16 @@ function ensureServerDatabaseReady(): void {
   } catch {
     // Non-fatal normalization guard
   }
-  const bulkFlag = db
+  const easyFormatFlag = db
     .prepare(
-      "SELECT value_json FROM app_kv WHERE key = 'student_accounts_alphanumeric_v1'"
+      "SELECT value_json FROM app_kv WHERE key = 'student_accounts_easy_format_v1'"
     )
     .get() as { value_json: string } | undefined;
-  if (!bulkFlag) {
+  if (!easyFormatFlag) {
     try {
-      ensureAllRegisteredStudentAccounts('auto-migration');
+      ensureAllRegisteredStudentAccounts('auto-migration', {
+        syncExistingPasswords: true,
+      });
     } catch {
       // Non-fatal auto-provisioning guard
     }
@@ -477,25 +479,12 @@ function sanitizeUsername(raw: unknown): string {
 
 const STRICT_USERNAME_REGEX = /^[a-z0-9]{3,40}$/;
 
-function generateDeterministicStudentPassword(
+function buildEasyStudentPassword(
   role: 'murid' | 'orang_tua',
-  studentId: string,
-  seq: string,
-  length = 8
+  seq: string
 ): string {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
-  const safeLen = Math.max(6, Math.min(24, length));
-  const seed =
-    (process.env.TEMP_ACCOUNT_SEED || '').trim() ||
-    'bintang-cendekia-stable-acct-2026';
-  const digest = createHmac('sha256', seed)
-    .update(`bc-acct-v1:${role}:${studentId}:${seq}`)
-    .digest();
-  let out = '';
-  for (let i = 0; i < safeLen; i += 1) {
-    out += alphabet[digest[i % digest.length] % alphabet.length];
-  }
-  return out;
+  const prefix = role === 'orang_tua' ? 'ortu' : 'siswa';
+  return `${prefix}${seq}`;
 }
 
 function buildDeterministicStudentAccountId(
@@ -575,12 +564,16 @@ function normalizeExistingAccountUsernamesWithoutSymbols(): number {
   return normalizedCount;
 }
 
-function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
+function ensureAllRegisteredStudentAccounts(
+  createdBy = 'system-auto',
+  options?: { syncExistingPasswords?: boolean }
+): {
   createdCount: number;
   normalizedCount: number;
   skippedCount: number;
   totalStudents: number;
 } {
+  const syncExistingPasswords = Boolean(options?.syncExistingPasswords);
   const normalizedCount = normalizeExistingAccountUsernamesWithoutSymbols();
   const studentRows = sqlite
     .prepare('SELECT id, data_json FROM students')
@@ -615,7 +608,7 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
   }>;
 
   const usedUsernames = new Set<string>();
-  const existingPairs = new Set<string>();
+  const existingByPair = new Map<string, { id: string; username: string }>();
   for (const acc of existingAccounts) {
     usedUsernames.add(String(acc.username || '').toLowerCase());
     if (acc.role === 'murid' || acc.role === 'orang_tua') {
@@ -623,7 +616,13 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         const linked = JSON.parse(acc.linked_student_ids || '[]') as string[];
         if (Array.isArray(linked)) {
           for (const sid of linked) {
-            existingPairs.add(`${acc.role}:${sid}`);
+            const pairKey = `${acc.role}:${sid}`;
+            if (!existingByPair.has(pairKey)) {
+              existingByPair.set(pairKey, {
+                id: acc.id,
+                username: String(acc.username || '').toLowerCase(),
+              });
+            }
           }
         }
       } catch {
@@ -639,8 +638,14 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
       linked_student_ids, branch_id, branch_name, status, expires_at, created_by, created_at, last_login_at
     ) VALUES (?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, 'active', NULL, ?, ?, NULL)`
   );
+  const updateEasyStmt = sqlite.prepare(
+    `UPDATE temp_accounts
+     SET password_hash = ?, encrypted_password = ?, branch_id = ?, branch_name = ?, status = 'active'
+     WHERE id = ?`
+  );
 
   let createdCount = 0;
+  let updatedCount = 0;
   let skippedCount = 0;
   const nowIso = new Date().toISOString();
 
@@ -658,13 +663,13 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
     const branch = resolveBranchSelection(siteCfg, stu.branchId, stu.branchName);
     const linkedJson = JSON.stringify([stu.id]);
 
-    const needMurid = !existingPairs.has(`murid:${stu.id}`);
-    const needOrtu = !existingPairs.has(`orang_tua:${stu.id}`);
+    const existingMurid = existingByPair.get(`murid:${stu.id}`);
+    const existingOrtu = existingByPair.get(`orang_tua:${stu.id}`);
+    const needMurid = !existingMurid;
+    const needOrtu = !existingOrtu;
 
-    if (!needMurid) skippedCount += 1;
-    if (!needOrtu) skippedCount += 1;
-
-    let studentBaseUsername = sanitizeUsername(`${slug}${seq}`) || `siswa${seq}`;
+    let studentBaseUsername =
+      existingMurid?.username || sanitizeUsername(`${slug}${seq}`) || `siswa${seq}`;
     if (needMurid) {
       const uname = buildUniqueAlphanumericUsername(
         studentBaseUsername,
@@ -672,7 +677,7 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         `siswa${seq}`
       );
       studentBaseUsername = uname;
-      const plainPass = generateDeterministicStudentPassword('murid', stu.id, seq, 8);
+      const plainPass = buildEasyStudentPassword('murid', seq);
       insertStmt.run(
         buildDeterministicStudentAccountId('murid', stu.id),
         uname,
@@ -686,8 +691,23 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         createdBy,
         nowIso
       );
-      existingPairs.add(`murid:${stu.id}`);
+      existingByPair.set(`murid:${stu.id}`, {
+        id: buildDeterministicStudentAccountId('murid', stu.id),
+        username: uname,
+      });
       createdCount += 1;
+    } else if (syncExistingPasswords && existingMurid) {
+      const plainPass = buildEasyStudentPassword('murid', seq);
+      updateEasyStmt.run(
+        hashDeterministicProvisionedPassword(plainPass),
+        encryptTempPassword(plainPass),
+        branch.branchId,
+        branch.branchName,
+        existingMurid.id
+      );
+      updatedCount += 1;
+    } else {
+      skippedCount += 1;
     }
 
     if (needOrtu) {
@@ -697,7 +717,7 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         usedUsernames,
         `ortusiswa${seq}`
       );
-      const plainPass = generateDeterministicStudentPassword('orang_tua', stu.id, seq, 8);
+      const plainPass = buildEasyStudentPassword('orang_tua', seq);
       insertStmt.run(
         buildDeterministicStudentAccountId('orang_tua', stu.id),
         uname,
@@ -711,8 +731,23 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         createdBy,
         nowIso
       );
-      existingPairs.add(`orang_tua:${stu.id}`);
+      existingByPair.set(`orang_tua:${stu.id}`, {
+        id: buildDeterministicStudentAccountId('orang_tua', stu.id),
+        username: uname,
+      });
       createdCount += 1;
+    } else if (syncExistingPasswords && existingOrtu) {
+      const plainPass = buildEasyStudentPassword('orang_tua', seq);
+      updateEasyStmt.run(
+        hashDeterministicProvisionedPassword(plainPass),
+        encryptTempPassword(plainPass),
+        branch.branchId,
+        branch.branchName,
+        existingOrtu.id
+      );
+      updatedCount += 1;
+    } else {
+      skippedCount += 1;
     }
   }
 
@@ -721,6 +756,18 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
       "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('student_accounts_alphanumeric_v1', ?)"
     )
     .run(JSON.stringify({ ranAt: nowIso, createdCount, normalizedCount }));
+  sqlite
+    .prepare(
+      "INSERT OR REPLACE INTO app_kv (key, value_json) VALUES ('student_accounts_easy_format_v1', ?)"
+    )
+    .run(
+      JSON.stringify({
+        ranAt: nowIso,
+        createdCount,
+        updatedCount,
+        normalizedCount,
+      })
+    );
 
   return {
     createdCount,
