@@ -30,6 +30,8 @@ import {
   Building2,
   MessageCircle,
   Pause,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { BintangCendekiaLogo } from './BintangCendekiaLogo';
 import { BimbelLocationMap, LatLngPoint } from './BimbelLocationMap';
@@ -101,6 +103,26 @@ const TRAINING_CATEGORIES: Array<'ALL' | TrainingGalleryCategory> = [
   'Simulasi CAT',
 ];
 
+const ACTIVITY_KEYWORDS: Array<{ key: string; label: string; pattern: RegExp }> = [
+  { key: 'act:pull-up', label: 'Pull-Up', pattern: /\bpull[\s-]?up\b/i },
+  { key: 'act:push-up', label: 'Push-Up', pattern: /\bpush[\s-]?up\b/i },
+  { key: 'act:sit-up', label: 'Sit-Up', pattern: /\bsit[\s-]?up\b/i },
+  { key: 'act:shuttle-run', label: 'Shuttle Run', pattern: /\bshuttle[\s-]?run\b/i },
+  { key: 'act:lari', label: 'Lari', pattern: /\blari\b/i },
+  { key: 'act:renang', label: 'Renang', pattern: /\brenang\b/i },
+  { key: 'act:skd', label: 'SKD', pattern: /\b(skd|twk|tiu|tkp)\b/i },
+  { key: 'act:psikotes', label: 'Psikotes', pattern: /\b(psikotes|wawancara)\b/i },
+  { key: 'act:cat', label: 'Try Out CAT', pattern: /\b(try[\s-]?out|tryout|cat)\b/i },
+];
+
+function getMatchingActivities(item: TrainingGalleryItem): Array<{ key: string; label: string }> {
+  const hay = `${item.title || ''} ${item.description || ''} ${item.category || ''}`;
+  return ACTIVITY_KEYWORDS.filter((kw) => kw.pattern.test(hay)).map(({ key, label }) => ({
+    key,
+    label,
+  }));
+}
+
 export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   siteConfig,
   viewMode,
@@ -122,9 +144,12 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   } = siteConfig;
 
   const [galleryTab, setGalleryTab] = useState<'ALL' | 'latihan' | 'alumni'>('ALL');
-  const [trainingFilter, setTrainingFilter] = useState<'ALL' | TrainingGalleryCategory>('ALL');
+  const [trainingFilter, setTrainingFilter] = useState<string>('ALL');
+  const [alumniFilter, setAlumniFilter] = useState<string>('ALL');
   const [scheduleFilter, setScheduleFilter] = useState<'ALL' | TrainingGalleryCategory>('ALL');
   const [lightboxItem, setLightboxItem] = useState<TrainingGalleryItem | null>(null);
+  const [showAllTraining, setShowAllTraining] = useState(false);
+  const [showAllAlumni, setShowAllAlumni] = useState(false);
 
   // Registration Form State
   const [selectedBranchId, setSelectedBranchId] = useState<string>(PRIMARY_BRANCH_ID);
@@ -340,10 +365,61 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
   const getFieldPlaceholder = (key: string, fallback = ''): string =>
     fieldMap.get(key)?.placeholder || fallback;
 
+  const trainingActivityOptions = useMemo(() => {
+    const counts = new Map<string, { key: string; label: string; count: number }>();
+    for (const item of trainingGallery) {
+      for (const act of getMatchingActivities(item)) {
+        const prev = counts.get(act.key);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          counts.set(act.key, { key: act.key, label: act.label, count: 1 });
+        }
+      }
+    }
+    return Array.from(counts.values());
+  }, [trainingGallery]);
+
   const filteredTraining = useMemo(() => {
     if (trainingFilter === 'ALL') return trainingGallery;
+    if (trainingFilter.startsWith('act:')) {
+      const kw = ACTIVITY_KEYWORDS.find((k) => k.key === trainingFilter);
+      if (!kw) return trainingGallery;
+      return trainingGallery.filter((item) => {
+        const hay = `${item.title || ''} ${item.description || ''} ${item.category || ''}`;
+        return kw.pattern.test(hay);
+      });
+    }
     return trainingGallery.filter((item) => item.category === trainingFilter);
   }, [trainingGallery, trainingFilter]);
+
+  const activeTrainingLabel = useMemo(() => {
+    if (trainingFilter === 'ALL') return 'Semua Kegiatan';
+    if (trainingFilter.startsWith('act:')) {
+      return ACTIVITY_KEYWORDS.find((k) => k.key === trainingFilter)?.label || 'Kegiatan';
+    }
+    return trainingFilter;
+  }, [trainingFilter]);
+
+  const alumniProgramOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const alu of alumniGallery) {
+      const prog = String(alu.program || '').trim().toUpperCase();
+      if (!prog) continue;
+      counts.set(prog, (counts.get(prog) || 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([program, count]) => ({
+      program,
+      count,
+    }));
+  }, [alumniGallery]);
+
+  const filteredAlumni = useMemo(() => {
+    if (alumniFilter === 'ALL') return alumniGallery;
+    return alumniGallery.filter(
+      (alu) => String(alu.program || '').trim().toUpperCase() === alumniFilter
+    );
+  }, [alumniGallery, alumniFilter]);
 
   const filteredSchedule = useMemo(() => {
     if (scheduleFilter === 'ALL') return trainingSchedule;
@@ -995,70 +1071,200 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
 
           {(galleryTab === 'ALL' || galleryTab === 'latihan') && (
             <div>
-              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
-                    Dokumentasi Pembinaan
-                  </p>
-                  <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
-                    Galeri Latihan Fisik &amp; Akademik
-                  </h3>
+              <div className="flex flex-col gap-4 mb-6">
+                <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#0F4C81] dark:text-sky-400">
+                      Dokumentasi Pembinaan
+                    </p>
+                    <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                      Galeri Latihan Fisik &amp; Akademik
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {TRAINING_CATEGORIES.map((cat) => {
+                      const active = trainingFilter === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            setTrainingFilter(cat);
+                            setShowAllTraining(cat !== 'ALL');
+                          }}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                              : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {cat === 'ALL' ? 'Semua Kegiatan' : cat}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {TRAINING_CATEGORIES.map((cat) => {
-                    const active = trainingFilter === cat;
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setTrainingFilter(cat)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                          active
-                            ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
-                            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {cat === 'ALL' ? 'Semua Kegiatan' : cat}
-                      </button>
-                    );
-                  })}
-                </div>
+                {trainingActivityOptions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                      Pilih foto kegiatan:
+                    </span>
+                    {trainingActivityOptions.map((act) => {
+                      const active = trainingFilter === act.key;
+                      return (
+                        <button
+                          key={act.key}
+                          type="button"
+                          onClick={() => {
+                            setTrainingFilter(act.key);
+                            setShowAllTraining(true);
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-sky-600 border-sky-600 text-white'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-[#0F4C81] hover:text-[#0F4C81] dark:hover:border-sky-400 dark:hover:text-sky-300'
+                          }`}
+                        >
+                          {act.label} ({act.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {filteredTraining.length === 0 ? (
                 <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Belum ada dokumentasi latihan pada kategori ini.
+                  Belum ada dokumentasi latihan untuk menu kegiatan ini.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {filteredTraining.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setLightboxItem(item)}
-                      className="group text-left bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden hover:border-[#0F4C81]/60 dark:hover:border-sky-500/60 transition-colors flex flex-col"
-                    >
-                      <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                        <img
-                          src={resolveSiteImageUrl(item.imageUrl)}
-                          alt={item.title}
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                        />
-                      </div>
-                      <div className="p-5 flex-1 flex flex-col">
-                        <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400">
-                          {item.category} · {item.dateLabel}
-                        </p>
-                        <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 mt-1.5 leading-snug">
-                          {item.title}
-                        </h4>
-                        <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 line-clamp-3 leading-relaxed">
-                          {item.description}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
+                <div className="space-y-5">
+                  {trainingFilter !== 'ALL' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <span>
+                        Menampilkan semua foto kegiatan{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {activeTrainingLabel}
+                        </strong>{' '}
+                        ({filteredTraining.length} foto)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrainingFilter('ALL');
+                          setShowAllTraining(false);
+                        }}
+                        className="font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+                      >
+                        Kembali ke 1 Foto Utama
+                      </button>
+                    </div>
+                  )}
+
+                  <div
+                    className={
+                      showAllTraining || trainingFilter !== 'ALL' || filteredTraining.length <= 1
+                        ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6'
+                        : 'grid grid-cols-1 max-w-2xl'
+                    }
+                  >
+                    {(showAllTraining || trainingFilter !== 'ALL'
+                      ? filteredTraining
+                      : filteredTraining.slice(0, 1)
+                    ).map((item) => {
+                      const isCollapsedSingle =
+                        !showAllTraining &&
+                        trainingFilter === 'ALL' &&
+                        filteredTraining.length > 1;
+                      const itemActivities = getMatchingActivities(item);
+                      return (
+                        <div
+                          key={item.id}
+                          className="group text-left bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden hover:border-[#0F4C81]/60 dark:hover:border-sky-500/60 transition-colors flex flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isCollapsedSingle) {
+                                setShowAllTraining(true);
+                              } else {
+                                setLightboxItem(item);
+                              }
+                            }}
+                            className="text-left flex-1 flex flex-col"
+                          >
+                            <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 relative">
+                              <img
+                                src={resolveSiteImageUrl(item.imageUrl)}
+                                alt={item.title}
+                                className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                              />
+                              {isCollapsedSingle && (
+                                <div className="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-slate-900/75 text-white text-xs font-semibold backdrop-blur-sm">
+                                  +{filteredTraining.length - 1} foto lainnya
+                                </div>
+                              )}
+                            </div>
+                            <div className="p-5 pb-3 flex-1 flex flex-col">
+                              <p className="text-xs font-medium text-[#0F4C81] dark:text-sky-400">
+                                {item.category} · {item.dateLabel}
+                              </p>
+                              <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 mt-1.5 leading-snug">
+                                {item.title}
+                              </h4>
+                              <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 line-clamp-3 leading-relaxed">
+                                {item.description}
+                              </p>
+                            </div>
+                          </button>
+
+                          <div className="px-5 pb-4 pt-1 flex flex-wrap items-center gap-2">
+                            {isCollapsedSingle ? (
+                              <button
+                                type="button"
+                                onClick={() => setShowAllTraining(true)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F4C81] text-white text-xs font-semibold hover:bg-[#0c3d68] transition-colors"
+                              >
+                                <span>
+                                  Lihat Semua Kegiatan ({filteredTraining.length} foto)
+                                </span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              itemActivities.slice(0, 2).map((act) => (
+                                <button
+                                  key={act.key}
+                                  type="button"
+                                  onClick={() => {
+                                    setTrainingFilter(act.key);
+                                    setShowAllTraining(true);
+                                  }}
+                                  className="text-[11px] font-semibold text-[#0F4C81] dark:text-sky-400 hover:underline"
+                                >
+                                  Lihat semua foto {act.label}
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {trainingFilter === 'ALL' && filteredTraining.length > 1 && showAllTraining && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllTraining(false)}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F4C81] dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        <ChevronUp className="w-4 h-4" />
+                        <span>Tampilkan 1 Foto Saja</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1066,54 +1272,204 @@ export const PublicPortalScreen: React.FC<PublicPortalScreenProps> = ({
 
           {(galleryTab === 'ALL' || galleryTab === 'alumni') && (
             <div className={galleryTab === 'ALL' ? 'pt-8 border-t border-slate-200 dark:border-slate-800' : ''}>
-              <div className="mb-6">
-                <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-                  Jejak Kelulusan Siswa
-                </p>
-                <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
-                  Galeri Alumni Berprestasi
-                </h3>
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                    Jejak Kelulusan Siswa
+                  </p>
+                  <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                    Galeri Alumni Berprestasi
+                  </h3>
+                </div>
+
+                {alumniProgramOptions.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAlumniFilter('ALL');
+                        setShowAllAlumni(false);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                        alumniFilter === 'ALL'
+                          ? 'bg-teal-700 border-teal-700 text-white'
+                          : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Semua Alumni
+                    </button>
+                    {alumniProgramOptions.map((opt) => {
+                      const active = alumniFilter === opt.program;
+                      return (
+                        <button
+                          key={opt.program}
+                          type="button"
+                          onClick={() => {
+                            setAlumniFilter(opt.program);
+                            setShowAllAlumni(true);
+                          }}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-teal-700 border-teal-700 text-white'
+                              : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.program} ({opt.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {alumniGallery.length === 0 ? (
+              {filteredAlumni.length === 0 ? (
                 <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Belum ada data alumni yang ditampilkan.
+                  Belum ada data alumni untuk program ini.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {alumniGallery.map((alu) => (
-                    <article
-                      key={alu.id}
-                      className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden grid grid-cols-1 sm:grid-cols-12"
-                    >
-                      <div className="sm:col-span-5 aspect-[4/3] sm:aspect-auto bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                        <img
-                          src={resolveSiteImageUrl(alu.imageUrl)}
-                          alt={alu.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="sm:col-span-7 p-5 flex flex-col justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400">
-                            <Award className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              {alu.program} · Angkatan {alu.graduationYear}
-                            </span>
+                <div className="space-y-5">
+                  {alumniFilter !== 'ALL' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <span>
+                        Menampilkan semua alumni program{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {alumniFilter}
+                        </strong>{' '}
+                        ({filteredAlumni.length} alumni)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAlumniFilter('ALL');
+                          setShowAllAlumni(false);
+                        }}
+                        className="font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                      >
+                        Kembali ke 1 Foto Utama
+                      </button>
+                    </div>
+                  )}
+
+                  <div
+                    className={
+                      showAllAlumni || alumniFilter !== 'ALL' || filteredAlumni.length <= 1
+                        ? 'grid grid-cols-1 md:grid-cols-2 gap-6'
+                        : 'grid grid-cols-1 max-w-3xl'
+                    }
+                  >
+                    {(showAllAlumni || alumniFilter !== 'ALL'
+                      ? filteredAlumni
+                      : filteredAlumni.slice(0, 1)
+                    ).map((alu) => {
+                      const isCollapsedSingle =
+                        !showAllAlumni &&
+                        alumniFilter === 'ALL' &&
+                        filteredAlumni.length > 1;
+                      return (
+                        <article
+                          key={alu.id}
+                          onClick={() => {
+                            if (isCollapsedSingle) setShowAllAlumni(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (
+                              isCollapsedSingle &&
+                              (e.key === 'Enter' || e.key === ' ')
+                            ) {
+                              e.preventDefault();
+                              setShowAllAlumni(true);
+                            }
+                          }}
+                          role={isCollapsedSingle ? 'button' : undefined}
+                          tabIndex={isCollapsedSingle ? 0 : undefined}
+                          className={`bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden grid grid-cols-1 sm:grid-cols-12 transition-colors ${
+                            isCollapsedSingle
+                              ? 'cursor-pointer hover:border-teal-600/60 dark:hover:border-teal-400/60 group'
+                              : ''
+                          }`}
+                        >
+                          <div className="sm:col-span-5 aspect-[4/3] sm:aspect-auto bg-slate-200 dark:bg-slate-800 overflow-hidden relative">
+                            <img
+                              src={resolveSiteImageUrl(alu.imageUrl)}
+                              alt={alu.name}
+                              className={`w-full h-full object-cover ${
+                                isCollapsedSingle
+                                  ? 'group-hover:scale-[1.02] transition-transform duration-300'
+                                  : ''
+                              }`}
+                            />
+                            {isCollapsedSingle && (
+                              <div className="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-slate-900/75 text-white text-xs font-semibold backdrop-blur-sm">
+                                +{filteredAlumni.length - 1} alumni lainnya
+                              </div>
+                            )}
                           </div>
-                          <h4 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 mt-1">
-                            {alu.name}
-                          </h4>
-                          <p className="text-xs font-semibold text-[#0F4C81] dark:text-sky-400 mt-0.5">
-                            {alu.acceptedAt}
-                          </p>
-                          <p className="text-sm text-slate-600 dark:text-slate-300 mt-2.5 leading-relaxed">
-                            &ldquo;{alu.quote}&rdquo;
-                          </p>
-                        </div>
-                      </div>
-                    </article>
-                  ))}
+                          <div className="sm:col-span-7 p-5 flex flex-col justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400">
+                                <Award className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {alu.program} · Angkatan {alu.graduationYear}
+                                </span>
+                              </div>
+                              <h4 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 mt-1">
+                                {alu.name}
+                              </h4>
+                              <p className="text-xs font-semibold text-[#0F4C81] dark:text-sky-400 mt-0.5">
+                                {alu.acceptedAt}
+                              </p>
+                              <p className="text-sm text-slate-600 dark:text-slate-300 mt-2.5 leading-relaxed">
+                                &ldquo;{alu.quote}&rdquo;
+                              </p>
+                            </div>
+                            <div className="pt-1">
+                              {isCollapsedSingle ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setShowAllAlumni(true);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800 transition-colors"
+                                >
+                                  <span>
+                                    Lihat Semua Alumni ({filteredAlumni.length} foto)
+                                  </span>
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAlumniFilter(
+                                      String(alu.program || '').trim().toUpperCase()
+                                    );
+                                    setShowAllAlumni(true);
+                                  }}
+                                  className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                                >
+                                  Lihat semua alumni {alu.program}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  {alumniFilter === 'ALL' && filteredAlumni.length > 1 && showAllAlumni && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllAlumni(false)}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        <ChevronUp className="w-4 h-4" />
+                        <span>Tampilkan 1 Foto Saja</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
