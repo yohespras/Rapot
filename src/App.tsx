@@ -189,6 +189,7 @@ import {
 } from './components/RegistrationsDashboardPanel';
 import { PaymentsPanel } from './components/PaymentsPanel';
 import { AttendancePanel } from './components/AttendancePanel';
+import { AttendanceRecapPanel } from './components/AttendanceRecapPanel';
 import { StudentProfilePanel } from './components/StudentProfilePanel';
 import { TeamItGuidePanel } from './components/TeamItGuidePanel';
 import { AccountCredentialsModal } from './components/AccountCredentialsModal';
@@ -4922,6 +4923,15 @@ function MainApp() {
       effectiveRoleView !== 'murid'
     ) {
       setActiveTab('overview');
+      return;
+    }
+    if (
+      activeTab === 'attendance-recap' &&
+      effectiveRoleView !== 'team_it' &&
+      effectiveRoleView !== 'admin' &&
+      effectiveRoleView !== 'pengajar'
+    ) {
+      setActiveTab('overview');
     }
   }, [activeTab, effectiveRoleView, isCentralAdmin, canViewFinance]);
 
@@ -5279,6 +5289,7 @@ function MainApp() {
     overview: 'Ringkasan Dashboard',
     'student-profile': 'Profil & Biodata Siswa',
     attendance: 'Absensi Barcode & Jadwal',
+    'attendance-recap': 'Rekap Kehadiran Cabang & Kategori',
     rapot: 'Rapot Digital & Grafik PDF',
     'rekap-download': 'Unduh Semua Rekapan Nilai',
     registrations: 'Dashboard Pendaftaran Siswa',
@@ -5603,6 +5614,21 @@ function MainApp() {
                   onRotateSalt={handleRotateAttendanceSalt}
                   onStudentCheckIn={handleStudentCheckIn}
                   onManualMarkAttendance={handleManualMarkAttendance}
+                  onStatusToast={showToast}
+                />
+              )}
+
+            {activeTab === 'attendance-recap' &&
+              (effectiveRoleView === 'team_it' ||
+                effectiveRoleView === 'admin' ||
+                effectiveRoleView === 'pengajar') && (
+                <AttendanceRecapPanel
+                  roleView={effectiveRoleView}
+                  students={branchFilteredStudents}
+                  records={branchFilteredAttendance}
+                  siteConfig={siteConfig}
+                  lockedBranchId={effectiveAdminBranchId}
+                  onNavigate={handleNavigate}
                   onStatusToast={showToast}
                 />
               )}

@@ -441,13 +441,11 @@ function ensureServerDatabaseReady(): void {
     )
     .get() as { value_json: string } | undefined;
   if (!bulkFlag) {
-    setImmediate(() => {
-      try {
-        ensureAllRegisteredStudentAccounts('auto-migration');
-      } catch {
-        // Non-fatal auto-provisioning guard
-      }
-    });
+    try {
+      ensureAllRegisteredStudentAccounts('auto-migration');
+    } catch {
+      // Non-fatal auto-provisioning guard
+    }
   }
   serverDbInitialized = true;
 }
@@ -479,15 +477,37 @@ function sanitizeUsername(raw: unknown): string {
 
 const STRICT_USERNAME_REGEX = /^[a-z0-9]{3,40}$/;
 
-function generateAlphanumericTempPassword(length = 8): string {
+function generateDeterministicStudentPassword(
+  role: 'murid' | 'orang_tua',
+  studentId: string,
+  seq: string,
+  length = 8
+): string {
   const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
   const safeLen = Math.max(6, Math.min(24, length));
-  const bytes = randomBytes(safeLen);
+  const seed =
+    (process.env.TEMP_ACCOUNT_SEED || '').trim() ||
+    'bintang-cendekia-stable-acct-2026';
+  const digest = createHmac('sha256', seed)
+    .update(`bc-acct-v1:${role}:${studentId}:${seq}`)
+    .digest();
   let out = '';
   for (let i = 0; i < safeLen; i += 1) {
-    out += alphabet[bytes[i] % alphabet.length];
+    out += alphabet[digest[i % digest.length] % alphabet.length];
   }
   return out;
+}
+
+function buildDeterministicStudentAccountId(
+  role: 'murid' | 'orang_tua',
+  studentId: string
+): string {
+  const prefix = role === 'orang_tua' ? 'ortu' : 'murid';
+  const hash = createHash('sha256')
+    .update(`${role}:${studentId}`)
+    .digest('hex')
+    .slice(0, 12);
+  return `tmp-${prefix}-${hash}`;
 }
 
 function resolveStudentSequenceForAccount(
@@ -652,11 +672,11 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         `siswa${seq}`
       );
       studentBaseUsername = uname;
-      const plainPass = generateAlphanumericTempPassword(8);
+      const plainPass = generateDeterministicStudentPassword('murid', stu.id, seq, 8);
       insertStmt.run(
-        `tmp-murid-${randomBytes(5).toString('hex')}`,
+        buildDeterministicStudentAccountId('murid', stu.id),
         uname,
-        hashPassword(plainPass),
+        hashDeterministicProvisionedPassword(plainPass),
         encryptTempPassword(plainPass),
         String(stu.name || uname).slice(0, 120),
         'murid',
@@ -677,11 +697,11 @@ function ensureAllRegisteredStudentAccounts(createdBy = 'system-auto'): {
         usedUsernames,
         `ortusiswa${seq}`
       );
-      const plainPass = generateAlphanumericTempPassword(8);
+      const plainPass = generateDeterministicStudentPassword('orang_tua', stu.id, seq, 8);
       insertStmt.run(
-        `tmp-orang_tua-${randomBytes(5).toString('hex')}`,
+        buildDeterministicStudentAccountId('orang_tua', stu.id),
         uname,
-        hashPassword(plainPass),
+        hashDeterministicProvisionedPassword(plainPass),
         encryptTempPassword(plainPass),
         `Wali ${stu.name || uname}`.slice(0, 120),
         'orang_tua',
@@ -716,47 +736,84 @@ function hashPassword(password: string): string {
   return `scrypt:${salt}:${derived}`;
 }
 
-function verifyPasswordHash(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(':');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-  const expected = Buffer.from(expectedHex, 'hex');
-  const actual = scryptSync(password, salt, 64);
-  if (expected.length !== actual.length) return false;
-  return timingSafeEqual(expected, actual);
+function hashDeterministicProvisionedPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64, { N: 1024, r: 8, p: 1 }).toString('hex');
+  return `scryptN:1024:${salt}:${derived}`;
 }
 
-const TEMP_CREDENTIAL_KEY = createHash('sha256')
-  .update(`bc-temp-cred-key:${SESSION_SECRET}`)
-  .digest();
+function verifyPasswordHash(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length === 3 && parts[0] === 'scrypt') {
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return false;
+    const expected = Buffer.from(expectedHex, 'hex');
+    const actual = scryptSync(password, salt, 64);
+    if (expected.length !== actual.length) return false;
+    return timingSafeEqual(expected, actual);
+  }
+  if (parts.length === 4 && parts[0] === 'scryptN') {
+    const [, nStr, salt, expectedHex] = parts;
+    const N = Number(nStr);
+    if (!Number.isInteger(N) || N < 1024 || N > 65536 || !salt || !expectedHex) {
+      return false;
+    }
+    const expected = Buffer.from(expectedHex, 'hex');
+    const actual = scryptSync(password, salt, 64, { N, r: 8, p: 1 });
+    if (expected.length !== actual.length) return false;
+    return timingSafeEqual(expected, actual);
+  }
+  return false;
+}
+
+function deriveTempCredentialKey(secret: string): Buffer {
+  return createHash('sha256')
+    .update(`bc-temp-cred-key:${secret}`)
+    .digest();
+}
+
+function getTempCredentialKey(): Buffer {
+  return deriveTempCredentialKey(SESSION_SECRET);
+}
 
 function encryptTempPassword(plain: string): string {
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', TEMP_CREDENTIAL_KEY, iv);
+  const cipher = createCipheriv('aes-256-gcm', getTempCredentialKey(), iv);
   const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `gcm:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
 }
 
-function decryptTempPassword(stored?: string | null): string {
-  if (!stored || typeof stored !== 'string') return '';
+function tryDecryptWithKey(stored: string, key: Buffer): string {
   const parts = stored.split(':');
   if (parts.length !== 4 || parts[0] !== 'gcm') return '';
+  const [, ivHex, tagHex, encHex] = parts;
+  const decipher = createDecipheriv(
+    'aes-256-gcm',
+    key,
+    Buffer.from(ivHex, 'hex')
+  );
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(encHex, 'hex')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
+function decryptTempPassword(stored?: string | null): string {
+  if (!stored || typeof stored !== 'string') return '';
   try {
-    const [, ivHex, tagHex, encHex] = parts;
-    const decipher = createDecipheriv(
-      'aes-256-gcm',
-      TEMP_CREDENTIAL_KEY,
-      Buffer.from(ivHex, 'hex')
-    );
-    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(encHex, 'hex')),
-      decipher.final(),
-    ]);
-    return decrypted.toString('utf8');
+    return tryDecryptWithKey(stored, getTempCredentialKey());
   } catch {
+    // Fallback for accounts encrypted before SESSION_SECRET timing fix
+    if (SESSION_SECRET) {
+      try {
+        return tryDecryptWithKey(stored, deriveTempCredentialKey(''));
+      } catch {
+        return '';
+      }
+    }
     return '';
   }
 }
@@ -1067,12 +1124,17 @@ function isRowExpired(expiresAt: string | null): boolean {
   return Number.isFinite(t) && t <= Date.now();
 }
 
-function getEnvTeamItCreds(): { username: string; passcode: string } | null {
+function getEnvTeamItCreds(): {
+  username: string;
+  passcode: string;
+  pin?: string;
+} | null {
   const passcode = (process.env.TEMP_TEAMIT_PASSCODE || '').trim();
   if (!passcode) return null;
   const username =
     sanitizeUsername(process.env.TEMP_TEAMIT_USERNAME || 'teamit') || 'teamit';
-  return { username, passcode };
+  const rawPin = sanitizeSixDigitPin(process.env.TEMP_TEAMIT_PIN || '');
+  return rawPin ? { username, passcode, pin: rawPin } : { username, passcode };
 }
 
 function hasActiveTeamItAccount(): boolean {
@@ -1525,7 +1587,17 @@ export function createApiApp(): Express {
     const envConfigured = Boolean(getEnvTeamItCreds());
     const hasTeamItAccount = hasAnyTeamItAccount();
     const bootstrapRequired = !envConfigured && !hasTeamItAccount;
-    res.json({ bootstrapRequired, envConfigured, hasTeamItAccount });
+    const isServerlessStorage = Boolean(
+      process.env.VERCEL ||
+        process.env.VERCEL_ENV ||
+        process.env.AWS_LAMBDA_FUNCTION_NAME
+    );
+    res.json({
+      bootstrapRequired,
+      envConfigured,
+      hasTeamItAccount,
+      isServerlessStorage,
+    });
   });
 
   app.post('/api/temp-auth/bootstrap', (req: Request, res: Response) => {
@@ -1659,7 +1731,7 @@ export function createApiApp(): Express {
       }
       const uid = `env-teamit-${envCreds.username}`;
       const existingPinHash = getEnvTeamItPinHash();
-      const requiresPinSetup = !existingPinHash;
+      const requiresPinSetup = !existingPinHash && !envCreds.pin;
       const challengeToken = signPinChallengeToken({
         kind: 'env_teamit',
         uid,
@@ -1815,15 +1887,21 @@ export function createApiApp(): Express {
         return;
       }
       const existingPinHash = getEnvTeamItPinHash();
+      const matchesEnvPin = Boolean(
+        envCreds.pin && safeEqualStrings(pin, envCreds.pin)
+      );
       if (challenge.requiresPinSetup) {
         if (!existingPinHash) {
           setEnvTeamItPinHash(hashPassword(pin));
-        } else if (!verifyPasswordHash(pin, existingPinHash)) {
+        } else if (!verifyPasswordHash(pin, existingPinHash) && !matchesEnvPin) {
           res.status(401).json({ error: 'PIN sudah pernah diatur dan tidak cocok.' });
           return;
         }
       } else {
-        if (!existingPinHash || !verifyPasswordHash(pin, existingPinHash)) {
+        const pinOk =
+          (existingPinHash && verifyPasswordHash(pin, existingPinHash)) ||
+          matchesEnvPin;
+        if (!pinOk) {
           const remaining = recordPinFailure(limitKey);
           res.status(remaining === 0 ? 429 : 401).json({
             error:

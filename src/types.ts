@@ -510,5 +510,6 @@ export interface TempAuthStatus {
   bootstrapRequired: boolean;
   envConfigured: boolean;
   hasTeamItAccount?: boolean;
+  isServerlessStorage?: boolean;
 }
 

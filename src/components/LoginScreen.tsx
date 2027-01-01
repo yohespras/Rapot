@@ -309,9 +309,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const handleCopyBootCreds = async () => {
-    const text = `Akun Team IT\nUsername: ${sanitizeUsernameInput(
-      bootUsername
-    )}\nPassword: ${bootPassword.trim()}\nPIN 6 Angka: ${bootPin.replace(/\D/g, '').slice(0, 6) || '-'}`;
+    const cleanUser = sanitizeUsernameInput(bootUsername);
+    const cleanPass = bootPassword.trim();
+    const cleanPin = bootPin.replace(/\D/g, '').slice(0, 6);
+    const text = `Akun Team IT\nUsername: ${cleanUser}\nPassword: ${cleanPass}\nPIN 6 Angka: ${
+      cleanPin || '-'
+    }\n\nEnvironment Variables Vercel (agar permanen saat restart):\nTEMP_TEAMIT_USERNAME=${cleanUser}\nTEMP_TEAMIT_PASSCODE=${cleanPass}\nTEMP_TEAMIT_PIN=${cleanPin}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedBoot(true);
@@ -631,6 +634,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     </p>
                   </div>
                 </div>
+
+                {authStatus?.isServerlessStorage && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                    <strong>Penting (Hosting Serverless / Vercel):</strong> Penyimpanan lokal sementara akan ter-reset saat server restart. Simpan{' '}
+                    <code className="font-mono">TEMP_TEAMIT_USERNAME</code>,{' '}
+                    <code className="font-mono">TEMP_TEAMIT_PASSCODE</code>, dan{' '}
+                    <code className="font-mono">TEMP_TEAMIT_PIN</code> di Environment Variables Vercel agar akun Team IT tersimpan permanen.
+                  </div>
+                )}
 
                 <div>
                   <label

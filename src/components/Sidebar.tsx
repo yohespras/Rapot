@@ -10,6 +10,7 @@ import {
   GraduationCap,
   Landmark,
   ClipboardCheck,
+  ClipboardList,
   Building2,
   HeartPulse,
   FolderDown,
@@ -31,6 +32,7 @@ export type NavTab =
   | 'overview'
   | 'student-profile'
   | 'attendance'
+  | 'attendance-recap'
   | 'rapot'
   | 'rekap-download'
   | 'registrations'
@@ -151,6 +153,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Absensi Barcode',
       icon: QrCode,
       roles: ['team_it', 'admin', 'pengajar', 'murid'],
+      group: 'main',
+    },
+    {
+      id: 'attendance-recap',
+      label: 'Rekap Kehadiran',
+      icon: ClipboardList,
+      roles: ['team_it', 'admin', 'pengajar'],
       group: 'main',
     },
     {
